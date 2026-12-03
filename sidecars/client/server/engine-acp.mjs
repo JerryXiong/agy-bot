@@ -195,6 +195,14 @@ export function createAcpClient(clientOpts = {}) {
   const sessionModes = new Map();
   const sessionQueues = new Map();
   const sessionListeners = new Map();
+  const sessionStates = new Map();
+
+  async function drainSessionIfCancelling(sessionId) {
+    const state = sessionId ? sessionStates.get(sessionId) : null;
+    if (state?.drainPromise) {
+      await state.drainPromise;
+    }
+  }
 
   function getBinaryConfig() {
     const resolved = resolveAcpCommand();
@@ -220,6 +228,7 @@ export function createAcpClient(clientOpts = {}) {
     loadedSessions.clear();
     sessionModels.clear();
     sessionModes.clear();
+    sessionStates.clear();
     rejectAllPending(err || new Error('ACP server process closed'));
   }
 
@@ -448,12 +457,13 @@ export function createAcpClient(clientOpts = {}) {
   async function ensureSession({ bot, systemPrompt, history, cwd }) {
     const workdir = cwd || process.cwd();
     const existingId = bot?.agyConversationId ? String(bot.agyConversationId).trim() : '';
+    const isPoisoned = Boolean(existingId && sessionStates.get(existingId)?.poisoned);
 
-    if (existingId && loadedSessions.has(existingId)) {
+    if (existingId && !isPoisoned && loadedSessions.has(existingId)) {
       return existingId;
     }
 
-    if (existingId) {
+    if (existingId && !isPoisoned) {
       try {
         const resumed = await sendRequest(
           'session/resume',
@@ -568,6 +578,7 @@ export function createAcpClient(clientOpts = {}) {
     timeoutMs,
     idleTimeoutMs,
     maxTurnMs,
+    cancelDrainTimeoutMs,
   }) {
     if (signal?.aborted) {
       throw signal.reason || makeAbortError();
@@ -583,16 +594,32 @@ export function createAcpClient(clientOpts = {}) {
       maxTurnMs !== undefined
         ? Math.max(1, Number(maxTurnMs) || 1800000)
         : Math.max(effectiveIdleTimeoutMs, 1800000);
+    const rawDrainMs = cancelDrainTimeoutMs ?? clientOpts.cancelDrainTimeoutMs;
+    const effectiveCancelDrainMs =
+      rawDrainMs !== undefined ? Math.max(1, Number(rawDrainMs) || 10000) : 10000;
 
-    const queueKey = bot?.agyConversationId || bot?.id || 'default';
+    const queueKey = bot?.id || bot?.agyConversationId || 'default';
     return enqueueForSession(queueKey, async () => {
       if (signal?.aborted) {
         throw signal.reason || makeAbortError();
       }
 
+      const preExistingId = bot?.agyConversationId ? String(bot.agyConversationId).trim() : '';
+      if (preExistingId) {
+        await drainSessionIfCancelling(preExistingId);
+        if (signal?.aborted) {
+          throw signal.reason || makeAbortError();
+        }
+      }
+
       await ensureInitialized();
       const sessionId = await ensureSession({ bot, systemPrompt, history, cwd });
+      await drainSessionIfCancelling(sessionId);
+      if (signal?.aborted) {
+        throw signal.reason || makeAbortError();
+      }
       await syncModelAndMode(sessionId, bot);
+      sessionStates.set(sessionId, { phase: 'running', drainPromise: null, poisoned: false });
 
       let partialText = '';
       let thinking = '';
@@ -748,8 +775,11 @@ export function createAcpClient(clientOpts = {}) {
         },
       });
 
+      let promptRpcPromise = null;
+      let promptSettled = false;
+
       try {
-        const promptRpcPromise = sendRequest(
+        promptRpcPromise = sendRequest(
           'session/prompt',
           {
             sessionId,
@@ -757,7 +787,14 @@ export function createAcpClient(clientOpts = {}) {
           },
           effectiveMaxTurnMs + 5000
         );
-        promptRpcPromise.catch(() => {});
+        promptRpcPromise.then(
+          () => {
+            promptSettled = true;
+          },
+          () => {
+            promptSettled = true;
+          }
+        );
 
         const promptRes = await Promise.race([promptRpcPromise, abortPromise, timeoutPromise]);
         settled = true;
@@ -783,6 +820,35 @@ export function createAcpClient(clientOpts = {}) {
           signal.removeEventListener('abort', onAbort);
         }
         sessionListeners.delete(sessionId);
+
+        if (promptRpcPromise && !promptSettled) {
+          const activePrompt = promptRpcPromise;
+          const drainPromise = Promise.race([
+            activePrompt.then(
+              () => ({ drained: true }),
+              () => ({ drained: true })
+            ),
+            new Promise((resolve) => {
+              const t = setTimeout(() => resolve({ drained: false }), effectiveCancelDrainMs);
+              t.unref?.();
+            }),
+          ]).then((outcome) => {
+            const cur = sessionStates.get(sessionId);
+            if (cur && cur.drainPromise === drainPromise) {
+              if (outcome.drained) {
+                sessionStates.set(sessionId, { phase: 'idle', drainPromise: null, poisoned: false });
+              } else {
+                loadedSessions.delete(sessionId);
+                sessionModels.delete(sessionId);
+                sessionModes.delete(sessionId);
+                sessionStates.set(sessionId, { phase: 'idle', drainPromise: null, poisoned: true });
+              }
+            }
+          });
+          sessionStates.set(sessionId, { phase: 'cancelling', drainPromise, poisoned: false });
+        } else if (sessionStates.get(sessionId)?.phase === 'running') {
+          sessionStates.set(sessionId, { phase: 'idle', drainPromise: null, poisoned: false });
+        }
       }
     });
   }

@@ -416,7 +416,7 @@ process.stdin.on('data', (chunk) => {
     { mode: 0o755 }
   );
 
-  const client = createAcpClient({ bin: mockAcpBin, args: [] });
+  const client = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
   try {
     // 1. Total runtime ~350ms > idleTimeoutMs=120ms succeeds when updates keep arriving
     const okPeriodic = await client.runTurn({
@@ -484,6 +484,171 @@ process.stdin.on('data', (chunk) => {
       await new Promise((r) => setTimeout(r, 20));
     }
     assert.equal(cancelCount, 2);
+  } finally {
+    await client.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('engine-acp.mjs drains cancelled prompts before sending queued turns and recovers from wedged cancellations', async () => {
+  const tmpDir = await createTempDir('agy-bot-acp-drain-');
+  const mockAcpBin = path.join(tmpDir, 'mock-acp-drain.mjs');
+  const logFile = path.join(tmpDir, 'acp-drain.jsonl');
+
+  await fs.writeFile(
+    mockAcpBin,
+    `import fs from 'node:fs';
+const logPath = ${JSON.stringify(logFile)};
+const record = (obj) => fs.appendFileSync(logPath, JSON.stringify(obj) + '\\n');
+let buf = '';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+let sessSeq = 0;
+const activePrompts = new Map();
+const cancellingSessions = new Set();
+
+process.stdin.on('data', (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    record(msg);
+
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === 'session/new') {
+      const sid = 'sess-' + (++sessSeq);
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid } });
+    } else if (msg.method === 'session/resume' || msg.method === 'session/load') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/prompt') {
+      const sid = msg.params.sessionId;
+      const text = msg.params.prompt?.[0]?.text || '';
+
+      if (cancellingSessions.has(sid)) {
+        send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: {
+            code: -32000,
+            message: \`Can't add this prompt to session \${sid}: the running prompt is being cancelled; wait for it to finish, then send this prompt again.\`,
+          },
+        });
+        continue;
+      }
+      if (activePrompts.has(sid)) {
+        send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: { code: -32000, message: \`Concurrent prompt on \${sid}\` },
+        });
+        continue;
+      }
+
+      activePrompts.set(sid, { id: msg.id, mode: text });
+      if (text === 'FOLLOW_UP' || text === 'RECOVER_AFTER_WEDGE') {
+        setTimeout(() => {
+          activePrompts.delete(sid);
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { text: text + ':' + sid } } } });
+          send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+        }, 25);
+      } else if (text === 'BIND_SLOW') {
+        setTimeout(() => {
+          activePrompts.delete(sid);
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'bound:' + sid } } } });
+          send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+        }, 120);
+      }
+    } else if (msg.method === 'session/cancel') {
+      const sid = msg.params?.sessionId;
+      const active = activePrompts.get(sid);
+      if (!active) continue;
+      if (active.mode === 'DELAYED_CANCEL') {
+        cancellingSessions.add(sid);
+        setTimeout(() => {
+          cancellingSessions.delete(sid);
+          activePrompts.delete(sid);
+          send({ jsonrpc: '2.0', id: active.id, result: { stopReason: 'cancelled' } });
+        }, 120);
+      }
+      // WEDGED_CANCEL ignores session/cancel forever
+    }
+  }
+});
+`,
+    { mode: 0o755 }
+  );
+
+  const client = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
+  try {
+    // 1. Delayed cancel rejects turn 1 immediately, drains backend cancel before queued turn 2 runs on same session
+    const initTurn = await client.runTurn({
+      bot: { id: 'b-drain', name: 'BDrain', model: 'flash' },
+      userPrompt: 'FOLLOW_UP',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(initTurn.conversationId, 'sess-1');
+
+    const tStart = Date.now();
+    const p1 = client.runTurn({
+      bot: { id: 'b-drain', agyConversationId: 'sess-1', model: 'flash' },
+      userPrompt: 'DELAYED_CANCEL',
+      idleTimeoutMs: 80,
+      cancelDrainTimeoutMs: 500,
+    });
+    const p2 = client.runTurn({
+      bot: { id: 'b-drain', agyConversationId: 'sess-1', model: 'flash' },
+      userPrompt: 'FOLLOW_UP',
+      idleTimeoutMs: 500,
+      cancelDrainTimeoutMs: 500,
+    });
+
+    await assert.rejects(
+      () => p1,
+      (err) => err?.name === 'TimeoutError' && /stalled/i.test(err.message)
+    );
+    assert.ok(Date.now() - tStart < 175, 'Turn 1 timeout should not wait for cancel drain');
+
+    const res2 = await p2;
+    assert.equal(res2.conversationId, 'sess-1');
+    assert.equal(res2.text, 'FOLLOW_UP:sess-1');
+
+    // 2. Wedged cancel times out drain, poisons sess-1, and recovers transparently on fresh sess-2
+    const p3 = client.runTurn({
+      bot: { id: 'b-drain', agyConversationId: 'sess-1', model: 'flash' },
+      userPrompt: 'WEDGED_CANCEL',
+      idleTimeoutMs: 70,
+      cancelDrainTimeoutMs: 110,
+    });
+    const p4 = client.runTurn({
+      bot: { id: 'b-drain', agyConversationId: 'sess-1', model: 'flash' },
+      userPrompt: 'RECOVER_AFTER_WEDGE',
+      idleTimeoutMs: 500,
+      cancelDrainTimeoutMs: 110,
+    });
+    await assert.rejects(() => p3, (err) => err?.name === 'TimeoutError');
+    const res4 = await p4;
+    assert.equal(res4.conversationId, 'sess-2');
+    assert.equal(res4.text, 'RECOVER_AFTER_WEDGE:sess-2');
+
+    // 3. Queue key stays stable on bot.id before and after agyConversationId is assigned
+    const p5 = client.runTurn({
+      bot: { id: 'b-stable', model: 'flash' },
+      userPrompt: 'BIND_SLOW',
+      idleTimeoutMs: 500,
+    });
+    const p6 = client.runTurn({
+      bot: { id: 'b-stable', agyConversationId: 'sess-3', model: 'flash' },
+      userPrompt: 'FOLLOW_UP',
+      idleTimeoutMs: 500,
+    });
+    const [res5, res6] = await Promise.all([p5, p6]);
+    assert.equal(res5.text, 'bound:sess-3');
+    assert.equal(res6.text, 'FOLLOW_UP:sess-3');
   } finally {
     await client.close();
     await fs.rm(tmpDir, { recursive: true, force: true });
