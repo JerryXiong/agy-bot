@@ -201,6 +201,16 @@ export function buildAcpChildEnv(baseEnv = process.env, proxyResolution = null) 
   return out;
 }
 
+const TERMINAL_TOOL_STATUSES = new Set([
+  'completed',
+  'failed',
+  'error',
+  'cancelled',
+  'canceled',
+  'rejected',
+  'denied',
+]);
+
 function isExistingFile(filePath) {
   try {
     return Boolean(filePath && fs.existsSync(filePath) && fs.statSync(filePath).isFile());
@@ -788,6 +798,7 @@ export function createAcpClient(clientOpts = {}) {
     signal,
     timeoutMs,
     idleTimeoutMs,
+    toolIdleTimeoutMs,
     maxTurnMs,
     cancelDrainTimeoutMs,
   }) {
@@ -808,6 +819,11 @@ export function createAcpClient(clientOpts = {}) {
     const rawDrainMs = cancelDrainTimeoutMs ?? clientOpts.cancelDrainTimeoutMs;
     const effectiveCancelDrainMs =
       rawDrainMs !== undefined ? Math.max(1, Number(rawDrainMs) || 10000) : 10000;
+    const defaultToolIdleMs = Math.min(effectiveMaxTurnMs, Math.max(effectiveIdleTimeoutMs, 900000));
+    const effectiveToolIdleTimeoutMs =
+      toolIdleTimeoutMs !== undefined
+        ? Math.min(effectiveMaxTurnMs, Math.max(1, Number(toolIdleTimeoutMs) || defaultToolIdleMs))
+        : defaultToolIdleMs;
 
     const queueKey = bot?.id || bot?.agyConversationId || 'default';
     return enqueueForSession(queueKey, async () => {
@@ -875,7 +891,12 @@ export function createAcpClient(clientOpts = {}) {
 
       let idleHandle = null;
       let maxTurnHandle = null;
-      let waitingForPermission = false;
+      let waitPhase = 'waiting_model';
+
+      const hasActiveTools = () =>
+        Array.from(toolMap.values()).some(
+          (t) => !TERMINAL_TOOL_STATUSES.has(String(t?.status || '').toLowerCase())
+        );
 
       const pauseIdleWatchdog = () => {
         if (idleHandle) {
@@ -901,15 +922,15 @@ export function createAcpClient(clientOpts = {}) {
 
       const resetIdleWatchdog = () => {
         pauseIdleWatchdog();
-        if (settled || waitingForPermission) return;
+        if (settled || waitPhase === 'waiting_permission') return;
+        const limitMs = waitPhase === 'waiting_tool' ? effectiveToolIdleTimeoutMs : effectiveIdleTimeoutMs;
+        const msg =
+          waitPhase === 'waiting_tool'
+            ? `ACP tool call stalled after ${limitMs}ms without activity`
+            : `ACP turn stalled after ${limitMs}ms without activity`;
         idleHandle = setTimeout(() => {
-          triggerTimeout(
-            makeTimeoutError(
-              effectiveIdleTimeoutMs,
-              `ACP turn stalled after ${effectiveIdleTimeoutMs}ms without activity`
-            )
-          );
-        }, effectiveIdleTimeoutMs);
+          triggerTimeout(makeTimeoutError(limitMs, msg));
+        }, limitMs);
         idleHandle.unref?.();
       };
 
@@ -924,17 +945,20 @@ export function createAcpClient(clientOpts = {}) {
         onUpdate(update) {
           if (!update || typeof update !== 'object') return;
           const kind = update.sessionUpdate;
-          if (kind) {
-            resetIdleWatchdog();
-          }
 
           if (kind === 'agent_thought_chunk') {
+            if (waitPhase !== 'waiting_permission') {
+              waitPhase = 'waiting_model';
+            }
             const chunkText = String(update.content?.text || '');
             if (chunkText) {
               thinking += chunkText;
               onProgress?.(buildProgressPayload('thinking'));
             }
           } else if (kind === 'agent_message_chunk') {
+            if (waitPhase !== 'waiting_permission') {
+              waitPhase = 'waiting_model';
+            }
             const chunkText = String(update.content?.text || '');
             if (chunkText) {
               partialText += chunkText;
@@ -955,15 +979,22 @@ export function createAcpClient(clientOpts = {}) {
               toolOrder.push(tcId);
             }
             toolMap.set(tcId, next);
+            if (waitPhase !== 'waiting_permission') {
+              waitPhase = hasActiveTools() ? 'waiting_tool' : 'waiting_model';
+            }
             onProgress?.(buildProgressPayload('tool_use'));
           } else if (kind === 'usage_update') {
             if (typeof update.used === 'number') {
               usedTokens = update.used;
             }
           }
+
+          if (kind) {
+            resetIdleWatchdog();
+          }
         },
         async onPermission(params) {
-          waitingForPermission = true;
+          waitPhase = 'waiting_permission';
           pauseIdleWatchdog();
           try {
             if (typeof onPermissionRequest === 'function') {
@@ -980,7 +1011,7 @@ export function createAcpClient(clientOpts = {}) {
               options[0];
             return allowOpt?.optionId ? { optionId: allowOpt.optionId } : { cancelled: true };
           } finally {
-            waitingForPermission = false;
+            waitPhase = hasActiveTools() ? 'waiting_tool' : 'waiting_model';
             resetIdleWatchdog();
           }
         },
