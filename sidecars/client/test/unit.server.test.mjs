@@ -725,6 +725,122 @@ process.stdin.on('data', (chunk) => {
   }
 });
 
+test('engine-acp.mjs uses toolIdleTimeoutMs while tools run and reverts to idleTimeoutMs when model streams', async () => {
+  const tmpDir = await createTempDir('agy-bot-acp-toolwd-');
+  const mockAcpBin = path.join(tmpDir, 'mock-acp-toolwd.mjs');
+  const logFile = path.join(tmpDir, 'acp-toolwd.jsonl');
+
+  await fs.writeFile(
+    mockAcpBin,
+    `import fs from 'node:fs';
+const logPath = ${JSON.stringify(logFile)};
+const record = (obj) => fs.appendFileSync(logPath, JSON.stringify(obj) + '\\n');
+let buf = '';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const activePrompts = new Map();
+
+process.stdin.on('data', (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    record(msg);
+
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === 'session/new') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-tool-1' } });
+    } else if (msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/prompt') {
+      const sid = msg.params.sessionId;
+      const text = msg.params.prompt?.[0]?.text || '';
+      activePrompts.set(sid, msg.id);
+
+      if (text === 'LONG_TOOL') {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc_long', name: 'run_command', status: 'in_progress' } } });
+        setTimeout(() => {
+          if (activePrompts.get(sid) !== msg.id) return;
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc_long', status: 'completed' } } });
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'Tool finished cleanly.' } } } });
+          activePrompts.delete(sid);
+          send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+        }, 220);
+      } else if (text === 'STALLED_TOOL') {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc_stuck', name: 'run_command', status: 'in_progress' } } });
+      } else if (text === 'MISSED_TOOL_END_THEN_MODEL_STALL') {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc_leak', name: 'run_command', status: 'in_progress' } } });
+        setTimeout(() => {
+          if (activePrompts.get(sid) !== msg.id) return;
+          send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { text: 'Streaming after unclosed tool...' } } } });
+        }, 40);
+      }
+    } else if (msg.method === 'session/cancel') {
+      const sid = msg.params?.sessionId;
+      const promptId = activePrompts.get(sid);
+      if (promptId) {
+        activePrompts.delete(sid);
+        send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'cancelled' } });
+      }
+    }
+  }
+});
+`,
+    { mode: 0o755 }
+  );
+
+  const client = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
+  try {
+    // 1. Tool execution silence > idleTimeoutMs (110ms) but < toolIdleTimeoutMs (450ms) succeeds
+    const okLongTool = await client.runTurn({
+      bot: { id: 'b-tool', model: 'flash' },
+      userPrompt: 'LONG_TOOL',
+      idleTimeoutMs: 110,
+      toolIdleTimeoutMs: 450,
+      maxTurnMs: 2000,
+    });
+    assert.equal(okLongTool.text, 'Tool finished cleanly.');
+    assert.equal(okLongTool.completedToolCount, 1);
+
+    // 2. Truly hung tool still trips toolIdleTimeoutMs cap and emits session/cancel
+    await assert.rejects(
+      () =>
+        client.runTurn({
+          bot: { id: 'b-tool', model: 'flash' },
+          userPrompt: 'STALLED_TOOL',
+          idleTimeoutMs: 90,
+          toolIdleTimeoutMs: 190,
+          maxTurnMs: 2000,
+        }),
+      (err) => err?.name === 'TimeoutError' && /tool call stalled after 190ms/i.test(err.message)
+    );
+
+    // 3. Model chunk after a missed terminal tool update reverts phase to waiting_model (100ms, not 600ms)
+    const t0 = Date.now();
+    await assert.rejects(
+      () =>
+        client.runTurn({
+          bot: { id: 'b-tool', model: 'flash' },
+          userPrompt: 'MISSED_TOOL_END_THEN_MODEL_STALL',
+          idleTimeoutMs: 100,
+          toolIdleTimeoutMs: 600,
+          maxTurnMs: 2000,
+        }),
+      (err) => err?.name === 'TimeoutError' && /turn stalled after 100ms/i.test(err.message)
+    );
+    assert.ok(Date.now() - t0 < 350, 'Model stall after unclosed tool must use idleTimeoutMs, not toolIdleTimeoutMs');
+
+    const logLines = (await fs.readFile(logFile, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(logLines.filter((m) => m.method === 'session/cancel').length, 2);
+  } finally {
+    await client.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('engine-local.mjs normalizes URLs, ignores legacy OMLX_* env vars, checks optional AGY_BOT_WEB_SEARCH_SCRIPT, and enforces streaming idle watchdog', async () => {
   assert.equal(normalizeLocalBaseUrl('http://127.0.0.1:1234/v1/'), 'http://127.0.0.1:1234');
   assert.equal(normalizeLocalBaseUrl('http://localhost:11434///'), 'http://localhost:11434');
