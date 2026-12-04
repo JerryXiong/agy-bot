@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { INITIAL_BOTS, writeBotPromptFile } from './prompts.mjs';
+import { normalizePermissionMode, normalizePermissions } from './permissions.mjs';
 
 const CUSTOM_BOT_PALETTES = [
   ['#10B981', '#133A2E', '#0A211A'],
@@ -103,6 +104,8 @@ function rowToEntity(row) {
     tone: row.tone || '',
     sandbox: Boolean(row.sandbox),
     skills: safeParseJson(row.skills_json, []),
+    permissions: normalizePermissions(safeParseJson(row.permissions_json, {}), row),
+    permissionMode: normalizePermissionMode(row.permission_mode),
     keywords: row.keywords || '',
     members: safeParseJson(row.members_json, []),
     agyConversationId: row.agy_conversation_id || null,
@@ -172,6 +175,8 @@ export function createDatabase(dataDir = resolveDataDir()) {
       tone TEXT NOT NULL DEFAULT '',
       sandbox INTEGER NOT NULL DEFAULT 1,
       skills_json TEXT NOT NULL DEFAULT '[]',
+      permissions_json TEXT NOT NULL DEFAULT '{}',
+      permission_mode TEXT NOT NULL DEFAULT 'inherit',
       keywords TEXT NOT NULL DEFAULT '',
       members_json TEXT NOT NULL DEFAULT '[]',
       agy_conversation_id TEXT,
@@ -221,6 +226,12 @@ export function createDatabase(dataDir = resolveDataDir()) {
   if (!botCols.some((c) => c.name === 'avatar_url')) {
     db.exec("ALTER TABLE bots ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
   }
+  if (!botCols.some((c) => c.name === 'permissions_json')) {
+    db.exec("ALTER TABLE bots ADD COLUMN permissions_json TEXT NOT NULL DEFAULT '{}'");
+  }
+  if (!botCols.some((c) => c.name === 'permission_mode')) {
+    db.exec("ALTER TABLE bots ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'inherit'");
+  }
 
   // Heal stale auto-generated group role/subtitle counts on startup (preserving custom descriptions).
   const existingGroups = db.prepare("SELECT id, role, subtitle, members_json FROM bots WHERE kind = 'group'").all();
@@ -248,12 +259,12 @@ export function createDatabase(dataDir = resolveDataDir()) {
     INSERT INTO bots (
       id, kind, name, short, role, subtitle, color, bg1, bg2, avatar_url,
       pinned, unread, last_time, last_preview, engine, model, tone,
-      sandbox, skills_json, keywords, members_json, agy_conversation_id,
+      sandbox, skills_json, permissions_json, permission_mode, keywords, members_json, agy_conversation_id,
       custom, sort_order, created_at
     ) VALUES (
       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?, ?, ?,
-      ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?, ?,
       ?, ?, ?
     )
   `);
@@ -320,6 +331,8 @@ export function createDatabase(dataDir = resolveDataDir()) {
           bot.tone || '',
           toIntBool(bot.sandbox, 1),
           JSON.stringify(Array.isArray(bot.skills) ? bot.skills : []),
+          JSON.stringify(normalizePermissions(bot.permissions, bot)),
+          normalizePermissionMode(bot.permissionMode),
           bot.keywords || '',
           JSON.stringify(Array.isArray(bot.members) ? bot.members : []),
           bot.agyConversationId || null,
@@ -442,6 +455,17 @@ export function createDatabase(dataDir = resolveDataDir()) {
     const createdAt = input.createdAt || new Date().toISOString();
     const time = input.lastTime || nowHHMM();
 
+    const sandboxFlag = toIntBool(input.sandbox, 1);
+    const initialPerms = normalizePermissions(input.permissions, { id, kind, sandbox: sandboxFlag });
+    let permissionMode = normalizePermissionMode(input.permissionMode);
+    if (permissionMode === 'turbo' && input.permissions?.['auto.turbo'] === undefined) {
+      initialPerms['auto.turbo'] = true;
+    } else if (permissionMode !== 'inherit' && permissionMode !== 'turbo' && input.permissions?.['auto.turbo'] === undefined) {
+      initialPerms['auto.turbo'] = false;
+    } else if (input.permissionMode === undefined && initialPerms['auto.turbo'] === true) {
+      permissionMode = 'turbo';
+    }
+
     stmtInsertBot.run(
       id,
       kind,
@@ -460,8 +484,10 @@ export function createDatabase(dataDir = resolveDataDir()) {
       cleanEngine,
       cleanModel,
       String(input.tone || '').trim(),
-      toIntBool(input.sandbox, 1),
+      sandboxFlag,
       JSON.stringify(Array.isArray(input.skills) ? input.skills : []),
+      JSON.stringify(initialPerms),
+      permissionMode,
       String(input.keywords ?? cleanName).trim(),
       JSON.stringify(members),
       input.agyConversationId || null,
@@ -553,6 +579,48 @@ export function createDatabase(dataDir = resolveDataDir()) {
     if (Object.prototype.hasOwnProperty.call(patch, 'skills') && patch.skills !== undefined) {
       sets.push('skills_json = ?');
       values.push(JSON.stringify(Array.isArray(patch.skills) ? patch.skills : []));
+    }
+    const hasPermsPatch =
+      Object.prototype.hasOwnProperty.call(patch, 'permissions') &&
+      patch.permissions &&
+      typeof patch.permissions === 'object' &&
+      !Array.isArray(patch.permissions);
+    const hasModePatch =
+      Object.prototype.hasOwnProperty.call(patch, 'permissionMode') &&
+      patch.permissionMode !== undefined;
+
+    if (hasPermsPatch || hasModePatch) {
+      const targetMeta = {
+        ...existing,
+        ...(patch.sandbox !== undefined ? { sandbox: Boolean(patch.sandbox) } : {}),
+      };
+      const merged = normalizePermissions(
+        { ...(existing.permissions || {}), ...(hasPermsPatch ? patch.permissions : {}) },
+        targetMeta
+      );
+
+      if (hasModePatch) {
+        const nextMode = normalizePermissionMode(patch.permissionMode);
+        if (!hasPermsPatch || patch.permissions['auto.turbo'] === undefined) {
+          merged['auto.turbo'] = nextMode === 'turbo';
+        }
+        sets.push('permission_mode = ?');
+        values.push(nextMode);
+        sets.push('permissions_json = ?');
+        values.push(JSON.stringify(merged));
+      } else {
+        sets.push('permissions_json = ?');
+        values.push(JSON.stringify(merged));
+        if (typeof patch.permissions['auto.turbo'] === 'boolean') {
+          if (patch.permissions['auto.turbo'] === true) {
+            sets.push('permission_mode = ?');
+            values.push('turbo');
+          } else if (existing.permissionMode === 'turbo') {
+            sets.push('permission_mode = ?');
+            values.push('inherit');
+          }
+        }
+      }
     }
     if (Object.prototype.hasOwnProperty.call(patch, 'members') && patch.members !== undefined) {
       const cleanMembers = existing.kind === 'group' ? sanitizeGroupMembers(patch.members) : [];

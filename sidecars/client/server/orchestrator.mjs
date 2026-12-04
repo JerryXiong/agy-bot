@@ -14,6 +14,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { normalizeEngineKind, resolveDataDir } from './db.mjs';
 import {
+  classifyAcpToolPermission,
+  normalizePermissions,
+  readAntigravityHostPermissions,
+  resolveEffectivePermissionMode,
+} from './permissions.mjs';
+import {
   buildChiefSystemPrompt,
   buildSpecialistSystemPrompt,
   buildGroupSystemPrompt,
@@ -345,6 +351,9 @@ export function createOrchestrator({
   dataDir,
   sseHub,
   getLocalConfig = () => resolveLocalConfig(),
+  acpTurnFn = runAcpTurn,
+  isAcpAvailableFn = isAcpAvailable,
+  getHostPermissionsFn = readAntigravityHostPermissions,
   mockEngine = process.env.AGY_BOT_MOCK_ENGINE === '1',
 }) {
   const resolvedDataDir = dataDir || resolveDataDir();
@@ -509,6 +518,92 @@ export function createOrchestrator({
     return Array.from(pendingPermissions.values()).map(serializePermission);
   }
 
+  function evaluateBotToolPermission({ botId, fallbackBot = null, toolCall, options }) {
+    const liveBot = (botId && db.getEntity(botId)) || fallbackBot || {};
+    const livePerms = normalizePermissions(liveBot.permissions, liveBot);
+    const hostPerms =
+      typeof getHostPermissionsFn === 'function' ? getHostPermissionsFn() : readAntigravityHostPermissions();
+    const effective = resolveEffectivePermissionMode(liveBot, hostPerms);
+    const requiredPerm = classifyAcpToolPermission(toolCall);
+    const optsList = Array.isArray(options) ? options : [];
+
+    if (effective.mode === 'turbo') {
+      if (requiredPerm && livePerms[requiredPerm] === false) {
+        const rejectOpt = optsList.find(
+          (o) => o?.kind === 'reject_once' || o?.kind === 'reject_always'
+        );
+        return {
+          action: 'deny',
+          liveBot,
+          requiredPerm,
+          effectiveMode: effective.mode,
+          decision: rejectOpt?.optionId ? { optionId: String(rejectOpt.optionId) } : { cancelled: true },
+        };
+      }
+      const allowOpt =
+        optsList.find((o) => o?.kind === 'allow_always') ||
+        optsList.find((o) => o?.kind === 'allow_once') ||
+        optsList.find((o) => /allow/i.test(String(o?.kind || o?.optionId || o?.name || ''))) ||
+        optsList[0];
+      return {
+        action: 'allow',
+        liveBot,
+        requiredPerm,
+        effectiveMode: 'turbo',
+        decision: allowOpt?.optionId ? { optionId: String(allowOpt.optionId) } : { cancelled: true },
+      };
+    }
+
+    return {
+      action: 'prompt',
+      liveBot,
+      requiredPerm,
+      effectiveMode: effective.mode,
+      decision: null,
+    };
+  }
+
+  function reconcilePendingPermissionsForBot(botId = null) {
+    const isZh = getActiveLang() === 'zh';
+    let resolvedCount = 0;
+    for (const entry of Array.from(pendingPermissions.values())) {
+      if (botId && entry.botId !== botId) continue;
+      const evaluation = evaluateBotToolPermission({
+        botId: entry.botId,
+        toolCall: entry.toolCall,
+        options: entry.options,
+      });
+      if (evaluation.action !== 'allow' && evaluation.action !== 'deny') {
+        continue;
+      }
+      const run = entry.runId ? activeRuns.get(entry.runId) : null;
+      const botLabel = evaluation.liveBot?.name || entry.botName || entry.botId || 'Agent';
+      if (run) {
+        const permTag = evaluation.requiredPerm || String(entry.toolCall?.name || entry.toolCall?.title || 'tool');
+        broadcastRunStatus(run, {
+          status: 'tool_calling',
+          botId: entry.botId,
+          botName: botLabel,
+          label:
+            evaluation.action === 'allow'
+              ? isZh
+                ? `Turbo 模式已自动放行 ${botLabel} 的 ${permTag}`
+                : `Turbo mode auto-approved ${permTag} for ${botLabel}`
+              : isZh
+                ? `已按权限策略拦截 ${botLabel} 的 ${permTag} 调用`
+                : `Blocked ${permTag} tool call by ${botLabel} policy`,
+        });
+      }
+      entry.finish(evaluation.decision);
+      resolvedCount += 1;
+    }
+    return resolvedCount;
+  }
+
+  function reconcileAllPendingPermissions() {
+    return reconcilePendingPermissionsForBot(null);
+  }
+
   function formatAcpUnavailableMessage(bot, lang = 'en') {
     if (lang === 'zh') {
       return `当前未检测到可用的 agy ACP 引擎。请确认已安装并登录 Antigravity CLI（agy），或在右侧「档案/路由」面板中将「${bot.name}」切换为本机 OpenAI 兼容端点后再试。`;
@@ -591,25 +686,61 @@ export function createOrchestrator({
       };
     }
 
-    if (!isAcpAvailable()) {
+    if (!isAcpAvailableFn()) {
       throw new EngineUnavailableError(formatAcpUnavailableMessage(bot, lang));
     }
 
-    const res = await runAcpTurn({
+    const res = await acpTurnFn({
       bot,
       systemPrompt,
       history,
       userPrompt: effectiveUserPrompt,
       cwd: process.cwd(),
       onProgress,
-      onPermissionRequest: ({ toolCall, options, signal: permSignal }) =>
-        requestInteractivePermission({
+      onPermissionRequest: ({ toolCall, options, signal: permSignal }) => {
+        const evaluation = evaluateBotToolPermission({
+          botId: bot?.id,
+          fallbackBot: bot,
+          toolCall,
+          options,
+        });
+        const liveName = evaluation.liveBot?.name || bot.name;
+        const isZh = lang === 'zh';
+        if (evaluation.action === 'deny') {
+          if (run) {
+            broadcastRunStatus(run, {
+              status: 'tool_calling',
+              botId: bot.id,
+              botName: liveName,
+              label: isZh
+                ? `已按权限策略拦截 ${liveName} 的 ${evaluation.requiredPerm} 调用`
+                : `Blocked ${evaluation.requiredPerm} tool call by ${liveName} policy`,
+            });
+          }
+          return Promise.resolve(evaluation.decision);
+        }
+        if (evaluation.action === 'allow') {
+          if (run) {
+            const permTag = evaluation.requiredPerm || String(toolCall?.name || toolCall?.title || 'tool');
+            broadcastRunStatus(run, {
+              status: 'tool_calling',
+              botId: bot.id,
+              botName: liveName,
+              label: isZh
+                ? `Turbo 模式已自动放行 ${liveName} 的 ${permTag}`
+                : `Turbo mode auto-approved ${permTag} for ${liveName}`,
+            });
+          }
+          return Promise.resolve(evaluation.decision);
+        }
+        return requestInteractivePermission({
           run,
-          bot,
+          bot: evaluation.liveBot || bot,
           toolCall,
           options,
           signal: permSignal || signal,
-        }),
+        });
+      },
       signal,
     });
 
@@ -1603,6 +1734,8 @@ export function createOrchestrator({
     cancelRun,
     getActiveRuns,
     resolvePermission,
+    reconcilePendingPermissionsForBot,
+    reconcileAllPendingPermissions,
     getPendingPermissions,
     shutdown,
     parseActionBlocks,

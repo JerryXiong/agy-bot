@@ -21,7 +21,7 @@ import {
   writeBotPromptFile,
 } from '../server/prompts.mjs';
 import { createDatabase, normalizeEngineKind } from '../server/db.mjs';
-import { parseActionBlocks, parseCreateBotIntent } from '../server/orchestrator.mjs';
+import { createOrchestrator, parseActionBlocks, parseCreateBotIntent } from '../server/orchestrator.mjs';
 import {
   buildAcpChildEnv,
   createAcpClient,
@@ -29,7 +29,16 @@ import {
   normalizeAcpProxyConfig,
   parseScutilProxyOutput,
   resolveAcpBinary,
+  syncAcpCliSettings,
 } from '../server/engine-acp.mjs';
+import {
+  PERMISSION_CATALOG,
+  PERMISSION_MODES,
+  classifyAcpToolPermission,
+  normalizePermissions,
+  readAntigravityHostPermissions,
+  resolveEffectivePermissionMode,
+} from '../server/permissions.mjs';
 import {
   isLocalWebSearchAvailable,
   normalizeLocalBaseUrl,
@@ -1020,5 +1029,209 @@ test('sse-hub.mjs enforces per-port client cap, replaces matching clientId, emit
   } finally {
     hub.closeAll();
     assert.equal(hub.clientCount(), 0);
+  }
+});
+
+test('permissions.mjs reads host Antigravity config, resolves effective mode, and classifies generic tools', async () => {
+  assert.deepEqual(PERMISSION_MODES, ['request-review', 'default', 'auto', 'turbo']);
+  assert.deepEqual(
+    PERMISSION_CATALOG.map((p) => p.key),
+    ['auto.turbo', 'fs.read', 'fs.write', 'shell.exec', 'web.search', 'external.write']
+  );
+
+  const tmpHome = await createTempDir('agy-perms-home-');
+  try {
+    const missing = readAntigravityHostPermissions({ homeDir: tmpHome });
+    assert.equal(missing.available, false);
+    assert.equal(missing.mode, null);
+
+    const cfgDir = path.join(tmpHome, '.gemini', 'config');
+    await fs.mkdir(cfgDir, { recursive: true });
+    await fs.writeFile(
+      path.join(cfgDir, 'config.json'),
+      JSON.stringify({
+        userSettings: {
+          permissionPreset: 'AGENT_PERMISSION_PRESET_TURBO',
+          autoExecutionPolicy: 'CASCADE_COMMANDS_AUTO_EXECUTION_EAGER',
+          enableTerminalSandbox: false,
+        },
+      }),
+      'utf8'
+    );
+
+    const host = readAntigravityHostPermissions({ homeDir: tmpHome });
+    assert.equal(host.available, true);
+    assert.equal(host.mode, 'turbo');
+    assert.equal(host.enableTerminalSandbox, false);
+
+    // Explicit bot mode overrides host preset
+    assert.deepEqual(resolveEffectivePermissionMode({ permissionMode: 'request-review' }, host), {
+      mode: 'request-review',
+      configuredMode: 'request-review',
+      source: 'bot',
+      hostMode: 'turbo',
+      fromSettings: false,
+    });
+
+    // Inherit + host preset follows settings
+    assert.deepEqual(resolveEffectivePermissionMode({ permissionMode: 'inherit', permissions: {} }, host), {
+      mode: 'turbo',
+      configuredMode: 'inherit',
+      source: 'antigravity-settings',
+      hostMode: 'turbo',
+      fromSettings: true,
+    });
+
+    // Legacy auto.turbo flag still resolves turbo when inheriting
+    assert.equal(
+      resolveEffectivePermissionMode(
+        { permissionMode: 'inherit', permissions: { 'auto.turbo': true } },
+        { available: true, mode: 'default' }
+      ).mode,
+      'turbo'
+    );
+
+    assert.equal(classifyAcpToolPermission({ name: 'run_command', rawInput: { command: 'npm test' } }), 'shell.exec');
+    assert.equal(classifyAcpToolPermission({ name: 'write_file' }), 'fs.write');
+    assert.equal(classifyAcpToolPermission({ name: 'read_file' }), 'fs.read');
+    assert.equal(classifyAcpToolPermission({ name: 'web_search' }), 'web.search');
+    assert.equal(classifyAcpToolPermission({ name: 'open_pr' }), 'external.write');
+    assert.equal(classifyAcpToolPermission({ name: 'custom_noop' }), null);
+  } finally {
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('db.mjs syncs permissionMode and auto.turbo, and syncAcpCliSettings writes --cli_dir_name settings.json', async () => {
+  const dataDir = await createTempDir('agy-perms-db-');
+  const tmpHome = await createTempDir('agy-perms-cli-home-');
+  const db = createDatabase(dataDir);
+
+  try {
+    const bot = db.createBot({
+      id: 'worker_perm',
+      kind: 'bot',
+      name: 'Worker',
+      engine: 'acp',
+      sandbox: 0,
+      permissionMode: 'turbo',
+    });
+    assert.equal(bot.permissionMode, 'turbo');
+    assert.equal(normalizePermissions(bot.permissions, bot)['auto.turbo'], true);
+
+    const updated = db.updateBot('worker_perm', { permissionMode: 'request-review' });
+    assert.equal(updated.permissionMode, 'request-review');
+    assert.equal(updated.permissions['auto.turbo'], false);
+
+    // Turning auto.turbo back on promotes permissionMode to turbo when not explicitly overriding
+    const promoted = db.updateBot('worker_perm', {
+      permissions: { ...updated.permissions, 'auto.turbo': true },
+    });
+    assert.equal(promoted.permissionMode, 'turbo');
+
+    const settingsPath = syncAcpCliSettings({
+      args: ['--app-data-dir=antigravity-cli', '--cli_dir_name', 'agy-sidecar'],
+      homeDir: tmpHome,
+      hostPermissions: { available: true, mode: 'turbo' },
+    });
+    assert.equal(settingsPath, path.join(tmpHome, '.gemini', 'antigravity-cli', 'agy-sidecar', 'settings.json'));
+    const written = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
+    assert.equal(written.permissions.preset, 'turbo');
+  } finally {
+    db.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('orchestrator.mjs re-evaluates live permissions mid-turn and resolves pending requests when switched to Turbo', async () => {
+  const dataDir = await createTempDir('agy-perms-orch-');
+  const db = createDatabase(dataDir);
+  const events = [];
+  const sseHub = {
+    broadcast(event, data) {
+      events.push({ event, data });
+    },
+  };
+
+  let shellPermResult = null;
+  let writePermResult = null;
+
+  const orch = createOrchestrator({
+    db,
+    dataDir,
+    sseHub,
+    isAcpAvailableFn: () => true,
+    getHostPermissionsFn: () => ({ available: true, mode: 'default' }),
+    mockEngine: false,
+    acpTurnFn: async ({ onPermissionRequest }) => {
+      // First tool call hits while bot is request-review -> enters interactive dock
+      shellPermResult = await onPermissionRequest({
+        toolCall: { toolCallId: 'tc_shell', name: 'run_command' },
+        options: [
+          { optionId: 'allow_once', kind: 'allow_once' },
+          { optionId: 'reject_once', kind: 'reject_once' },
+        ],
+      });
+      // Second tool call runs after bot switched to Turbo with fs.write: false -> must deny immediately
+      writePermResult = await onPermissionRequest({
+        toolCall: { toolCallId: 'tc_write', name: 'write_file' },
+        options: [
+          { optionId: 'allow_once', kind: 'allow_once' },
+          { optionId: 'reject_once', kind: 'reject_once' },
+        ],
+      });
+      return { text: 'Turn finished cleanly', sessionId: 'sess-live-perm', thinking: '', toolCalls: [] };
+    },
+  });
+
+  try {
+    db.createBot({
+      id: 'ops_helper',
+      kind: 'bot',
+      name: 'Ops Helper',
+      engine: 'acp',
+      sandbox: 0,
+      permissionMode: 'request-review',
+      permissions: {
+        'auto.turbo': false,
+        'fs.read': true,
+        'fs.write': false,
+        'shell.exec': true,
+        'web.search': true,
+        'external.write': false,
+      },
+    });
+
+    orch.handleUserMessage('ops_helper', 'run diagnostics');
+
+    // Wait briefly for the first permission request to pause in pendingPermissions
+    for (let i = 0; i < 60 && orch.getPendingPermissions().length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const pendingBefore = orch.getPendingPermissions();
+    assert.equal(pendingBefore.length, 1);
+    assert.equal(pendingBefore[0].botId, 'ops_helper');
+
+    // Switch the bot to Turbo mid-turn and reconcile pending permissions
+    db.updateBot('ops_helper', { permissionMode: 'turbo' });
+    const resolvedCount = orch.reconcilePendingPermissionsForBot('ops_helper');
+    assert.equal(resolvedCount, 1);
+    assert.equal(orch.getPendingPermissions().length, 0);
+
+    for (
+      let i = 0;
+      i < 80 && !events.some((e) => e.event === 'run_status' && e.data?.active === false);
+      i += 1
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.deepEqual(shellPermResult, { optionId: 'allow_once' });
+    assert.deepEqual(writePermResult, { optionId: 'reject_once' });
+    assert.ok(events.some((e) => e.event === 'permission_request'));
+    assert.ok(events.some((e) => e.event === 'permission_resolved' && e.data.optionId === 'allow_once'));
+  } finally {
+    db.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
   }
 });

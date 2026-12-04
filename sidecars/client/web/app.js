@@ -93,6 +93,9 @@
     acpModels: [],
     mockEngine: false,
     standaloneUrl: null,
+    permissionCatalog: [],
+    permissionModes: [],
+    hostPermissions: null,
     acpProxy: {
       mode: 'auto',
       customUrl: '',
@@ -167,7 +170,9 @@
   const headerTitleEl = document.getElementById('header-title');
   const headerBadgeEl = document.getElementById('header-badge');
   const headerModelPillEl = document.getElementById('header-model-pill');
+  const headerPermPillEl = document.getElementById('header-perm-pill');
   const modelSwitcherPopoverEl = document.getElementById('model-switcher-popover');
+  const permSwitcherPopoverEl = document.getElementById('perm-switcher-popover');
   const headerSubtitleEl = document.getElementById('header-subtitle');
   const restartSidecarBtn = document.getElementById('restart-sidecar-btn');
   const restartBtnLabel = document.getElementById('restart-btn-label');
@@ -1401,6 +1406,7 @@
     if (modelSwitcherPopoverEl) {
       modelSwitcherPopoverEl.classList.add('hidden');
     }
+    closePermSwitcher();
     messengerShell.classList.remove('roster-open');
 
     if (Number(target.unread) > 0) {
@@ -1639,6 +1645,227 @@
     headerModelPillEl.title = t('modelPillTitle', { label });
   }
 
+  function resolveBotEffectiveMode(entity) {
+    if (!entity) {
+      return { mode: 'auto', configuredMode: 'inherit', fromSettings: false, hostMode: null };
+    }
+    const rawConfigured = String(entity.permissionMode || '').trim().toLowerCase();
+    const configuredMode = ['request-review', 'default', 'auto', 'turbo'].includes(rawConfigured)
+      ? rawConfigured
+      : 'inherit';
+    const hostMode =
+      state.hostPermissions?.available &&
+      ['request-review', 'default', 'auto', 'turbo'].includes(state.hostPermissions.mode)
+        ? state.hostPermissions.mode
+        : null;
+    if (configuredMode !== 'inherit') {
+      return { mode: configuredMode, configuredMode, fromSettings: false, hostMode };
+    }
+    if (entity.permissions?.['auto.turbo'] === true) {
+      return { mode: 'turbo', configuredMode: 'inherit', fromSettings: false, hostMode };
+    }
+    if (hostMode) {
+      return { mode: hostMode, configuredMode: 'inherit', fromSettings: true, hostMode };
+    }
+    return { mode: 'auto', configuredMode: 'inherit', fromSettings: false, hostMode: null };
+  }
+
+  function getPermModeLabel(modeId) {
+    const isZh = getLocale() === 'zh';
+    const entry = Array.isArray(state.permissionModes)
+      ? state.permissionModes.find((m) => m.id === modeId)
+      : null;
+    if (entry) {
+      return isZh ? entry.labelZh || entry.labelEn : entry.labelEn;
+    }
+    const fallback = {
+      'request-review': isZh ? '逐条审核' : 'Request Review',
+      default: isZh ? '默认' : 'Default',
+      auto: isZh ? '自动' : 'Auto',
+      turbo: 'Turbo',
+    };
+    return fallback[modeId] || modeId;
+  }
+
+  function renderHeaderPermPill(entity) {
+    if (!headerPermPillEl) return;
+    if (!entity || entity.kind === 'group' || normalizeEngine(entity.engine) !== 'acp') {
+      headerPermPillEl.className = 'header-perm-pill hidden';
+      headerPermPillEl.textContent = '';
+      headerPermPillEl.removeAttribute('title');
+      return;
+    }
+    const resolved = resolveBotEffectiveMode(entity);
+    const label = getPermModeLabel(resolved.mode);
+    const settingsMark = resolved.fromSettings ? ' · Sync' : '';
+    headerPermPillEl.textContent = `${label}${settingsMark}`;
+    headerPermPillEl.className = `header-perm-pill mode-${resolved.mode}`;
+    headerPermPillEl.title = t('permPillTitle', { mode: label });
+  }
+
+  function closePermSwitcher() {
+    if (permSwitcherPopoverEl) {
+      permSwitcherPopoverEl.classList.add('hidden');
+    }
+  }
+
+  async function quickSwitchBotPermMode(entity, mode) {
+    if (!entity || entity.kind === 'group') return;
+    closePermSwitcher();
+    const payload = { permissionMode: mode };
+    if (mode !== 'inherit') {
+      const nextPerms = { ...(entity.permissions || {}), 'auto.turbo': mode === 'turbo' };
+      payload.permissions = nextPerms;
+    }
+    try {
+      const res = await apiFetch(`/api/bots/${encodeURIComponent(entity.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      const updated = (res && (res.bot || res.entity)) || res;
+      if (updated && updated.id) {
+        upsertEntity(updated);
+      }
+      renderRoster();
+      renderChatHeader();
+      renderPermissionDock();
+      if (state.inspectorOpen) renderInspector();
+      const eff = resolveBotEffectiveMode(updated || { ...entity, permissionMode: mode });
+      const label = getPermModeLabel(eff.mode);
+      const count = Number(res?.autoResolvedCount || 0);
+      showToast(
+        count > 0
+          ? t('permModeSwitchedToast', { name: getDisplayName(entity), mode: label, n: count })
+          : t('permModeSwitchedSimpleToast', { name: getDisplayName(entity), mode: label })
+      );
+    } catch (err) {
+      showToast(t('permModeSwitchFailToast', { msg: err.message }));
+    }
+  }
+
+  function openPermSwitcher(entity) {
+    if (!permSwitcherPopoverEl || !entity || entity.kind === 'group') return;
+    closeModelSwitcher();
+    const isZh = getLocale() === 'zh';
+    const resolved = resolveBotEffectiveMode(entity);
+    const modes =
+      Array.isArray(state.permissionModes) && state.permissionModes.length
+        ? state.permissionModes
+        : [
+            {
+              id: 'request-review',
+              labelEn: 'Request Review',
+              labelZh: '逐条审核',
+              descEn: 'Every command requires approval.',
+              descZh: '每条命令执行前都需人工确认。',
+            },
+            {
+              id: 'default',
+              labelEn: 'Default',
+              labelZh: '默认',
+              descEn: 'Ask before sensitive operations.',
+              descZh: '执行敏感操作前弹窗确认。',
+            },
+            {
+              id: 'auto',
+              labelEn: 'Auto',
+              labelZh: '自动',
+              descEn: 'Automatically decide if commands run.',
+              descZh: '由引擎自动判断是否直接执行。',
+            },
+            {
+              id: 'turbo',
+              labelEn: 'Turbo',
+              labelZh: 'Turbo',
+              descEn: 'Run all commands without restrictions.',
+              descZh: '无确认限制，自动放行所有已授权操作。',
+            },
+          ];
+
+    const hostMode = state.hostPermissions?.available ? state.hostPermissions.mode : null;
+    const hostModeLabel = hostMode ? getPermModeLabel(hostMode) : null;
+
+    let html = `<div class="perm-switch-header">${escapeHtml(t('permPopoverTitle'))}</div>`;
+    html += modes
+      .map((m) => {
+        const active = resolved.mode === m.id && resolved.configuredMode === m.id;
+        const fromHost = hostMode === m.id;
+        const title = isZh ? m.labelZh || m.labelEn : m.labelEn;
+        const desc = isZh ? m.descZh || m.descEn : m.descEn;
+        return `
+          <button type="button" class="perm-switch-item ${active || (resolved.fromSettings && fromHost) ? 'active' : ''}" data-perm-mode="${escapeHtml(m.id)}">
+            <div class="perm-switch-main">
+              <div class="perm-switch-title-row">
+                <span class="perm-switch-title">${escapeHtml(title)}</span>
+                ${fromHost ? `<span class="perm-switch-host-badge">${escapeHtml(t('permSourceSettingsBadge'))}</span>` : ''}
+              </div>
+              <div class="perm-switch-desc">${escapeHtml(desc)}</div>
+            </div>
+            <span class="perm-switch-check">${active || (resolved.fromSettings && fromHost) ? '✓' : ''}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    html += `
+      <div class="perm-switch-divider"></div>
+      <button type="button" class="perm-switch-item ${resolved.configuredMode === 'inherit' ? 'active' : ''}" data-perm-mode="inherit">
+        <div class="perm-switch-main">
+          <div class="perm-switch-title-row">
+            <span class="perm-switch-title">${escapeHtml(t('permModeInherit'))}</span>
+          </div>
+          <div class="perm-switch-desc">${escapeHtml(
+            hostModeLabel ? t('permModeInheritHint', { mode: hostModeLabel }) : t('permSyncHostNoneToast')
+          )}</div>
+        </div>
+        <span class="perm-switch-check">${resolved.configuredMode === 'inherit' ? '✓' : ''}</span>
+      </button>
+      <div class="perm-switch-footer">
+        <button type="button" class="perm-sync-host-btn" id="perm-sync-host-btn">${escapeHtml(t('permSyncHostBtn'))}</button>
+      </div>
+    `;
+
+    permSwitcherPopoverEl.innerHTML = html;
+    permSwitcherPopoverEl.querySelectorAll('[data-perm-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        quickSwitchBotPermMode(entity, btn.getAttribute('data-perm-mode'));
+      });
+    });
+
+    const syncBtn = document.getElementById('perm-sync-host-btn');
+    if (syncBtn) {
+      syncBtn.addEventListener('click', async () => {
+        syncBtn.disabled = true;
+        syncBtn.textContent = t('permSyncingHost');
+        try {
+          const res = await apiFetch('/api/permissions/sync-host', {
+            method: 'POST',
+            body: JSON.stringify({}),
+          });
+          if (res?.hostPermissions) {
+            state.hostPermissions = res.hostPermissions;
+          }
+          renderChatHeader();
+          renderPermissionDock();
+          if (state.inspectorOpen) renderInspector();
+          openPermSwitcher(entity);
+          if (res?.hostPermissions?.available && res.hostPermissions.mode) {
+            showToast(t('permSyncHostDoneToast', { mode: getPermModeLabel(res.hostPermissions.mode) }));
+          } else {
+            showToast(t('permSyncHostNoneToast'));
+          }
+        } catch (err) {
+          showToast(t('permSyncHostFailToast', { msg: err.message }));
+        } finally {
+          syncBtn.disabled = false;
+          syncBtn.textContent = t('permSyncHostBtn');
+        }
+      });
+    }
+
+    permSwitcherPopoverEl.classList.remove('hidden');
+  }
+
   function formatPermissionDetail(toolCall) {
     if (!toolCall || typeof toolCall !== 'object') return t('permDefaultDetail');
     const title = toolCall.title || toolCall.name || '';
@@ -1686,11 +1913,52 @@
                 })
                 .join('')}
               <button type="button" class="permission-opt-btn reject" data-perm-id="${escapeHtml(perm.id)}" data-perm-cancel="1">${escapeHtml(t('permCancel'))}</button>
+              ${
+                perm.botId && resolveBotEffectiveMode(getEntity(perm.botId)).mode !== 'turbo'
+                  ? `<button type="button" class="perm-dock-turbo-btn" data-perm-turbo-bot="${escapeHtml(perm.botId)}">${escapeHtml(t('permSwitchTurboAllow'))}</button>`
+                  : ''
+              }
             </div>
           </div>
         `;
       })
       .join('');
+
+    permissionDockEl.querySelectorAll('.perm-dock-turbo-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const botId = btn.getAttribute('data-perm-turbo-bot');
+        const targetEntity = botId ? getEntity(botId) : null;
+        if (!botId) return;
+        btn.disabled = true;
+        btn.textContent = t('permSwitchingTurbo');
+        try {
+          const nextPerms = { ...(targetEntity?.permissions || {}), 'auto.turbo': true };
+          const res = await apiFetch(`/api/bots/${encodeURIComponent(botId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ permissionMode: 'turbo', permissions: nextPerms }),
+          });
+          const updated = (res && (res.bot || res.entity)) || null;
+          if (updated && updated.id) {
+            upsertEntity(updated);
+          }
+          renderRoster();
+          renderChatHeader();
+          renderPermissionDock();
+          if (state.inspectorOpen) renderInspector();
+          const n = Number(res?.autoResolvedCount || 0);
+          const name = targetEntity ? getDisplayName(targetEntity) : botId;
+          showToast(
+            n > 0
+              ? t('permSwitchedTurboToast', { name, n })
+              : t('permSwitchedTurboSimpleToast', { name })
+          );
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = t('permSwitchTurboAllow');
+          showToast(t('permModeSwitchFailToast', { msg: err.message }));
+        }
+      });
+    });
 
     permissionDockEl.querySelectorAll('.permission-opt-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -1748,6 +2016,7 @@
 
   function openModelSwitcher(entity) {
     if (!modelSwitcherPopoverEl || !entity || entity.kind === 'group') return;
+    closePermSwitcher();
     const currentEngine = normalizeEngine(entity.engine);
     const currentModel =
       currentEngine === 'local'
@@ -1847,6 +2116,19 @@
     });
   }
 
+  if (headerPermPillEl) {
+    headerPermPillEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const entity = getActiveEntity();
+      if (!entity || entity.kind === 'group') return;
+      if (permSwitcherPopoverEl && !permSwitcherPopoverEl.classList.contains('hidden')) {
+        closePermSwitcher();
+      } else {
+        openPermSwitcher(entity);
+      }
+    });
+  }
+
   document.addEventListener('click', (e) => {
     if (
       modelSwitcherPopoverEl &&
@@ -1855,6 +2137,14 @@
       !headerModelPillEl?.contains(e.target)
     ) {
       closeModelSwitcher();
+    }
+    if (
+      permSwitcherPopoverEl &&
+      !permSwitcherPopoverEl.classList.contains('hidden') &&
+      !permSwitcherPopoverEl.contains(e.target) &&
+      !headerPermPillEl?.contains(e.target)
+    ) {
+      closePermSwitcher();
     }
   });
 
@@ -1928,6 +2218,7 @@
       headerBadgeEl.textContent = '';
       headerSubtitleEl.textContent = t('noActiveChat');
       renderHeaderModelPill(null);
+      renderHeaderPermPill(null);
       return;
     }
     const displayName = getDisplayName(entity);
@@ -1939,6 +2230,7 @@
     headerBadgeEl.classList.toggle('hidden', !displayRole);
     headerSubtitleEl.textContent = displaySubtitle;
     renderHeaderModelPill(entity);
+    renderHeaderPermPill(entity);
 
     if (entity.kind === 'chief') {
       composerInput.placeholder = t('composerChiefPlaceholder');
@@ -2933,6 +3225,90 @@
               <span>${escapeHtml(t('inspectorSandbox'))}</span>
             </label>
 
+            ${(() => {
+              const isZh = getLocale() === 'zh';
+              const resolved = resolveBotEffectiveMode(entity);
+              const hostModeLabel = resolved.hostMode ? getPermModeLabel(resolved.hostMode) : null;
+              const catalog = Array.isArray(state.permissionCatalog) ? state.permissionCatalog : [];
+              const botPerms = entity.permissions && typeof entity.permissions === 'object' ? entity.permissions : {};
+              const groupOrder = ['general', 'external'];
+              const groupLabels = {
+                general: t('permGroupGeneral'),
+                external: t('permGroupExternal'),
+              };
+              const riskLabel = (risk) => {
+                if (risk === 'read') return t('permRiskRead');
+                if (risk === 'write') return t('permRiskWrite');
+                return t('permRiskDanger');
+              };
+
+              const groupsHtml = groupOrder
+                .map((gKey) => {
+                  const items = catalog.filter((item) => item.group === gKey);
+                  if (!items.length) return '';
+                  return `
+                    <div class="perm-group-label">${escapeHtml(groupLabels[gKey] || gKey)}</div>
+                    ${items
+                      .map((item) => {
+                        const checked =
+                          item.key === 'auto.turbo'
+                            ? resolved.mode === 'turbo' || botPerms[item.key] === true
+                            : botPerms[item.key] === true;
+                        const label = isZh ? item.labelZh || item.labelEn : item.labelEn;
+                        const desc = isZh ? item.descZh || item.descEn : item.descEn;
+                        return `
+                          <label class="perm-item">
+                            <input type="checkbox" data-perm-key="${escapeHtml(item.key)}" ${checked ? 'checked' : ''} />
+                            <div class="perm-item-body">
+                              <div class="perm-item-head">
+                                <span class="perm-item-label">${escapeHtml(label)}</span>
+                                <span class="perm-risk-badge risk-${escapeHtml(item.risk || 'danger')}">${escapeHtml(riskLabel(item.risk))}</span>
+                              </div>
+                              <div class="perm-item-desc">${escapeHtml(desc)}</div>
+                            </div>
+                          </label>
+                        `;
+                      })
+                      .join('')}
+                  `;
+                })
+                .join('');
+
+              const modeOptions = [
+                `<option value="inherit" ${resolved.configuredMode === 'inherit' ? 'selected' : ''}>${escapeHtml(
+                  hostModeLabel
+                    ? `${t('permModeInherit')} (${hostModeLabel})`
+                    : t('permModeInherit')
+                )}</option>`,
+                ...(Array.isArray(state.permissionModes) ? state.permissionModes : []).map(
+                  (m) =>
+                    `<option value="${escapeHtml(m.id)}" ${resolved.configuredMode === m.id ? 'selected' : ''}>${escapeHtml(
+                      isZh ? m.labelZh || m.labelEn : m.labelEn
+                    )}</option>`
+                ),
+              ].join('');
+
+              return `
+                <div class="perm-section">
+                  <div class="perm-section-title">${escapeHtml(t('permPopoverTitle'))}</div>
+                  <label class="drawer-field">
+                    <span>${escapeHtml(t('permModeLabel'))}</span>
+                    <select id="inspector-perm-mode" name="permissionMode">${modeOptions}</select>
+                  </label>
+                  <div class="drawer-text">${escapeHtml(t('permModeHint'))}</div>
+                  ${
+                    catalog.length
+                      ? `
+                        <div class="perm-section-title">${escapeHtml(t('inspectorPermissions'))}</div>
+                        <div class="drawer-text">${escapeHtml(t('inspectorPermissionsHint'))}</div>
+                        ${groupsHtml}
+                      `
+                      : ''
+                  }
+                </div>
+              `;
+            })()}
+
             <div class="drawer-actions">
               <button type="submit" id="inspector-save-btn" class="btn-solid">${escapeHtml(t('saveConfig'))}</button>
             </div>
@@ -3260,7 +3636,27 @@
       const toneEl = document.getElementById('inspector-tone');
       const keywordsEl = document.getElementById('inspector-keywords');
       const sandboxEl = document.getElementById('inspector-sandbox');
+      const permModeEl = document.getElementById('inspector-perm-mode');
+      const permCheckEls = Array.from(editForm.querySelectorAll('[data-perm-key]'));
       const saveBtn = document.getElementById('inspector-save-btn');
+
+      if (permModeEl) {
+        const turboCheckEl = permCheckEls.find((el) => el.getAttribute('data-perm-key') === 'auto.turbo');
+        permModeEl.addEventListener('change', () => {
+          if (turboCheckEl && permModeEl.value !== 'inherit') {
+            turboCheckEl.checked = permModeEl.value === 'turbo';
+          }
+        });
+        if (turboCheckEl) {
+          turboCheckEl.addEventListener('change', () => {
+            if (turboCheckEl.checked) {
+              permModeEl.value = 'turbo';
+            } else if (permModeEl.value === 'turbo') {
+              permModeEl.value = 'auto';
+            }
+          });
+        }
+      }
 
       const syncInspectorModelFields = () => {
         const isLocal = engineEl.value === 'local';
@@ -3314,6 +3710,17 @@
         };
         if (keywordsEl) {
           payload.keywords = keywordsEl.value.trim();
+        }
+        if (permModeEl) {
+          payload.permissionMode = permModeEl.value;
+        }
+        if (permCheckEls.length) {
+          const nextPerms = { ...(entity.permissions || {}) };
+          for (const cb of permCheckEls) {
+            const key = cb.getAttribute('data-perm-key');
+            if (key) nextPerms[key] = Boolean(cb.checked);
+          }
+          payload.permissions = nextPerms;
         }
 
         saveBtn.disabled = true;
@@ -3608,6 +4015,14 @@
         detectedUrl: payload.detectedUrl || '',
         reachable: payload.reachable !== false,
       };
+      if (state.inspectorOpen && !state.inspectorDirty) renderInspector();
+      return;
+    }
+
+    if (eventName === 'host_permissions_updated') {
+      state.hostPermissions = payload.hostPermissions || null;
+      renderChatHeader();
+      renderPermissionDock();
       if (state.inspectorOpen && !state.inspectorDirty) renderInspector();
       return;
     }
@@ -3928,6 +4343,7 @@
       'bot_deleted',
       'permission_request',
       'permission_resolved',
+      'host_permissions_updated',
       'local_settings_updated',
       'acp_proxy_updated',
       'theme_updated',
@@ -3999,6 +4415,15 @@
     state.acpModels = Array.isArray(data.acpModels) ? data.acpModels : [];
     state.mockEngine = Boolean(data.mockEngine);
     state.standaloneUrl = data.standaloneUrl || null;
+    if (Array.isArray(data.permissionCatalog)) {
+      state.permissionCatalog = data.permissionCatalog;
+    }
+    if (Array.isArray(data.permissionModes)) {
+      state.permissionModes = data.permissionModes;
+    }
+    if (data.hostPermissions !== undefined) {
+      state.hostPermissions = data.hostPermissions || null;
+    }
     if (data.uiTheme === 'light' || data.uiTheme === 'dark') {
       applyTheme(data.uiTheme);
     }

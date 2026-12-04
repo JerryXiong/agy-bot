@@ -21,6 +21,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDatabase, normalizeEngineKind, resolveDataDir } from './server/db.mjs';
 import { writeBotPromptFile } from './server/prompts.mjs';
 import {
+  PERMISSION_CATALOG,
+  PERMISSION_MODE_CATALOG,
+  PERMISSION_MODES,
+  readAntigravityHostPermissions,
+} from './server/permissions.mjs';
+import {
   isAcpAvailable,
   resolveAcpBinary,
   getAcpAvailableModels,
@@ -409,11 +415,17 @@ export async function startServer(opts = {}) {
     };
   }
 
+  const getHostPermissions =
+    typeof opts.getHostPermissionsFn === 'function'
+      ? opts.getHostPermissionsFn
+      : readAntigravityHostPermissions;
+
   const orchestrator = createOrchestrator({
     db,
     dataDir,
     sseHub,
     getLocalConfig: getLocalLlmConfig,
+    getHostPermissionsFn: getHostPermissions,
     mockEngine,
   });
 
@@ -754,6 +766,57 @@ export async function startServer(opts = {}) {
         return;
       }
 
+      // GET /api/permissions/catalog
+      if (method === 'GET' && pathname === '/api/permissions/catalog') {
+        sendJson(res, 200, {
+          catalog: PERMISSION_CATALOG,
+          permissionModes: PERMISSION_MODE_CATALOG,
+          hostPermissions: getHostPermissions(),
+        });
+        return;
+      }
+
+      // POST /api/permissions/sync-host
+      if (method === 'POST' && pathname === '/api/permissions/sync-host') {
+        const body = await readJsonBody(req);
+        const applyToAll = Boolean(body?.applyToAll);
+        const targetBotId = body?.botId ? String(body.botId).trim() : null;
+        const hostPermissions = getHostPermissions();
+        const updatedBotIds = [];
+
+        if (applyToAll) {
+          for (const ent of db.listEntities()) {
+            if (ent.kind === 'group') continue;
+            const updated = db.updateBot(ent.id, { permissionMode: 'inherit' });
+            if (updated) {
+              updatedBotIds.push(updated.id);
+              sseHub.broadcast('entity_updated', { entity: updated });
+            }
+          }
+        } else if (targetBotId) {
+          const existing = db.getEntity(targetBotId);
+          if (!existing) {
+            sendJson(res, 404, { error: 'Bot not found' });
+            return;
+          }
+          const updated = db.updateBot(targetBotId, { permissionMode: 'inherit' });
+          if (updated) {
+            updatedBotIds.push(updated.id);
+            sseHub.broadcast('entity_updated', { entity: updated });
+          }
+        }
+
+        const autoResolvedCount = orchestrator.reconcileAllPendingPermissions();
+        sseHub.broadcast('host_permissions_updated', { hostPermissions });
+        sendJson(res, 200, {
+          ok: true,
+          hostPermissions,
+          updatedBotIds,
+          autoResolvedCount,
+        });
+        return;
+      }
+
       // GET /api/bootstrap
       if (method === 'GET' && pathname === '/api/bootstrap') {
         const entities = db.listEntities();
@@ -779,6 +842,9 @@ export async function startServer(opts = {}) {
           omlx: localLlm,
           uiLang: db.getSetting('ui_lang', null),
           uiTheme: db.getSetting('ui_theme', 'dark'),
+          permissionCatalog: PERMISSION_CATALOG,
+          permissionModes: PERMISSION_MODE_CATALOG,
+          hostPermissions: getHostPermissions(),
           mockEngine,
           standaloneUrl: getStandaloneUrl(),
           activeRuns: orchestrator.getActiveRuns(),
@@ -891,6 +957,12 @@ export async function startServer(opts = {}) {
           tone,
           sandbox,
           skills: Array.isArray(body.skills) ? body.skills : [],
+          permissions:
+            body.permissions && typeof body.permissions === 'object' && !Array.isArray(body.permissions)
+              ? body.permissions
+              : undefined,
+          permissionMode:
+            body.permissionMode !== undefined ? String(body.permissionMode).trim().toLowerCase() : undefined,
           keywords,
           members: [],
           custom: 1,
@@ -1036,6 +1108,21 @@ export async function startServer(opts = {}) {
               patch[key] = key === 'sandbox' ? (body[key] ? 1 : 0) : body[key];
             }
           }
+          if (body.permissionMode !== undefined) {
+            const rawMode = String(body.permissionMode || '').trim().toLowerCase();
+            if (rawMode !== 'inherit' && !PERMISSION_MODES.includes(rawMode)) {
+              sendJson(res, 400, { error: 'Invalid permissionMode' });
+              return;
+            }
+            patch.permissionMode = rawMode;
+          }
+          if (body.permissions !== undefined) {
+            if (!body.permissions || typeof body.permissions !== 'object' || Array.isArray(body.permissions)) {
+              sendJson(res, 400, { error: 'permissions must be an object of boolean flags' });
+              return;
+            }
+            patch.permissions = body.permissions;
+          }
           for (const colorKey of ['color', 'bg1', 'bg2']) {
             if (patch[colorKey] !== undefined) {
               const cleanHex = String(patch[colorKey] || '').trim();
@@ -1089,7 +1176,8 @@ export async function startServer(opts = {}) {
             await Promise.resolve(writeBotPromptFile(dataDir, updated, lang));
           }
           sseHub.broadcast('entity_updated', { entity: updated });
-          sendJson(res, 200, { bot: updated, entity: updated, sessionReset });
+          const autoResolvedCount = orchestrator.reconcilePendingPermissionsForBot(botId);
+          sendJson(res, 200, { bot: updated, entity: updated, sessionReset, autoResolvedCount });
           return;
         }
 

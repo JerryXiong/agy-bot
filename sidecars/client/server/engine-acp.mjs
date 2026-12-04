@@ -8,11 +8,66 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { readAntigravityHostPermissions, resolveEffectivePermissionMode } from './permissions.mjs';
 
 let defaultProxyConfigGetter = null;
 
 export function setAcpProxyConfigGetter(fn) {
   defaultProxyConfigGetter = typeof fn === 'function' ? fn : null;
+}
+
+function resolveCliFlagValue(effectiveArgs, flags) {
+  if (!Array.isArray(effectiveArgs)) return null;
+  for (const flag of flags) {
+    const idx = effectiveArgs.indexOf(flag);
+    if (idx !== -1 && effectiveArgs[idx + 1]) {
+      return String(effectiveArgs[idx + 1]).trim();
+    }
+    const prefix = `${flag}=`;
+    const eqEntry = effectiveArgs.find((a) => typeof a === 'string' && a.startsWith(prefix));
+    if (eqEntry) {
+      return eqEntry.slice(prefix.length).trim();
+    }
+  }
+  return null;
+}
+
+export function syncAcpCliSettings({ args, hostPermissions = null, homeDir = null } = {}) {
+  const cliDirName = resolveCliFlagValue(args, ['--cli_dir_name', '--cli-dir-name']);
+  if (!cliDirName) return null;
+  const appDataDir = resolveCliFlagValue(args, ['--app-data-dir', '--app_data_dir']) || 'antigravity-cli';
+  const cliDirPath = path.join(homeDir || os.homedir(), '.gemini', appDataDir, cliDirName);
+  const settingsPath = path.join(cliDirPath, 'settings.json');
+  try {
+    fs.mkdirSync(cliDirPath, { recursive: true });
+    let existing = {};
+    if (fs.existsSync(settingsPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          existing = parsed;
+        }
+      } catch {
+        existing = {};
+      }
+    }
+    const hostPerms = hostPermissions || readAntigravityHostPermissions({ homeDir: homeDir || undefined });
+    const targetPreset = hostPerms?.mode || 'auto';
+    const currentPreset = existing?.permissions?.preset;
+    if (!fs.existsSync(settingsPath) || currentPreset !== targetPreset) {
+      const next = {
+        ...existing,
+        permissions: {
+          ...(existing.permissions && typeof existing.permissions === 'object' ? existing.permissions : {}),
+          preset: targetPreset,
+        },
+      };
+      fs.writeFileSync(settingsPath, JSON.stringify(next, null, 2) + '\n', 'utf8');
+    }
+    return settingsPath;
+  } catch {
+    return null;
+  }
 }
 
 export function validateProxyUrl(raw, { allowEmpty = false } = {}) {
@@ -409,9 +464,13 @@ export function createAcpClient(clientOpts = {}) {
 
   function getBinaryConfig() {
     const resolved = resolveAcpCommand();
+    const args = Array.isArray(clientOpts.args) ? clientOpts.args : resolved.args;
+    if (!clientOpts.bin && !clientOpts.env) {
+      syncAcpCliSettings({ args });
+    }
     return {
       file: clientOpts.bin || resolved.file,
-      args: Array.isArray(clientOpts.args) ? clientOpts.args : resolved.args,
+      args,
       env: clientOpts.env || process.env,
     };
   }
@@ -769,7 +828,11 @@ export function createAcpClient(clientOpts = {}) {
       }
     }
 
-    const targetMode = bot?.mode === 'strict' ? 'default' : 'auto';
+    const effectivePerm = resolveEffectivePermissionMode(bot, readAntigravityHostPermissions());
+    const targetMode =
+      bot?.mode === 'strict' || effectivePerm.mode === 'request-review' || effectivePerm.mode === 'default'
+        ? 'default'
+        : 'auto';
     if (sessionModes.get(sessionId) !== targetMode) {
       try {
         await sendRequest('session/set_mode', { sessionId, modeId: targetMode }, 10000);

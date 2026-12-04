@@ -752,6 +752,44 @@ a {
   color: var(--text-secondary);
 }
 
+.header-perm-pill {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  transition: border-color 0.15s ease, filter 0.15s ease;
+}
+
+.header-perm-pill:hover {
+  border-color: var(--border-strong);
+  filter: brightness(1.08);
+}
+
+.header-perm-pill.mode-turbo {
+  background: var(--green-soft);
+  border-color: var(--green-border);
+  color: var(--green);
+}
+
+.header-perm-pill.mode-auto {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.header-perm-pill.mode-request-review,
+.header-perm-pill.mode-default {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: var(--amber);
+}
+
 .header-subtitle {
   flex: 1 1 auto;
   font-size: 11.5px;
@@ -1346,6 +1384,119 @@ a {
   background: var(--accent-soft);
 }
 
+/* Quick Local Permissions Popover */
+.perm-switcher-popover {
+  position: absolute;
+  top: 54px;
+  left: 168px;
+  width: 316px;
+  max-width: calc(100% - 24px);
+  max-height: 410px;
+  overflow-y: auto;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow-popover);
+  padding: 6px;
+  z-index: 27;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.perm-switch-header {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 5px 8px 3px 8px;
+}
+
+.perm-switch-item {
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 8px;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.perm-switch-item:hover {
+  background: var(--bg-sidebar-hover);
+}
+
+.perm-switch-item.active {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
+.perm-switch-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.perm-switch-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.perm-switch-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.perm-switch-host-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.perm-switch-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  line-height: 1.35;
+}
+
+.perm-switch-check {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+  width: 16px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.perm-switch-divider {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 4px 4px;
+}
+
+.perm-switch-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: 3px 4px 2px 4px;
+}
+
+.perm-sync-host-btn {
+  font-size: 11px;
+  color: var(--accent);
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.perm-sync-host-btn:hover {
+  background: var(--accent-soft);
+}
+
 /* Interactive ACP Tool Permission Approval Dock */
 .permission-dock {
   padding: 8px 14px;
@@ -1426,6 +1577,20 @@ a {
 .permission-opt-btn.reject {
   color: var(--red);
   border-color: var(--red-border);
+}
+
+.perm-dock-turbo-btn {
+  font-size: 11.5px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--green-soft);
+  border: 1px solid var(--green-border);
+  color: var(--green);
+  font-weight: 600;
+}
+
+.perm-dock-turbo-btn:hover {
+  filter: brightness(1.08);
 }
 
 /* Live Run Status Banner */
@@ -2142,6 +2307,104 @@ a {
   width: 14px;
   height: 14px;
   flex-shrink: 0;
+}
+
+/* Inspector Capability Permissions Matrix */
+.perm-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+}
+
+.perm-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.perm-group-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-top: 2px;
+}
+
+.perm-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.perm-item:hover {
+  background: var(--bg-sidebar-hover);
+}
+
+.perm-item input[type="checkbox"] {
+  accent-color: var(--accent);
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.perm-item-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.perm-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.perm-item-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.perm-item-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  line-height: 1.35;
+}
+
+.perm-risk-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  border: 1px solid var(--border-subtle);
+}
+
+.perm-risk-badge.risk-read {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.perm-risk-badge.risk-write {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: var(--amber);
+}
+
+.perm-risk-badge.risk-danger {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: var(--red);
 }
 
 .modal-actions {

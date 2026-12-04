@@ -624,8 +624,10 @@ process.stdin.on('data', (chunk) => {
   // HTTP + SSE E2E
   const prevBin = process.env.AGY_BOT_ACP_BIN;
   const prevArgs = process.env.AGY_BOT_ACP_ARGS;
+  const prevHostCfg = process.env.AGY_BOT_HOST_CONFIG;
   process.env.AGY_BOT_ACP_BIN = acpLauncher;
   process.env.AGY_BOT_ACP_ARGS = '[]';
+  process.env.AGY_BOT_HOST_CONFIG = path.join(tempDir, 'no-host-config.json');
 
   const srv = await startServer({ port: 0, standalonePort: 0, dataDir, mockEngine: false });
   const baseUrl = `http://127.0.0.1:${srv.port}`;
@@ -678,6 +680,8 @@ process.stdin.on('data', (chunk) => {
     else process.env.AGY_BOT_ACP_BIN = prevBin;
     if (prevArgs === undefined) delete process.env.AGY_BOT_ACP_ARGS;
     else process.env.AGY_BOT_ACP_ARGS = prevArgs;
+    if (prevHostCfg === undefined) delete process.env.AGY_BOT_HOST_CONFIG;
+    else process.env.AGY_BOT_HOST_CONFIG = prevHostCfg;
     await fs.rm(tempDir, { recursive: true, force: true });
   }
 });

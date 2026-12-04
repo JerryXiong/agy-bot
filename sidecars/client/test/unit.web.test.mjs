@@ -120,6 +120,11 @@ test('web/index.html, web/app.js, and web/styles.css share consistent IDs and CS
     'msg-image-card',
     'routing-trace-box',
     'creation-card',
+    'header-perm-pill',
+    'perm-switcher-popover',
+    'perm-dock-turbo-btn',
+    'perm-section',
+    'perm-risk-badge',
   ];
   for (const cls of requiredClasses) {
     assert.ok(cssClasses.has(cls), `Required CSS class .${cls} missing from styles.css`);
@@ -137,6 +142,9 @@ test('web/index.html, web/app.js, and web/styles.css share consistent IDs and CS
   assert.ok(appJs.includes('data.uiTheme'));
   assert.ok(appJs.includes('thinkingWaitingWarm'));
   assert.ok(appJs.includes('agyConversationId'));
+  assert.ok(appJs.includes('/api/permissions/sync-host'));
+  assert.ok(appJs.includes('host_permissions_updated'));
+  assert.ok(appJs.includes('perm-dock-turbo-btn'));
 });
 
 test('plugin manifests and codebase contain zero hardcoded secrets or personal traces', async () => {
