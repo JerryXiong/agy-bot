@@ -596,10 +596,15 @@ process.stdin.on('data', (chunk) => {
     { mode: 0o755 }
   );
 
+  const acpLauncher = process.platform === 'win32' ? path.join(tempDir, 'mock-acp.cmd') : mockAcpBin;
+  if (process.platform === 'win32') {
+    await fs.writeFile(acpLauncher, `@echo off\r\n"${process.execPath}" "${mockAcpBin}" %*\r\n`, 'utf8');
+  }
+
   assert.equal(mapAcpModelId('pro'), 'gemini-4-neon-high');
   assert.equal(mapAcpModelId('flash'), 'gemini-4-hydrogen-high');
 
-  const client = createAcpClient({ bin: mockAcpBin, args: [] });
+  const client = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
   try {
     const staleTurn = await client.runTurn({
       bot: { id: 'b1', name: 'B1', model: 'flash', agyConversationId: 'old-stale-id' },
@@ -619,7 +624,7 @@ process.stdin.on('data', (chunk) => {
   // HTTP + SSE E2E
   const prevBin = process.env.AGY_BOT_ACP_BIN;
   const prevArgs = process.env.AGY_BOT_ACP_ARGS;
-  process.env.AGY_BOT_ACP_BIN = mockAcpBin;
+  process.env.AGY_BOT_ACP_BIN = acpLauncher;
   process.env.AGY_BOT_ACP_ARGS = '[]';
 
   const srv = await startServer({ port: 0, standalonePort: 0, dataDir, mockEngine: false });
