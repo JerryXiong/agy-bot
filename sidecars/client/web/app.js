@@ -111,6 +111,7 @@
     localModels: [],
     localAvailable: false,
     activeRuns: new Map(),
+    terminalRunIds: new Set(),
     pendingPermissions: new Map(),
     pendingAttachments: [],
     traceOpenOverrides: new Map(),
@@ -1354,6 +1355,15 @@
     }
   }
 
+  function markRunTerminal(runId) {
+    if (!runId) return;
+    state.terminalRunIds.add(runId);
+    if (state.terminalRunIds.size > 200) {
+      const oldest = state.terminalRunIds.values().next().value;
+      if (oldest) state.terminalRunIds.delete(oldest);
+    }
+  }
+
   function renderRunStatusBanner() {
     const { runningRun, queuedRuns } = getThreadRuns(state.activeId);
     const activeRun = runningRun || queuedRuns[0] || null;
@@ -1384,6 +1394,7 @@
     cancelRunBtn.disabled = true;
     try {
       await apiFetch(`/api/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' });
+      markRunTerminal(runId);
       state.activeRuns.delete(runId);
       renderRunStatusBanner();
       renderLiveThinkingCard();
@@ -2172,7 +2183,9 @@
         msg.role === 'bot' &&
           (meta.recovery === true ||
             (isErrorBubble &&
-              (meta.partialProgress?.conversationId || Number(meta.partialProgress?.completedToolCount || 0) > 0)))
+              (meta.partialProgress?.conversationId ||
+                meta.partialProgress?.sessionEvicted ||
+                Number(meta.partialProgress?.completedToolCount || 0) > 0)))
       );
 
       const reasoning = meta.reasoning;
@@ -2549,7 +2562,7 @@
         renderMessageFeed(true);
       }
       if (res && res.runId) {
-        if (!state.activeRuns.has(res.runId)) {
+        if (!state.activeRuns.has(res.runId) && !state.terminalRunIds.has(res.runId)) {
           const initialStatus = res.status || (getThreadRuns(entity.id).runningRun ? 'queued' : 'running');
           state.activeRuns.set(res.runId, {
             runId: res.runId,
@@ -3808,6 +3821,7 @@
         ['done', 'completed', 'idle', 'cancelled', 'canceled', 'error', 'failed'].includes(status);
 
       if (isTerminal) {
+        markRunTerminal(runId);
         state.activeRuns.delete(runId);
       } else {
         const prev = state.activeRuns.get(runId);

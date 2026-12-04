@@ -137,6 +137,8 @@ test('web/index.html, web/app.js, and web/styles.css share consistent IDs and CS
   assert.ok(appJs.includes('data.uiTheme'));
   assert.ok(appJs.includes('thinkingWaitingWarm'));
   assert.ok(appJs.includes('agyConversationId'));
+  assert.ok(appJs.includes('terminalRunIds'));
+  assert.ok(appJs.includes('markRunTerminal'));
 });
 
 test('plugin manifests and codebase contain zero hardcoded secrets or personal traces', async () => {

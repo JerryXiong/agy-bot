@@ -1082,15 +1082,28 @@ export function createAcpClient(clientOpts = {}) {
           const toolCalls = toolOrder.map((id) => toolMap.get(id)).filter(Boolean);
           const completedToolCount = toolCalls.filter((t) => t.status === 'completed').length;
           const lastTool = toolCalls.length ? toolCalls[toolCalls.length - 1].summary || toolCalls[toolCalls.length - 1].name : null;
+          const errMsg = String(err?.message || '');
           const isConnDrop =
             !signal?.aborted &&
-            /ACP server exited|ACP process stdin is unavailable|ACP server process closed/i.test(String(err?.message || ''));
-          if (allowPreSideEffectRetry && isConnDrop && toolOrder.length === 0 && !partialText) {
+            /ACP server exited|ACP process stdin is unavailable|ACP server process closed/i.test(errMsg);
+          const isSessionDead =
+            !signal?.aborted &&
+            /Session not found|process serving this session exited|session (?:was )?(?:closed|terminated|expired|destroyed)/i.test(errMsg);
+          if (isSessionDead) {
+            // Evict-then-Rehydrate: clear volatile warm caches only (keep poisoned=false)
+            // so session/resume tries to restore the on-disk checkpoint first before session/new.
+            loadedSessions.delete(sessionId);
+            sessionModels.delete(sessionId);
+            sessionModes.delete(sessionId);
+            sessionStates.set(sessionId, { phase: 'idle', drainPromise: null, poisoned: false });
+          }
+          if (allowPreSideEffectRetry && (isConnDrop || isSessionDead) && toolOrder.length === 0 && !partialText) {
             return runSessionAttempt(false);
           }
           if (err && typeof err === 'object') {
             err.partialProgress = {
               conversationId: sessionId,
+              sessionEvicted: isSessionDead,
               completedToolCount,
               totalToolCount: toolCalls.length,
               lastTool,

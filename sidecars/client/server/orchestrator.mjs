@@ -1580,12 +1580,21 @@ export function createOrchestrator({
         }
 
         const completedCount = Number(err?.partialProgress?.completedToolCount || 0);
-        const progressNote =
-          completedCount > 0
-            ? isZh
-              ? `（已执行 ${completedCount} 步工具，会话上下文已保留，可直接回复「继续」接续处理）`
-              : ` (${completedCount} tool step(s) completed; session context preserved—reply "continue" to resume)`
-            : '';
+        const sessionEvicted = Boolean(err?.partialProgress?.sessionEvicted);
+        let progressNote = '';
+        if (sessionEvicted && completedCount > 0) {
+          progressNote = isZh
+            ? `（会话子进程已退出，之前已完成 ${completedCount} 步工具；点击「继续执行」或回复「继续」将优先从磁盘检查点无损恢复，否则自动基于近期历史重建）`
+            : ` (session worker exited after ${completedCount} tool step(s); click "Continue" or reply "continue" to rehydrate from disk checkpoint or rebuild from history)`;
+        } else if (sessionEvicted) {
+          progressNote = isZh
+            ? '（会话子进程已退出，点击「继续执行」或回复「继续」将优先从磁盘检查点无损恢复，否则自动基于近期历史重建）'
+            : ' (session worker exited; click "Continue" or reply "continue" to rehydrate from disk checkpoint or rebuild from history)';
+        } else if (completedCount > 0) {
+          progressNote = isZh
+            ? `（已执行 ${completedCount} 步工具，会话上下文已保留，可直接回复「继续」接续处理）`
+            : ` (${completedCount} tool step(s) completed; session context preserved—reply "continue" to resume)`;
+        }
 
         const errorText =
           err instanceof EngineUnavailableError

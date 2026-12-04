@@ -1316,3 +1316,163 @@ test('orchestrator.mjs serializes rapid concurrent turns on the same thread and 
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test('engine-acp.mjs evicts dead sessions and uses Evict-then-Rehydrate (session/resume before session/new fallback)', async () => {
+  const tmpDir = await createTempDir('agy-bot-acp-dead-sess-');
+  const mockAcpBin = path.join(tmpDir, 'mock-acp-dead-sess.mjs');
+  const logFile = path.join(tmpDir, 'acp-dead-sess.jsonl');
+
+  await fs.writeFile(
+    mockAcpBin,
+    `import fs from 'node:fs';
+const logPath = ${JSON.stringify(logFile)};
+const record = (obj) => fs.appendFileSync(logPath, JSON.stringify(obj) + '\\n');
+let buf = '';
+let sessionSeq = 0;
+const aliveSessions = new Set();
+const resumableCheckpoints = new Set();
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+
+process.stdin.on('data', (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    record(msg);
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === 'session/new') {
+      sessionSeq += 1;
+      const sid = 'sess-' + sessionSeq;
+      aliveSessions.add(sid);
+      resumableCheckpoints.add(sid);
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid } });
+    } else if (msg.method === 'session/resume' || msg.method === 'session/load') {
+      const sid = msg.params?.sessionId;
+      if (aliveSessions.has(sid) || resumableCheckpoints.has(sid)) {
+        aliveSessions.add(sid);
+        send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid } });
+      } else {
+        send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Session not found: ' + sid } });
+      }
+    } else if (msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/prompt') {
+      const sid = msg.params?.sessionId;
+      const text = String(msg.params?.prompt?.[0]?.text || '');
+      if (!aliveSessions.has(sid)) {
+        send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Session not found: ' + sid } });
+        continue;
+      }
+      if (text.includes('FAIL_NOT_FOUND_RESUME_OK') && !aliveSessions.has('rehydrated-' + sid)) {
+        aliveSessions.delete(sid);
+        aliveSessions.add('rehydrated-' + sid);
+        send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Session not found: ' + sid } });
+        continue;
+      }
+      if (text.includes('FAIL_NOT_FOUND_UNRESUMABLE') && sid === 'sess-1') {
+        aliveSessions.delete(sid);
+        resumableCheckpoints.delete(sid);
+        send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Session not found: ' + sid } });
+        continue;
+      }
+      if (text.includes('CRASH_SUBPROCESS_AFTER_TOOL') && sid === 'sess-2') {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc-dead-1',
+              title: 'run_command critical_step',
+              kind: 'execute',
+              status: 'completed',
+            },
+          },
+        });
+        aliveSessions.delete(sid);
+        resumableCheckpoints.delete(sid);
+        send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: { code: -32000, message: 'The Antigravity process serving this session exited unexpectedly' },
+        });
+        continue;
+      }
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok:' + sid } } },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    }
+  }
+});
+`
+  );
+
+  const client = createAcpClient({
+    bin: process.execPath,
+    args: [mockAcpBin],
+  });
+
+  try {
+    const warm = await client.runTurn({
+      bot: { id: 'bot-dead', model: 'flash' },
+      userPrompt: 'WARM',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(warm.conversationId, 'sess-1');
+    assert.equal(warm.text, 'ok:sess-1');
+
+    const resRehydrated = await client.runTurn({
+      bot: { id: 'bot-dead', agyConversationId: 'sess-1', model: 'flash' },
+      history: [{ role: 'user', text: 'earlier context' }],
+      userPrompt: 'FAIL_NOT_FOUND_RESUME_OK',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(resRehydrated.conversationId, 'sess-1');
+    assert.equal(resRehydrated.text, 'ok:sess-1');
+
+    const resFallback = await client.runTurn({
+      bot: { id: 'bot-dead', agyConversationId: 'sess-1', model: 'flash' },
+      history: [{ role: 'user', text: 'earlier context' }],
+      userPrompt: 'FAIL_NOT_FOUND_UNRESUMABLE',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(resFallback.conversationId, 'sess-2');
+    assert.equal(resFallback.text, 'ok:sess-2');
+
+    await assert.rejects(
+      () =>
+        client.runTurn({
+          bot: { id: 'bot-dead', agyConversationId: 'sess-2', model: 'flash' },
+          userPrompt: 'CRASH_SUBPROCESS_AFTER_TOOL',
+          idleTimeoutMs: 500,
+        }),
+      (err) => {
+        assert.match(err?.message || '', /exited unexpectedly/i);
+        assert.equal(err?.partialProgress?.completedToolCount, 1);
+        assert.equal(err?.partialProgress?.conversationId, 'sess-2');
+        assert.equal(err?.partialProgress?.sessionEvicted, true);
+        return true;
+      }
+    );
+
+    const resNext = await client.runTurn({
+      bot: { id: 'bot-dead', agyConversationId: 'sess-2', model: 'flash' },
+      history: [{ role: 'user', text: 'resume me' }],
+      userPrompt: 'CONTINUE_NOW',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(resNext.conversationId, 'sess-3');
+    assert.equal(resNext.text, 'ok:sess-3');
+  } finally {
+    await client.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
