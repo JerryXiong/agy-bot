@@ -351,6 +351,7 @@ export function createOrchestrator({
   const activeRuns = new Map();
   const pendingPermissions = new Map();
   const threadQueues = new Map();
+  let isShuttingDown = false;
 
   function enqueueThreadRun(threadId, taskFn) {
     const prev = threadQueues.get(threadId) || Promise.resolve();
@@ -360,6 +361,20 @@ export function createOrchestrator({
   }
 
   function getTurnHistory(threadId, run, limit) {
+    const all = db.getMessages(threadId);
+    if (run?.userMessageId) {
+      const anchorIdx = all.findIndex((m) => m.id === run.userMessageId);
+      if (anchorIdx !== -1) {
+        const causal = [];
+        for (let i = 0; i < all.length; i += 1) {
+          if (i === anchorIdx) continue;
+          const msg = all[i];
+          if (i > anchorIdx && msg.role === 'user') continue;
+          causal.push(msg);
+        }
+        return causal.slice(-limit);
+      }
+    }
     const excludedIds = new Set();
     if (run?.userMessageId) excludedIds.add(run.userMessageId);
     for (const active of activeRuns.values()) {
@@ -367,11 +382,45 @@ export function createOrchestrator({
         excludedIds.add(active.userMessageId);
       }
     }
-    const all = db.getMessages(threadId);
     if (excludedIds.size > 0) {
       return all.filter((m) => !excludedIds.has(m.id)).slice(-limit);
     }
     return all.slice(0, -1).slice(-limit);
+  }
+
+  function isClosedDbError(err) {
+    return err?.code === 'ERR_SQLITE_ERROR' && /database is not open/i.test(String(err?.message || ''));
+  }
+
+  function finalizeRun(run, { status, label = '', preserveRecovery = false, broadcast = true } = {}) {
+    if (!run || run.finalized) return false;
+    run.finalized = true;
+    run.status = status;
+    activeRuns.delete(run.runId);
+    if (!preserveRecovery && !isShuttingDown) {
+      try {
+        db.deleteActiveInteractiveRun?.(run.runId);
+      } catch (err) {
+        if (!isClosedDbError(err)) throw err;
+      }
+    }
+    if (broadcast) {
+      broadcastRunStatus(run, { status, label });
+    }
+    return true;
+  }
+
+  function persistBotConversationId(bot, conversationId) {
+    if (!bot?.id || !conversationId || conversationId === bot.agyConversationId) return;
+    try {
+      db.updateBot(bot.id, { agyConversationId: conversationId });
+    } catch (err) {
+      if (!isClosedDbError(err)) throw err;
+      return;
+    }
+    if (!isShuttingDown) {
+      broadcastEntity(bot.id);
+    }
   }
 
   function reconcileStaleInteractiveRuns() {
@@ -413,6 +462,7 @@ export function createOrchestrator({
   function broadcastRunStatus(run, extra = {}) {
     const status = extra.status || run.status;
     const active = status === 'queued' || status === 'running' || status === 'streaming' || status === 'tool_calling';
+    if (active && run.finalized) return;
     const nextBotId = extra.botId ?? run.botId;
     const nextBotName = extra.botName ?? run.botName;
     const nextLabel = extra.label ?? run.label ?? '';
@@ -669,18 +719,11 @@ export function createOrchestrator({
         signal,
       });
     } catch (err) {
-      const partialConvId = err?.partialProgress?.conversationId;
-      if (partialConvId && partialConvId !== bot.agyConversationId) {
-        db.updateBot(bot.id, { agyConversationId: partialConvId });
-        broadcastEntity(bot.id);
-      }
+      persistBotConversationId(bot, err?.partialProgress?.conversationId);
       throw err;
     }
 
-    if (res?.conversationId && res.conversationId !== bot.agyConversationId) {
-      db.updateBot(bot.id, { agyConversationId: res.conversationId });
-      broadcastEntity(bot.id);
-    }
+    persistBotConversationId(bot, res?.conversationId);
 
     return {
       text: String(res?.text || '').trim(),
@@ -1011,7 +1054,7 @@ export function createOrchestrator({
     );
 
     if (signal.aborted) {
-      if (dispatchRunId && typeof db.updateDispatchRun === 'function') {
+      if (!isShuttingDown && dispatchRunId && typeof db.updateDispatchRun === 'function') {
         try {
           db.updateDispatchRun(dispatchRunId, { status: 'cancelled' });
         } catch {
@@ -1078,7 +1121,7 @@ export function createOrchestrator({
           run,
           bot: chief,
           systemPrompt: buildChiefSystemPrompt(db.listEntities(), lang, chief),
-          history: db.getMessages('chief').slice(-8),
+          history: getTurnHistory('chief', run, 8),
           userPrompt: synthesisPrompt,
           signal,
           onProgress: (prog) => {
@@ -1108,6 +1151,8 @@ export function createOrchestrator({
         summaryText = `Synthesis fallback (${err?.message || 'error'}):\n\n${bullets}`;
       }
     }
+
+    if (signal.aborted) return;
 
     const jumpTargets = validTasks.map((t) => ({
       id: t.bot.id,
@@ -1211,6 +1256,7 @@ export function createOrchestrator({
 
     if (createAction) {
       const newBot = await executeCreateBotAction(createAction.payload, lang);
+      if (signal.aborted) return;
       const chiefText =
         visibleText ||
         (isZh
@@ -1371,13 +1417,10 @@ export function createOrchestrator({
         replyText = generateMockGroupReply(responder, group, userText, lang);
       } else {
         const entityMap = new Map(entities.map((e) => [e.id, e]));
-        const recentMessages = db
-          .getMessages(group.id)
-          .slice(-12)
-          .map((m) => ({
-            ...m,
-            senderName: m.senderId ? entityMap.get(m.senderId)?.name || m.senderId : (isZh ? '用户' : 'User'),
-          }));
+        const recentMessages = getTurnHistory(group.id, run, 12).map((m) => ({
+          ...m,
+          senderName: m.senderId ? entityMap.get(m.senderId)?.name || m.senderId : (isZh ? '用户' : 'User'),
+        }));
         const systemPrompt = buildGroupSystemPrompt(group, responder, recentMessages, lang);
         try {
           const res = await invokeLiveEngine({
@@ -1435,6 +1478,11 @@ export function createOrchestrator({
   }
 
   function clearThread(threadId) {
+    if (isShuttingDown) {
+      const err = new Error('Server is shutting down');
+      err.statusCode = 503;
+      throw err;
+    }
     const existing = db.getEntity(threadId);
     if (!existing) {
       const err = new Error(`Thread not found: ${threadId}`);
@@ -1464,6 +1512,11 @@ export function createOrchestrator({
   }
 
   function handleUserMessage(threadId, text, opts = {}) {
+    if (isShuttingDown) {
+      const err = new Error('Server is shutting down');
+      err.statusCode = 503;
+      throw err;
+    }
     const cleanText = String(text || '').trim();
     const attachments = Array.isArray(opts?.attachments) ? opts.attachments : [];
     if (!cleanText && attachments.length === 0) {
@@ -1543,15 +1596,32 @@ export function createOrchestrator({
     broadcastRunStatus(run, { status: run.status, label: run.label });
 
     enqueueThreadRun(threadId, async () => {
-      if (abortController.signal.aborted) {
-        activeRuns.delete(runId);
-        db.deleteActiveInteractiveRun?.(runId);
+      if (abortController.signal.aborted || isShuttingDown) {
+        finalizeRun(run, {
+          status: 'cancelled',
+          preserveRecovery: isShuttingDown,
+          broadcast: false,
+        });
         return;
       }
 
       const freshEntity = db.getEntity(threadId) || entity;
+      run.startedAt = Date.now();
       run.status = 'running';
       run.label = isZh ? `${freshEntity.name} 正在处理...` : `${freshEntity.name} processing...`;
+      if (!isShuttingDown) {
+        try {
+          db.upsertActiveInteractiveRun?.({
+            runId,
+            threadId,
+            botId: run.botId,
+            botName: run.botName,
+            startedAt: run.startedAt,
+          });
+        } catch (err) {
+          if (!isClosedDbError(err)) throw err;
+        }
+      }
       broadcastRunStatus(run, { status: 'running', label: run.label });
 
       try {
@@ -1563,18 +1633,16 @@ export function createOrchestrator({
           await runDirectBotTurn(run, freshEntity, basePrompt, abortController.signal);
         }
 
-        if (!abortController.signal.aborted) {
-          run.status = 'done';
-          activeRuns.delete(runId);
-          broadcastRunStatus(run, { status: 'done', label: '' });
+        if (!abortController.signal.aborted && !isShuttingDown) {
+          finalizeRun(run, { status: 'done', label: '' });
         }
       } catch (err) {
-        activeRuns.delete(runId);
-        if (isAbortError(err) || abortController.signal.aborted) {
-          run.status = 'cancelled';
-          broadcastRunStatus(run, {
+        if (isShuttingDown || isAbortError(err) || abortController.signal.aborted) {
+          finalizeRun(run, {
             status: 'cancelled',
             label: isZh ? '已停止生成' : 'Generation stopped',
+            preserveRecovery: isShuttingDown,
+            broadcast: !isShuttingDown,
           });
           return;
         }
@@ -1615,10 +1683,13 @@ export function createOrchestrator({
           { incrementUnread: false, updatePreview: true }
         );
 
-        run.status = 'error';
-        broadcastRunStatus(run, { status: 'error', label: '' });
+        finalizeRun(run, { status: 'error', label: '' });
       } finally {
-        db.deleteActiveInteractiveRun?.(runId);
+        finalizeRun(run, {
+          status: abortController.signal.aborted || isShuttingDown ? 'cancelled' : run.status,
+          preserveRecovery: isShuttingDown,
+          broadcast: false,
+        });
       }
     });
 
@@ -1665,12 +1736,12 @@ export function createOrchestrator({
       return { cancelled: false, runId };
     }
     const isZh = getActiveLang() === 'zh';
-    run.status = 'cancelled';
     run.abortController.abort();
-    activeRuns.delete(runId);
-    broadcastRunStatus(run, {
+    finalizeRun(run, {
       status: 'cancelled',
       label: isZh ? '已手动停止' : 'Stopped',
+      preserveRecovery: false,
+      broadcast: true,
     });
     return { cancelled: true, runId };
   }
@@ -1695,13 +1766,32 @@ export function createOrchestrator({
   }
 
   async function shutdown() {
+    isShuttingDown = true;
     for (const run of Array.from(activeRuns.values())) {
-      cancelRun(run.runId);
+      run.abortController.abort();
+      finalizeRun(run, {
+        status: 'cancelled',
+        label: '',
+        preserveRecovery: true,
+        broadcast: false,
+      });
     }
     for (const perm of Array.from(pendingPermissions.values())) {
       perm.finish({ cancelled: true });
     }
     await closeAcpClient();
+    const pendingQueues = Array.from(threadQueues.values());
+    if (pendingQueues.length > 0) {
+      let drainTimer = null;
+      await Promise.race([
+        Promise.allSettled(pendingQueues),
+        new Promise((resolve) => {
+          drainTimer = setTimeout(resolve, 1500);
+          drainTimer.unref?.();
+        }),
+      ]);
+      if (drainTimer) clearTimeout(drainTimer);
+    }
   }
 
   return {

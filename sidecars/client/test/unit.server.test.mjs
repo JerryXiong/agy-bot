@@ -917,6 +917,17 @@ test('engine-local.mjs normalizes URLs, ignores legacy OMLX_* env vars, checks o
         res.end('data: [DONE]\n\n');
         return;
       }
+      if (mode === 'endless') {
+        const iv = setInterval(() => {
+          if (res.writableEnded) {
+            clearInterval(iv);
+            return;
+          }
+          res.write(`data: ${JSON.stringify({ model: 'm1', choices: [{ delta: { content: 'loop ' } }] })}\n\n`);
+        }, 25);
+        res.on('close', () => clearInterval(iv));
+        return;
+      }
       // Stalled mode: emit nothing and hang so idleTimeoutMs triggers
       res.write(': keep-open\n\n');
       return;
@@ -937,6 +948,28 @@ test('engine-local.mjs normalizes URLs, ignores legacy OMLX_* env vars, checks o
     });
     assert.equal(okRes.thinking, 'plan done');
     assert.equal(okRes.text, 'Final Answer');
+
+    const okOptOut = await runLocalTurn({
+      bot: { id: 'b1', name: 'B1', model: 'm1', skills: [] },
+      config: { baseUrl: `http://127.0.0.1:${port}`, apiKey: '' },
+      userPrompt: 'hello',
+      timeoutMs: 0,
+      idleTimeoutMs: 160,
+    });
+    assert.equal(okOptOut.text, 'Final Answer');
+
+    mode = 'endless';
+    await assert.rejects(
+      () =>
+        runLocalTurn({
+          bot: { id: 'b1', name: 'B1', model: 'm1', skills: [] },
+          config: { baseUrl: `http://127.0.0.1:${port}`, apiKey: '' },
+          userPrompt: 'hello',
+          timeoutMs: 100,
+          idleTimeoutMs: 500,
+        }),
+      (err) => err?.name === 'TimeoutError' && /timed out after 100ms/i.test(err.message)
+    );
 
     mode = 'stalled';
     await assert.rejects(
@@ -1473,6 +1506,492 @@ process.stdin.on('data', (chunk) => {
     assert.equal(resNext.text, 'ok:sess-3');
   } finally {
     await client.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('orchestrator.mjs preserves active runs on graceful shutdown, deletes queued runs on manual Stop, isolates group history, and resets startedAt on dequeue', async () => {
+  const dir = await createTempDir('agy-bot-orch-lifecycle-');
+  const capturedBodies = [];
+  const releaseQueue = [];
+  let server = null;
+  let db1 = null;
+  let db2 = null;
+
+  try {
+    let holdBudget = 0;
+    server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const parsed = JSON.parse(body);
+        capturedBodies.push(parsed);
+        const sendDone = () => {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write(
+            `data: ${JSON.stringify({
+              model: parsed.model || 'test-local',
+              choices: [{ delta: { reasoning_content: 'think', content: `resp-${capturedBodies.length}` } }],
+            })}\n\n`
+          );
+          res.end('data: [DONE]\n\n');
+        };
+        if (holdBudget > 0) {
+          holdBudget -= 1;
+          releaseQueue.push(sendDone);
+        } else {
+          sendDone();
+        }
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+
+    db1 = createDatabase(dir);
+    db1.createBot({ id: 'b1', name: 'Bot1', engine: 'local', model: 'm1' });
+    db1.createBot({ id: 'b2', name: 'Bot2', engine: 'local', model: 'm1' });
+    db1.createGroup({ id: 'g1', name: 'Group1', memberIds: ['b1', 'b2'] });
+
+    const sseEvents = [];
+    const orch1 = createOrchestrator({
+      db: db1,
+      dataDir: dir,
+      sseHub: { broadcast: (event, data) => sseEvents.push({ event, data }) },
+      getLocalConfig: () => ({ baseUrl: `http://127.0.0.1:${port}`, apiKey: 'test', model: 'm1' }),
+      mockEngine: false,
+    });
+
+    holdBudget = 1;
+    orch1.handleUserMessage('g1', '@Bot1 @Bot2 group-first');
+    for (let i = 0; i < 40 && releaseQueue.length < 1; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(releaseQueue.length, 1);
+
+    await new Promise((r) => setTimeout(r, 120));
+    const gTurn2 = orch1.handleUserMessage('g1', '@Bot1 QUEUED_FOLLOWUP_LEAK_CHECK');
+    assert.equal(gTurn2.status, 'queued');
+
+    releaseQueue.shift()();
+    for (let i = 0; i < 60 && capturedBodies.length < 3; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(capturedBodies.length, 3);
+    const bot2SystemPrompt = String(capturedBodies[1].messages?.[0]?.content || '');
+    assert.equal(bot2SystemPrompt.includes('QUEUED_FOLLOWUP_LEAK_CHECK'), false);
+
+    for (let i = 0; i < 60 && db1.listActiveInteractiveRuns().length > 0; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    holdBudget = 1;
+    const beforeCancelCount = capturedBodies.length;
+    const gTurnHold = orch1.handleUserMessage('g1', '@Bot1 @Bot2 cancel-check');
+    for (let i = 0; i < 40 && releaseQueue.length < 1; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const gTurnQueued = orch1.handleUserMessage('g1', '@Bot1 CANCELLED_QUEUED_LEAK_CHECK');
+    assert.equal(gTurnQueued.status, 'queued');
+    const manualCancel = orch1.cancelRun(gTurnQueued.runId);
+    assert.equal(manualCancel.cancelled, true);
+    assert.deepEqual(
+      db1.listActiveInteractiveRuns().map((r) => r.runId),
+      [gTurnHold.runId]
+    );
+    releaseQueue.shift()();
+    for (let i = 0; i < 60 && db1.listActiveInteractiveRuns().length > 0; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const bot2AfterCancelPrompt = String(capturedBodies[beforeCancelCount + 1]?.messages?.[0]?.content || '');
+    assert.equal(bot2AfterCancelPrompt.includes('CANCELLED_QUEUED_LEAK_CHECK'), false);
+    const cancelledEventsForQueued = sseEvents.filter(
+      (e) => e.event === 'run_status' && e.data?.runId === gTurnQueued.runId && e.data?.status === 'cancelled'
+    );
+    assert.equal(cancelledEventsForQueued.length, 1);
+
+    holdBudget = 1;
+    orch1.handleUserMessage('b1', 'direct-1');
+    for (let i = 0; i < 40 && releaseQueue.length < 1; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const dTurn2 = orch1.handleUserMessage('b1', 'direct-2');
+    assert.equal(dTurn2.status, 'queued');
+    const queuedRowBefore = db1.listActiveInteractiveRuns().find((r) => r.runId === dTurn2.runId);
+    await new Promise((r) => setTimeout(r, 140));
+    holdBudget = 1;
+    releaseQueue.shift()();
+    for (let i = 0; i < 40 && releaseQueue.length < 1; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const runningRowAfterDequeue = db1.listActiveInteractiveRuns().find((r) => r.runId === dTurn2.runId);
+    assert.ok(
+      runningRowAfterDequeue && queuedRowBefore && runningRowAfterDequeue.startedAt > queuedRowBefore.startedAt,
+      'active_interactive_runs.started_at should update when queued turn dequeues'
+    );
+    releaseQueue.shift()();
+
+    for (let i = 0; i < 60 && db1.getMessages('b1').filter((m) => m.role === 'bot').length < 2; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const directBotMsgs = db1.getMessages('b1').filter((m) => m.role === 'bot');
+    assert.ok(directBotMsgs[1]?.meta?.reasoning?.durationMs < 110, `durationMs=${directBotMsgs[1]?.meta?.reasoning?.durationMs} should exclude queue wait`);
+
+    holdBudget = 1;
+    const inflight = orch1.handleUserMessage('b2', 'graceful-restart');
+    for (let i = 0; i < 40 && releaseQueue.length < 1; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const sseBeforeShutdown = sseEvents.length;
+    await orch1.shutdown();
+    const shutdownEvents = sseEvents.slice(sseBeforeShutdown);
+    assert.equal(
+      shutdownEvents.some((e) => e.event === 'run_status' && e.data?.runId === inflight.runId && e.data?.status === 'cancelled'),
+      false
+    );
+    assert.throws(
+      () => orch1.handleUserMessage('b2', 'after-shutdown'),
+      (err) => err?.statusCode === 503
+    );
+    db1.close();
+    db1 = null;
+
+    db2 = createDatabase(dir);
+    assert.ok(db2.listActiveInteractiveRuns().some((r) => r.runId === inflight.runId));
+    createOrchestrator({
+      db: db2,
+      dataDir: dir,
+      sseHub: { broadcast: () => {} },
+      mockEngine: true,
+    });
+    assert.ok(db2.getMessages('b2').some((m) => m.text.includes('[Recovery Notice]') && m.meta?.recovery === true));
+  } finally {
+    while (releaseQueue.length) releaseQueue.shift()();
+    if (server) await new Promise((resolve) => server.close(resolve));
+    try { db1?.close?.(); } catch {}
+    try { db2?.close?.(); } catch {}
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('engine-acp.mjs retries pipe drops during ensureSession/syncModelAndMode, clears stale state on dead child, and honors AGY_BOT_ACP_MAX_TURN_MS', async () => {
+  const tmpDir = await createTempDir('agy-bot-acp-ensure-retry-');
+  const mockAcpBin = path.join(tmpDir, 'mock-acp-ensure.mjs');
+  const newMarker = path.join(tmpDir, 'session-new-crashed');
+  const resumeMarker = path.join(tmpDir, 'session-resume-crashed');
+  const modelMarker = path.join(tmpDir, 'session-model-crashed');
+  const prevMaxEnv = process.env.AGY_BOT_ACP_MAX_TURN_MS;
+
+  await fs.writeFile(
+    mockAcpBin,
+    `import fs from 'node:fs';
+let buf = '';
+const intervals = new Map();
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+process.stdin.on('data', (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === 'session/resume') {
+      if (!fs.existsSync(${JSON.stringify(resumeMarker)})) {
+        fs.writeFileSync(${JSON.stringify(resumeMarker)}, '1');
+        process.exit(1);
+      }
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params?.sessionId } });
+    } else if (msg.method === 'session/new') {
+      if (!fs.existsSync(${JSON.stringify(newMarker)})) {
+        fs.writeFileSync(${JSON.stringify(newMarker)}, '1');
+        process.exit(1);
+      }
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-ensure-' + process.pid } });
+    } else if (msg.method === 'session/set_model') {
+      if (msg.params?.modelId && /pro/i.test(String(msg.params.modelId)) && !fs.existsSync(${JSON.stringify(modelMarker)})) {
+        fs.writeFileSync(${JSON.stringify(modelMarker)}, '1');
+        process.exit(1);
+      }
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/set_mode') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/prompt') {
+      const sid = msg.params?.sessionId;
+      const text = String(msg.params?.prompt?.[0]?.text || '');
+      if (text === 'ENDLESS') {
+        const iv = setInterval(() => {
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'x' } } },
+          });
+        }, 25);
+        iv.unref?.();
+        intervals.set(sid, iv);
+      } else {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ensure-recovered' } } },
+        });
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      }
+    } else if (msg.method === 'session/cancel') {
+      const sid = msg.params?.sessionId;
+      const iv = intervals.get(sid);
+      if (iv) {
+        clearInterval(iv);
+        intervals.delete(sid);
+      }
+      send({ jsonrpc: '2.0', id: msg.id, result: { cancelled: true } });
+    }
+  }
+});`
+  );
+
+  const client = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
+  try {
+    const ok = await client.runTurn({
+      bot: { id: 'b-ensure', model: 'flash' },
+      userPrompt: 'HELLO',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(ok.text, 'ensure-recovered');
+    assert.ok(client.getConnectionState().respawnCount >= 1);
+
+    const resumed = await client.runTurn({
+      bot: { id: 'b-resume', model: 'flash', agyConversationId: 'conv-persisted-1' },
+      userPrompt: 'HELLO',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(resumed.text, 'ensure-recovered');
+    assert.equal(resumed.conversationId, 'conv-persisted-1');
+
+    const modelRetry = await client.runTurn({
+      bot: { id: 'b-model-drop', model: 'pro' },
+      userPrompt: 'HELLO',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(modelRetry.text, 'ensure-recovered');
+
+    process.env.AGY_BOT_ACP_MAX_TURN_MS = '90';
+    await assert.rejects(
+      () =>
+        client.runTurn({
+          bot: { id: 'b-cap', model: 'flash' },
+          userPrompt: 'ENDLESS',
+          idleTimeoutMs: 500,
+        }),
+      (err) => err?.name === 'TimeoutError' && /timed out after 90ms/i.test(err.message)
+    );
+
+    process.env.AGY_BOT_ACP_MAX_TURN_MS = '0';
+    const okUnlimited = await client.runTurn({
+      bot: { id: 'b-cap-off', model: 'flash' },
+      userPrompt: 'HELLO',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(okUnlimited.text, 'ensure-recovered');
+
+    const okWithCustomEnv = await (async () => {
+      const envClient = createAcpClient({ bin: process.execPath, args: [mockAcpBin], env: { ...process.env } });
+      try {
+        return await envClient.runTurn({
+          bot: { id: 'b-custom-env', model: 'flash' },
+          userPrompt: 'HELLO',
+          idleTimeoutMs: 500,
+        });
+      } finally {
+        await envClient.close();
+      }
+    })();
+    assert.equal(okWithCustomEnv.text, 'ensure-recovered');
+
+    // Overflow maxTurnMs must never trigger Node 32-bit 1ms instant timeout
+    const okOverflow = await client.runTurn({
+      bot: { id: 'b-overflow', model: 'flash' },
+      userPrompt: 'HELLO',
+      idleTimeoutMs: 500,
+      maxTurnMs: 1e15,
+    });
+    assert.equal(okOverflow.text, 'ensure-recovered');
+  } finally {
+    if (prevMaxEnv === undefined) delete process.env.AGY_BOT_ACP_MAX_TURN_MS;
+    else process.env.AGY_BOT_ACP_MAX_TURN_MS = prevMaxEnv;
+    await client.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('engine-acp.mjs abort during syncModelAndMode never dispatches session/prompt or auto-approves permissions', async () => {
+  const tmpDir = await createTempDir('agy-bot-acp-abort-setup-');
+  const mockAcpBin = path.join(tmpDir, 'mock-acp-abort-setup.mjs');
+  const logFile = path.join(tmpDir, 'rpc-log.jsonl');
+
+  await fs.writeFile(
+    mockAcpBin,
+    `import fs from 'node:fs';
+let buf = '';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const record = (obj) => fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(obj) + '\\n');
+process.stdin.on('data', (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method) record({ method: msg.method, id: msg.id ?? null });
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === 'session/new') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-abort-setup' } });
+    } else if (msg.method === 'session/set_model') {
+      setTimeout(() => {
+        send({ jsonrpc: '2.0', id: msg.id, result: {} });
+      }, 150);
+    } else if (msg.method === 'session/set_mode') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/prompt') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    }
+  }
+});`
+  );
+
+  const client = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
+  try {
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 50);
+    await assert.rejects(
+      () =>
+        client.runTurn({
+          bot: { id: 'b-abort-setup', model: 'pro' },
+          userPrompt: 'SHOULD_NEVER_SEND',
+          signal: ac.signal,
+          idleTimeoutMs: 500,
+        }),
+      (err) => err?.name === 'AbortError'
+    );
+    await new Promise((r) => setTimeout(r, 220));
+    const entries = (await fs.readFile(logFile, 'utf8'))
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+    assert.equal(entries.some((e) => e.method === 'session/prompt'), false);
+    assert.equal(entries.some((e) => e.method === 'session/cancel'), false);
+  } finally {
+    await client.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('engine-acp.mjs isolates concurrent turn errors on child crash and does not respawn after client.close() during setup', async () => {
+  const tmpDir = await createTempDir('agy-bot-acp-concurrent-crash-');
+  const mockAcpBin = path.join(tmpDir, 'mock-acp-concurrent.mjs');
+  const promptLog = path.join(tmpDir, 'prompts.jsonl');
+
+  await fs.writeFile(
+    mockAcpBin,
+    `import fs from 'node:fs';
+let buf = '';
+let sessionSeq = 0;
+let activePrompts = 0;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+process.stdin.on('data', (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === 'session/new') {
+      sessionSeq += 1;
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-conc-' + sessionSeq } });
+    } else if (msg.method === 'session/set_model') {
+      if (String(msg.params?.modelId || '') === 'hold-for-close') {
+        return;
+      }
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/set_mode') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/prompt') {
+      const sid = msg.params?.sessionId;
+      const text = String(msg.params?.prompt?.[0]?.text || '');
+      fs.appendFileSync(${JSON.stringify(promptLog)}, JSON.stringify({ sid, pid: process.pid }) + '\\n');
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-' + sid, name: 'run_command', status: 'completed' } },
+      });
+      if (text === 'WAIT_ABORT') {
+        return;
+      }
+      activePrompts += 1;
+      if (activePrompts === 2) {
+        setTimeout(() => process.exit(1), 40);
+      }
+    }
+  }
+});`
+  );
+
+  const client1 = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
+  const client2 = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
+  const client3 = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
+  try {
+    const [resA, resB] = await Promise.allSettled([
+      client1.runTurn({ bot: { id: 'bot-A', model: 'flash' }, userPrompt: 'A', idleTimeoutMs: 1000 }),
+      client1.runTurn({ bot: { id: 'bot-B', model: 'flash' }, userPrompt: 'B', idleTimeoutMs: 1000 }),
+    ]);
+    assert.equal(resA.status, 'rejected');
+    assert.equal(resB.status, 'rejected');
+    const convA = resA.reason?.partialProgress?.conversationId;
+    const convB = resB.reason?.partialProgress?.conversationId;
+    assert.ok(convA && convB && convA !== convB, `expected distinct sessionIds, got ${convA} and ${convB}`);
+    const loggedPrompts = (await fs.readFile(promptLog, 'utf8'))
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+    assert.equal(loggedPrompts.length, 2, 'neither side-effecting turn should replay after child exit');
+
+    const sharedAbort = new AbortController();
+    setTimeout(() => sharedAbort.abort(), 140);
+    const [abortA, abortB] = await Promise.allSettled([
+      client3.runTurn({ bot: { id: 'bot-abort-A', model: 'flash' }, userPrompt: 'WAIT_ABORT', signal: sharedAbort.signal, idleTimeoutMs: 1000 }),
+      client3.runTurn({ bot: { id: 'bot-abort-B', model: 'flash' }, userPrompt: 'WAIT_ABORT', signal: sharedAbort.signal, idleTimeoutMs: 1000 }),
+    ]);
+    assert.equal(abortA.status, 'rejected');
+    assert.equal(abortB.status, 'rejected');
+    assert.equal(abortA.reason?.name, 'AbortError');
+    assert.equal(abortB.reason?.name, 'AbortError');
+    assert.notEqual(abortA.reason, abortB.reason);
+    const abortConvA = abortA.reason?.partialProgress?.conversationId;
+    const abortConvB = abortB.reason?.partialProgress?.conversationId;
+    assert.ok(abortConvA && abortConvB && abortConvA !== abortConvB, `shared signal abort must preserve distinct sessionIds, got ${abortConvA} and ${abortConvB}`);
+
+    const turnPromise = client2.runTurn({
+      bot: { id: 'bot-close-setup', model: 'hold-for-close' },
+      userPrompt: 'SHOULD_ABORT_ON_CLOSE',
+      idleTimeoutMs: 1000,
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    await client2.close();
+    await assert.rejects(() => turnPromise, /ACP client closed/i);
+    assert.equal(client2.getConnectionState().connected, false);
+    assert.equal(client2.getConnectionState().respawnCount, 0);
+  } finally {
+    await client1.close();
+    await client2.close();
+    await client3.close();
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
