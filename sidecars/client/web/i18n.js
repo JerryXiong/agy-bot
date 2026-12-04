@@ -237,6 +237,10 @@
       loadHistoryFailed: 'Failed to load history: {msg}',
       roleSpecialistFallback: 'Domain Specialist',
       onlineStatus: 'Online',
+      queuedBadge: '+{n} queued',
+      resumeTurn: 'Continue',
+      resumePrompt: 'continue',
+      earlierToolsCount: '+{n} earlier steps',
     },
 
     zh: {
@@ -467,6 +471,10 @@
       loadHistoryFailed: '加载历史消息失败：{msg}',
       roleSpecialistFallback: '垂直领域专员',
       onlineStatus: '在线',
+      queuedBadge: '排队 +{n}',
+      resumeTurn: '继续执行',
+      resumePrompt: '继续',
+      earlierToolsCount: '前 {n} 步已折叠',
     },
   };
 

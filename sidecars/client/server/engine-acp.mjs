@@ -391,6 +391,10 @@ export function createAcpClient(clientOpts = {}) {
   let stdoutBuf = '';
   let cachedModels = [];
   let cachedTier = null;
+  let respawnCount = 0;
+  let hadPreviousChild = false;
+  let lastExitReason = null;
+  let lastExitAt = null;
 
   const pendingRpcs = new Map();
   const loadedSessions = new Set();
@@ -418,7 +422,7 @@ export function createAcpClient(clientOpts = {}) {
 
   function rejectAllPending(err) {
     for (const [id, entry] of pendingRpcs.entries()) {
-      clearTimeout(entry.timer);
+      if (entry.timer) clearTimeout(entry.timer);
       entry.reject(err);
       pendingRpcs.delete(id);
     }
@@ -455,17 +459,20 @@ export function createAcpClient(clientOpts = {}) {
   function sendRequest(method, params, timeoutMs = 60000) {
     const id = ++seq;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pendingRpcs.delete(id);
-        reject(new Error(`ACP RPC timeout (${method}) after ${timeoutMs}ms`));
-      }, timeoutMs);
-      timer.unref?.();
+      let timer = null;
+      if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+        timer = setTimeout(() => {
+          pendingRpcs.delete(id);
+          reject(new Error(`ACP RPC timeout (${method}) after ${timeoutMs}ms`));
+        }, timeoutMs);
+        timer.unref?.();
+      }
 
       pendingRpcs.set(id, { resolve, reject, timer, method });
       try {
         writeJsonRpc({ jsonrpc: '2.0', id, method, params });
       } catch (err) {
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         pendingRpcs.delete(id);
         reject(err);
       }
@@ -486,7 +493,7 @@ export function createAcpClient(clientOpts = {}) {
       const entry = pendingRpcs.get(msg.id);
       if (!entry) return;
       pendingRpcs.delete(msg.id);
-      clearTimeout(entry.timer);
+      if (entry.timer) clearTimeout(entry.timer);
       if (msg.error) {
         const err = new Error(msg.error.message || `ACP error ${msg.error.code || ''}`.trim());
         err.code = msg.error.code;
@@ -575,6 +582,10 @@ export function createAcpClient(clientOpts = {}) {
   }
 
   async function ensureInitialized() {
+    const procAlive = Boolean(child && !child.killed && child.exitCode === null && child.stdin && !child.stdin.destroyed);
+    if (initPromise && !procAlive && child !== null) {
+      initPromise = null;
+    }
     if (initPromise) return initPromise;
 
     initPromise = (async () => {
@@ -582,6 +593,10 @@ export function createAcpClient(clientOpts = {}) {
       if (!isExistingFile(file)) {
         throw new Error('ACP binary (agy) not found in PATH or standard Antigravity install paths');
       }
+      if (hadPreviousChild) {
+        respawnCount += 1;
+      }
+      hadPreviousChild = true;
 
       let spawnEnv = env;
       if (!clientOpts.env) {
@@ -636,6 +651,8 @@ export function createAcpClient(clientOpts = {}) {
           const reason = stderrTail.trim()
             ? `ACP server exited (${code ?? sig}): ${stderrTail.trim().slice(-240)}`
             : `ACP server exited (${code ?? sig})`;
+          lastExitReason = reason;
+          lastExitAt = new Date().toISOString();
           resetProcessState(new Error(reason));
         }
       });
@@ -812,286 +829,316 @@ export function createAcpClient(clientOpts = {}) {
         : timeoutMs !== undefined
           ? Math.max(1, Number(timeoutMs) || 300000)
           : 300000;
+    const envMaxTurnMs = Number(process.env.AGY_BOT_ACP_MAX_TURN_MS || 0);
+    const defaultMaxTurnMs = envMaxTurnMs > 0 ? envMaxTurnMs : 0;
     const effectiveMaxTurnMs =
       maxTurnMs !== undefined
-        ? Math.max(1, Number(maxTurnMs) || 1800000)
-        : Math.max(effectiveIdleTimeoutMs, 1800000);
+        ? (Number(maxTurnMs) > 0 ? Math.max(1, Number(maxTurnMs)) : 0)
+        : defaultMaxTurnMs;
     const rawDrainMs = cancelDrainTimeoutMs ?? clientOpts.cancelDrainTimeoutMs;
     const effectiveCancelDrainMs =
       rawDrainMs !== undefined ? Math.max(1, Number(rawDrainMs) || 10000) : 10000;
-    const defaultToolIdleMs = Math.min(effectiveMaxTurnMs, Math.max(effectiveIdleTimeoutMs, 900000));
+    const defaultToolIdleMs = effectiveMaxTurnMs > 0 ? Math.min(effectiveMaxTurnMs, 900000) : 900000;
     const effectiveToolIdleTimeoutMs =
       toolIdleTimeoutMs !== undefined
-        ? Math.min(effectiveMaxTurnMs, Math.max(1, Number(toolIdleTimeoutMs) || defaultToolIdleMs))
+        ? (effectiveMaxTurnMs > 0
+            ? Math.min(effectiveMaxTurnMs, Math.max(1, Number(toolIdleTimeoutMs) || defaultToolIdleMs))
+            : Math.max(1, Number(toolIdleTimeoutMs) || defaultToolIdleMs))
         : defaultToolIdleMs;
 
     const queueKey = bot?.id || bot?.agyConversationId || 'default';
     return enqueueForSession(queueKey, async () => {
-      if (signal?.aborted) {
-        throw signal.reason || makeAbortError();
-      }
-
-      const preExistingId = bot?.agyConversationId ? String(bot.agyConversationId).trim() : '';
-      if (preExistingId) {
-        await drainSessionIfCancelling(preExistingId);
+      const runSessionAttempt = async (allowPreSideEffectRetry) => {
         if (signal?.aborted) {
           throw signal.reason || makeAbortError();
         }
-      }
 
-      await ensureInitialized();
-      const sessionId = await ensureSession({ bot, systemPrompt, history, cwd });
-      await drainSessionIfCancelling(sessionId);
-      if (signal?.aborted) {
-        throw signal.reason || makeAbortError();
-      }
-      await syncModelAndMode(sessionId, bot);
-      sessionStates.set(sessionId, { phase: 'running', drainPromise: null, poisoned: false });
+        const preExistingId = bot?.agyConversationId ? String(bot.agyConversationId).trim() : '';
+        if (preExistingId) {
+          await drainSessionIfCancelling(preExistingId);
+          if (signal?.aborted) {
+            throw signal.reason || makeAbortError();
+          }
+        }
 
-      let partialText = '';
-      let thinking = '';
-      let usedTokens = 0;
-      const toolMap = new Map();
-      const toolOrder = [];
-      let settled = false;
-      let timeoutError = null;
+        await ensureInitialized();
+        const sessionId = await ensureSession({ bot, systemPrompt, history, cwd });
+        await drainSessionIfCancelling(sessionId);
+        if (signal?.aborted) {
+          throw signal.reason || makeAbortError();
+        }
+        await syncModelAndMode(sessionId, bot);
+        sessionStates.set(sessionId, { phase: 'running', drainPromise: null, poisoned: false });
 
-      const buildProgressPayload = (status) => {
-        const toolCalls = toolOrder.map((id) => toolMap.get(id)).filter(Boolean);
-        const completedToolCount = toolCalls.filter((t) => t.status === 'completed').length;
-        return {
-          status,
-          toolCalls,
-          partialText,
-          thinking,
-          steps: [],
-          completedToolCount,
-          model: sessionModels.get(sessionId) || mapAcpModelId(bot?.model),
-          usage: usedTokens > 0 ? { inputTokens: usedTokens, outputTokens: 0, cacheReadTokens: 0 } : null,
+        let partialText = '';
+        let thinking = '';
+        let usedTokens = 0;
+        const toolMap = new Map();
+        const toolOrder = [];
+        let settled = false;
+        let timeoutError = null;
+
+        const buildProgressPayload = (status) => {
+          const toolCalls = toolOrder.map((id) => toolMap.get(id)).filter(Boolean);
+          const completedToolCount = toolCalls.filter((t) => t.status === 'completed').length;
+          return {
+            status,
+            toolCalls,
+            partialText,
+            thinking,
+            steps: [],
+            completedToolCount,
+            model: sessionModels.get(sessionId) || mapAcpModelId(bot?.model),
+            usage: usedTokens > 0 ? { inputTokens: usedTokens, outputTokens: 0, cacheReadTokens: 0 } : null,
+          };
         };
-      };
 
-      onProgress?.(buildProgressPayload('running'));
+        onProgress?.(buildProgressPayload('running'));
 
-      let onAbort = null;
-      const abortPromise = new Promise((_, reject) => {
-        onAbort = () => {
+        let onAbort = null;
+        const abortPromise = new Promise((_, reject) => {
+          onAbort = () => {
+            settled = true;
+            sendNotification('session/cancel', { sessionId });
+            reject(timeoutError || signal?.reason || makeAbortError());
+          };
+          if (signal) {
+            if (signal.aborted) {
+              onAbort();
+              return;
+            }
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+        });
+
+        let idleHandle = null;
+        let maxTurnHandle = null;
+        let waitPhase = 'waiting_model';
+
+        const hasActiveTools = () =>
+          Array.from(toolMap.values()).some(
+            (t) => !TERMINAL_TOOL_STATUSES.has(String(t?.status || '').toLowerCase())
+          );
+
+        const pauseIdleWatchdog = () => {
+          if (idleHandle) {
+            clearTimeout(idleHandle);
+            idleHandle = null;
+          }
+        };
+
+        let rejectTimeout = null;
+        const timeoutPromise = new Promise((_, reject) => {
+          rejectTimeout = reject;
+        });
+
+        const triggerTimeout = (err) => {
+          if (settled) return;
           settled = true;
-          sendNotification('session/cancel', { sessionId });
-          reject(timeoutError || signal?.reason || makeAbortError());
-        };
-        if (signal) {
-          if (signal.aborted) {
-            onAbort();
-            return;
-          }
-          signal.addEventListener('abort', onAbort, { once: true });
-        }
-      });
-
-      let idleHandle = null;
-      let maxTurnHandle = null;
-      let waitPhase = 'waiting_model';
-
-      const hasActiveTools = () =>
-        Array.from(toolMap.values()).some(
-          (t) => !TERMINAL_TOOL_STATUSES.has(String(t?.status || '').toLowerCase())
-        );
-
-      const pauseIdleWatchdog = () => {
-        if (idleHandle) {
-          clearTimeout(idleHandle);
-          idleHandle = null;
-        }
-      };
-
-      let rejectTimeout = null;
-      const timeoutPromise = new Promise((_, reject) => {
-        rejectTimeout = reject;
-      });
-
-      const triggerTimeout = (err) => {
-        if (settled) return;
-        settled = true;
-        timeoutError = err;
-        pauseIdleWatchdog();
-        clearTimeout(maxTurnHandle);
-        sendNotification('session/cancel', { sessionId });
-        rejectTimeout(err);
-      };
-
-      const resetIdleWatchdog = () => {
-        pauseIdleWatchdog();
-        if (settled || waitPhase === 'waiting_permission') return;
-        const limitMs = waitPhase === 'waiting_tool' ? effectiveToolIdleTimeoutMs : effectiveIdleTimeoutMs;
-        const msg =
-          waitPhase === 'waiting_tool'
-            ? `ACP tool call stalled after ${limitMs}ms without activity`
-            : `ACP turn stalled after ${limitMs}ms without activity`;
-        idleHandle = setTimeout(() => {
-          triggerTimeout(makeTimeoutError(limitMs, msg));
-        }, limitMs);
-        idleHandle.unref?.();
-      };
-
-      maxTurnHandle = setTimeout(() => {
-        triggerTimeout(makeTimeoutError(effectiveMaxTurnMs));
-      }, effectiveMaxTurnMs);
-      maxTurnHandle.unref?.();
-
-      resetIdleWatchdog();
-
-      sessionListeners.set(sessionId, {
-        onUpdate(update) {
-          if (!update || typeof update !== 'object') return;
-          const kind = update.sessionUpdate;
-
-          if (kind === 'agent_thought_chunk') {
-            if (waitPhase !== 'waiting_permission') {
-              waitPhase = 'waiting_model';
-            }
-            const chunkText = String(update.content?.text || '');
-            if (chunkText) {
-              thinking += chunkText;
-              onProgress?.(buildProgressPayload('thinking'));
-            }
-          } else if (kind === 'agent_message_chunk') {
-            if (waitPhase !== 'waiting_permission') {
-              waitPhase = 'waiting_model';
-            }
-            const chunkText = String(update.content?.text || '');
-            if (chunkText) {
-              partialText += chunkText;
-              onProgress?.(buildProgressPayload('streaming'));
-            }
-          } else if (kind === 'tool_call' || kind === 'tool_call_update') {
-            const tcId = String(update.toolCallId || `tc_${toolOrder.length + 1}`);
-            const prev = toolMap.get(tcId) || { id: tcId, name: 'tool', args: {}, status: 'in_progress' };
-            const next = {
-              ...prev,
-              name: update.name || prev.name,
-              args: update.args && typeof update.args === 'object' ? update.args : prev.args,
-              title: update.title || prev.title,
-              status: update.status || prev.status,
-            };
-            next.summary = formatAcpToolSummary(next);
-            if (!toolMap.has(tcId)) {
-              toolOrder.push(tcId);
-            }
-            toolMap.set(tcId, next);
-            if (waitPhase !== 'waiting_permission') {
-              waitPhase = hasActiveTools() ? 'waiting_tool' : 'waiting_model';
-            }
-            onProgress?.(buildProgressPayload('tool_use'));
-          } else if (kind === 'usage_update') {
-            if (typeof update.used === 'number') {
-              usedTokens = update.used;
-            }
-          }
-
-          if (kind) {
-            resetIdleWatchdog();
-          }
-        },
-        async onPermission(params) {
-          waitPhase = 'waiting_permission';
+          timeoutError = err;
           pauseIdleWatchdog();
-          try {
-            if (typeof onPermissionRequest === 'function') {
-              return await onPermissionRequest({
-                sessionId,
-                toolCall: params?.toolCall || null,
-                options: Array.isArray(params?.options) ? params.options : [],
-                signal,
-              });
-            }
-            const options = Array.isArray(params?.options) ? params.options : [];
-            const allowOpt =
-              options.find((o) => /allow/i.test(String(o?.kind || o?.optionId || o?.name || ''))) ||
-              options[0];
-            return allowOpt?.optionId ? { optionId: allowOpt.optionId } : { cancelled: true };
-          } finally {
-            waitPhase = hasActiveTools() ? 'waiting_tool' : 'waiting_model';
-            resetIdleWatchdog();
-          }
-        },
-      });
-
-      let promptRpcPromise = null;
-      let promptSettled = false;
-
-      try {
-        promptRpcPromise = sendRequest(
-          'session/prompt',
-          {
-            sessionId,
-            prompt: [{ type: 'text', text: String(userPrompt || '') }],
-          },
-          effectiveMaxTurnMs + 5000
-        );
-        promptRpcPromise.then(
-          () => {
-            promptSettled = true;
-          },
-          () => {
-            promptSettled = true;
-          }
-        );
-
-        const promptRes = await Promise.race([promptRpcPromise, abortPromise, timeoutPromise]);
-        settled = true;
-        const toolCalls = toolOrder.map((id) => toolMap.get(id)).filter(Boolean);
-        const completedToolCount = toolCalls.filter((t) => t.status === 'completed').length;
-
-        return {
-          text: partialText.trim(),
-          thinking: thinking.trim(),
-          steps: [],
-          toolCalls,
-          completedToolCount,
-          conversationId: sessionId,
-          model: sessionModels.get(sessionId) || mapAcpModelId(bot?.model),
-          usage: normalizeUsage(promptRes?.usage, usedTokens),
-          stopReason: promptRes?.stopReason || 'end_turn',
+          if (maxTurnHandle) clearTimeout(maxTurnHandle);
+          sendNotification('session/cancel', { sessionId });
+          rejectTimeout(err);
         };
-      } finally {
-        settled = true;
-        pauseIdleWatchdog();
-        clearTimeout(maxTurnHandle);
-        if (signal && onAbort) {
-          signal.removeEventListener('abort', onAbort);
-        }
-        sessionListeners.delete(sessionId);
 
-        if (promptRpcPromise && !promptSettled) {
-          const activePrompt = promptRpcPromise;
-          const drainPromise = Promise.race([
-            activePrompt.then(
-              () => ({ drained: true }),
-              () => ({ drained: true })
-            ),
-            new Promise((resolve) => {
-              const t = setTimeout(() => resolve({ drained: false }), effectiveCancelDrainMs);
-              t.unref?.();
-            }),
-          ]).then((outcome) => {
-            const cur = sessionStates.get(sessionId);
-            if (cur && cur.drainPromise === drainPromise) {
-              if (outcome.drained) {
-                sessionStates.set(sessionId, { phase: 'idle', drainPromise: null, poisoned: false });
-              } else {
-                loadedSessions.delete(sessionId);
-                sessionModels.delete(sessionId);
-                sessionModes.delete(sessionId);
-                sessionStates.set(sessionId, { phase: 'idle', drainPromise: null, poisoned: true });
+        const resetIdleWatchdog = () => {
+          pauseIdleWatchdog();
+          if (settled || waitPhase === 'waiting_permission') return;
+          const limitMs = waitPhase === 'waiting_tool' ? effectiveToolIdleTimeoutMs : effectiveIdleTimeoutMs;
+          const msg =
+            waitPhase === 'waiting_tool'
+              ? `ACP tool call stalled after ${limitMs}ms without activity`
+              : `ACP turn stalled after ${limitMs}ms without activity`;
+          idleHandle = setTimeout(() => {
+            triggerTimeout(makeTimeoutError(limitMs, msg));
+          }, limitMs);
+          idleHandle.unref?.();
+        };
+
+        if (effectiveMaxTurnMs > 0) {
+          maxTurnHandle = setTimeout(() => {
+            triggerTimeout(makeTimeoutError(effectiveMaxTurnMs));
+          }, effectiveMaxTurnMs);
+          maxTurnHandle.unref?.();
+        }
+
+        resetIdleWatchdog();
+
+        sessionListeners.set(sessionId, {
+          onUpdate(update) {
+            if (!update || typeof update !== 'object') return;
+            const kind = update.sessionUpdate;
+
+            if (kind === 'agent_thought_chunk') {
+              if (waitPhase !== 'waiting_permission') {
+                waitPhase = 'waiting_model';
+              }
+              const chunkText = String(update.content?.text || '');
+              if (chunkText) {
+                thinking += chunkText;
+                onProgress?.(buildProgressPayload('thinking'));
+              }
+            } else if (kind === 'agent_message_chunk') {
+              if (waitPhase !== 'waiting_permission') {
+                waitPhase = 'waiting_model';
+              }
+              const chunkText = String(update.content?.text || '');
+              if (chunkText) {
+                partialText += chunkText;
+                onProgress?.(buildProgressPayload('streaming'));
+              }
+            } else if (kind === 'tool_call' || kind === 'tool_call_update') {
+              const tcId = String(update.toolCallId || `tc_${toolOrder.length + 1}`);
+              const prev = toolMap.get(tcId) || { id: tcId, name: 'tool', args: {}, status: 'in_progress' };
+              const next = {
+                ...prev,
+                name: update.name || prev.name,
+                args: update.args && typeof update.args === 'object' ? update.args : prev.args,
+                title: update.title || prev.title,
+                status: update.status || prev.status,
+              };
+              next.summary = formatAcpToolSummary(next);
+              if (!toolMap.has(tcId)) {
+                toolOrder.push(tcId);
+              }
+              toolMap.set(tcId, next);
+              if (waitPhase !== 'waiting_permission') {
+                waitPhase = hasActiveTools() ? 'waiting_tool' : 'waiting_model';
+              }
+              onProgress?.(buildProgressPayload('tool_use'));
+            } else if (kind === 'usage_update') {
+              if (typeof update.used === 'number') {
+                usedTokens = update.used;
               }
             }
-          });
-          sessionStates.set(sessionId, { phase: 'cancelling', drainPromise, poisoned: false });
-        } else if (sessionStates.get(sessionId)?.phase === 'running') {
-          sessionStates.set(sessionId, { phase: 'idle', drainPromise: null, poisoned: false });
+
+            if (kind) {
+              resetIdleWatchdog();
+            }
+          },
+          async onPermission(params) {
+            waitPhase = 'waiting_permission';
+            pauseIdleWatchdog();
+            try {
+              if (typeof onPermissionRequest === 'function') {
+                return await onPermissionRequest({
+                  sessionId,
+                  toolCall: params?.toolCall || null,
+                  options: Array.isArray(params?.options) ? params.options : [],
+                  signal,
+                });
+              }
+              const options = Array.isArray(params?.options) ? params.options : [];
+              const allowOpt =
+                options.find((o) => /allow/i.test(String(o?.kind || o?.optionId || o?.name || ''))) ||
+                options[0];
+              return allowOpt?.optionId ? { optionId: allowOpt.optionId } : { cancelled: true };
+            } finally {
+              waitPhase = hasActiveTools() ? 'waiting_tool' : 'waiting_model';
+              resetIdleWatchdog();
+            }
+          },
+        });
+
+        let promptRpcPromise = null;
+        let promptSettled = false;
+
+        try {
+          promptRpcPromise = sendRequest(
+            'session/prompt',
+            {
+              sessionId,
+              prompt: [{ type: 'text', text: String(userPrompt || '') }],
+            },
+            effectiveMaxTurnMs > 0 ? effectiveMaxTurnMs + 5000 : 0
+          );
+          promptRpcPromise.then(
+            () => {
+              promptSettled = true;
+            },
+            () => {
+              promptSettled = true;
+            }
+          );
+
+          const promptRes = await Promise.race([promptRpcPromise, abortPromise, timeoutPromise]);
+          settled = true;
+          const toolCalls = toolOrder.map((id) => toolMap.get(id)).filter(Boolean);
+          const completedToolCount = toolCalls.filter((t) => t.status === 'completed').length;
+
+          return {
+            text: partialText.trim(),
+            thinking: thinking.trim(),
+            steps: [],
+            toolCalls,
+            completedToolCount,
+            conversationId: sessionId,
+            model: sessionModels.get(sessionId) || mapAcpModelId(bot?.model),
+            usage: normalizeUsage(promptRes?.usage, usedTokens),
+            stopReason: promptRes?.stopReason || 'end_turn',
+          };
+        } catch (err) {
+          const toolCalls = toolOrder.map((id) => toolMap.get(id)).filter(Boolean);
+          const completedToolCount = toolCalls.filter((t) => t.status === 'completed').length;
+          const lastTool = toolCalls.length ? toolCalls[toolCalls.length - 1].summary || toolCalls[toolCalls.length - 1].name : null;
+          const isConnDrop =
+            !signal?.aborted &&
+            /ACP server exited|ACP process stdin is unavailable|ACP server process closed/i.test(String(err?.message || ''));
+          if (allowPreSideEffectRetry && isConnDrop && toolOrder.length === 0 && !partialText) {
+            return runSessionAttempt(false);
+          }
+          if (err && typeof err === 'object') {
+            err.partialProgress = {
+              conversationId: sessionId,
+              completedToolCount,
+              totalToolCount: toolCalls.length,
+              lastTool,
+              partialText: partialText.slice(-400),
+            };
+          }
+          throw err;
+        } finally {
+          settled = true;
+          pauseIdleWatchdog();
+          if (maxTurnHandle) clearTimeout(maxTurnHandle);
+          if (signal && onAbort) {
+            signal.removeEventListener('abort', onAbort);
+          }
+          sessionListeners.delete(sessionId);
+
+          if (promptRpcPromise && !promptSettled) {
+            const activePrompt = promptRpcPromise;
+            const drainPromise = Promise.race([
+              activePrompt.then(
+                () => ({ drained: true }),
+                () => ({ drained: true })
+              ),
+              new Promise((resolve) => {
+                const t = setTimeout(() => resolve({ drained: false }), effectiveCancelDrainMs);
+                t.unref?.();
+              }),
+            ]).then((outcome) => {
+              const cur = sessionStates.get(sessionId);
+              if (cur && cur.drainPromise === drainPromise) {
+                if (outcome.drained) {
+                  sessionStates.set(sessionId, { phase: 'idle', drainPromise: null, poisoned: false });
+                } else {
+                  loadedSessions.delete(sessionId);
+                  sessionModels.delete(sessionId);
+                  sessionModes.delete(sessionId);
+                  sessionStates.set(sessionId, { phase: 'idle', drainPromise: null, poisoned: true });
+                }
+              }
+            });
+            sessionStates.set(sessionId, { phase: 'cancelling', drainPromise, poisoned: false });
+          } else if (sessionStates.get(sessionId)?.phase === 'running') {
+            sessionStates.set(sessionId, { phase: 'idle', drainPromise: null, poisoned: false });
+          }
         }
-      }
+      };
+
+      return runSessionAttempt(true);
     });
   }
 
@@ -1112,6 +1159,14 @@ export function createAcpClient(clientOpts = {}) {
     close,
     getAvailableModels: () => [...cachedModels],
     getTier: () => cachedTier,
+    getConnectionState: () => ({
+      connected: Boolean(child && !child.killed && child.exitCode === null),
+      pid: child?.pid || null,
+      respawnCount,
+      lastExitReason,
+      lastExitAt,
+      loadedSessionsCount: loadedSessions.size,
+    }),
   };
 }
 
@@ -1126,6 +1181,12 @@ function getDefaultClient() {
 
 export function getAcpAvailableModels() {
   return defaultClient ? defaultClient.getAvailableModels() : [];
+}
+
+export function getAcpConnectionState() {
+  return defaultClient
+    ? defaultClient.getConnectionState()
+    : { connected: false, pid: null, respawnCount: 0, lastExitReason: null, lastExitAt: null, loadedSessionsCount: 0 };
 }
 
 export async function runAcpTurn(opts) {

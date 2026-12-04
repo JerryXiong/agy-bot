@@ -350,15 +350,69 @@ export function createOrchestrator({
   const resolvedDataDir = dataDir || resolveDataDir();
   const activeRuns = new Map();
   const pendingPermissions = new Map();
+  const threadQueues = new Map();
+
+  function enqueueThreadRun(threadId, taskFn) {
+    const prev = threadQueues.get(threadId) || Promise.resolve();
+    const next = prev.then(taskFn, taskFn);
+    threadQueues.set(threadId, next.catch(() => {}));
+    return next;
+  }
+
+  function getTurnHistory(threadId, run, limit) {
+    const excludedIds = new Set();
+    if (run?.userMessageId) excludedIds.add(run.userMessageId);
+    for (const active of activeRuns.values()) {
+      if (active.threadId === threadId && active.status === 'queued' && active.userMessageId) {
+        excludedIds.add(active.userMessageId);
+      }
+    }
+    const all = db.getMessages(threadId);
+    if (excludedIds.size > 0) {
+      return all.filter((m) => !excludedIds.has(m.id)).slice(-limit);
+    }
+    return all.slice(0, -1).slice(-limit);
+  }
+
+  function reconcileStaleInteractiveRuns() {
+    if (typeof db.listActiveInteractiveRuns !== 'function') return 0;
+    const stale = db.listActiveInteractiveRuns();
+    if (!stale.length) return 0;
+    const seenThreads = new Set();
+    const isZh = getActiveLang() === 'zh';
+    for (const item of stale) {
+      if (!item?.threadId || seenThreads.has(item.threadId)) continue;
+      seenThreads.add(item.threadId);
+      const entity = db.getEntity(item.threadId);
+      if (!entity) continue;
+      const notice = isZh
+        ? '[系统恢复提示] 上一轮对话在服务重启或异常中断时未完成（会话上下文已保留），可直接回复「继续」从中断处恢复。'
+        : '[Recovery Notice] The previous turn did not finish due to a service restart or interruption (session context preserved). Reply "continue" to resume.';
+      db.addMessage({
+        threadId: item.threadId,
+        role: 'bot',
+        senderId: item.botId || (entity.kind === 'group' ? 'chief' : item.threadId),
+        type: 'text',
+        text: notice,
+        meta: { recovery: true, interruptedRunId: item.runId },
+        incrementUnread: true,
+        updatePreview: true,
+      });
+    }
+    db.clearActiveInteractiveRuns?.();
+    return seenThreads.size;
+  }
 
   function getActiveLang() {
     const saved = typeof db.getSetting === 'function' ? db.getSetting('ui_lang', 'en') : 'en';
     return saved === 'zh' ? 'zh' : 'en';
   }
 
+  reconcileStaleInteractiveRuns();
+
   function broadcastRunStatus(run, extra = {}) {
     const status = extra.status || run.status;
-    const active = status === 'running' || status === 'streaming' || status === 'tool_calling';
+    const active = status === 'queued' || status === 'running' || status === 'streaming' || status === 'tool_calling';
     const nextBotId = extra.botId ?? run.botId;
     const nextBotName = extra.botName ?? run.botName;
     const nextLabel = extra.label ?? run.label ?? '';
@@ -595,23 +649,33 @@ export function createOrchestrator({
       throw new EngineUnavailableError(formatAcpUnavailableMessage(bot, lang));
     }
 
-    const res = await runAcpTurn({
-      bot,
-      systemPrompt,
-      history,
-      userPrompt: effectiveUserPrompt,
-      cwd: process.cwd(),
-      onProgress,
-      onPermissionRequest: ({ toolCall, options, signal: permSignal }) =>
-        requestInteractivePermission({
-          run,
-          bot,
-          toolCall,
-          options,
-          signal: permSignal || signal,
-        }),
-      signal,
-    });
+    let res;
+    try {
+      res = await runAcpTurn({
+        bot,
+        systemPrompt,
+        history,
+        userPrompt: effectiveUserPrompt,
+        cwd: process.cwd(),
+        onProgress,
+        onPermissionRequest: ({ toolCall, options, signal: permSignal }) =>
+          requestInteractivePermission({
+            run,
+            bot,
+            toolCall,
+            options,
+            signal: permSignal || signal,
+          }),
+        signal,
+      });
+    } catch (err) {
+      const partialConvId = err?.partialProgress?.conversationId;
+      if (partialConvId && partialConvId !== bot.agyConversationId) {
+        db.updateBot(bot.id, { agyConversationId: partialConvId });
+        broadcastEntity(bot.id);
+      }
+      throw err;
+    }
 
     if (res?.conversationId && res.conversationId !== bot.agyConversationId) {
       db.updateBot(bot.id, { agyConversationId: res.conversationId });
@@ -1111,7 +1175,7 @@ export function createOrchestrator({
       }
     } else {
       const systemPrompt = buildChiefSystemPrompt(db.listEntities(), lang);
-      const history = db.getMessages('chief').slice(0, -1).slice(-12);
+      const history = getTurnHistory('chief', run, 12);
       chiefRes = await invokeLiveEngine({
         run,
         bot: chief,
@@ -1218,7 +1282,7 @@ export function createOrchestrator({
     }
 
     const systemPrompt = buildSpecialistSystemPrompt(bot, lang);
-    const history = db.getMessages(bot.id).slice(0, -1).slice(-14);
+    const history = getTurnHistory(bot.id, run, 14);
 
     const res = await invokeLiveEngine({
       run,
@@ -1446,6 +1510,7 @@ export function createOrchestrator({
       }
     );
 
+    const alreadyBusy = Array.from(activeRuns.values()).some((r) => r.threadId === threadId);
     const runId = `run_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
     const abortController = new AbortController();
     const run = {
@@ -1454,23 +1519,48 @@ export function createOrchestrator({
       threadId,
       botId: entity.kind === 'group' ? 'chief' : entity.id,
       botName: entity.name,
+      userMessageId: userMessage?.id || null,
       attachments,
-      status: 'running',
-      label: isZh ? `${entity.name} 正在处理...` : `${entity.name} processing...`,
+      status: alreadyBusy ? 'queued' : 'running',
+      label: alreadyBusy
+        ? isZh
+          ? '排队等待上一轮完成...'
+          : 'Queued behind current turn...'
+        : isZh
+          ? `${entity.name} 正在处理...`
+          : `${entity.name} processing...`,
       startedAt: Date.now(),
     };
 
     activeRuns.set(runId, run);
-    broadcastRunStatus(run, { status: 'running', label: run.label });
+    db.upsertActiveInteractiveRun?.({
+      runId,
+      threadId,
+      botId: run.botId,
+      botName: run.botName,
+      startedAt: run.startedAt,
+    });
+    broadcastRunStatus(run, { status: run.status, label: run.label });
 
-    (async () => {
+    enqueueThreadRun(threadId, async () => {
+      if (abortController.signal.aborted) {
+        activeRuns.delete(runId);
+        db.deleteActiveInteractiveRun?.(runId);
+        return;
+      }
+
+      const freshEntity = db.getEntity(threadId) || entity;
+      run.status = 'running';
+      run.label = isZh ? `${freshEntity.name} 正在处理...` : `${freshEntity.name} processing...`;
+      broadcastRunStatus(run, { status: 'running', label: run.label });
+
       try {
-        if (entity.kind === 'chief') {
-          await runChiefTurn(run, entity, basePrompt, abortController.signal);
-        } else if (entity.kind === 'group') {
-          await runGroupTurn(run, entity, basePrompt, abortController.signal);
+        if (freshEntity.kind === 'chief') {
+          await runChiefTurn(run, freshEntity, basePrompt, abortController.signal);
+        } else if (freshEntity.kind === 'group') {
+          await runGroupTurn(run, freshEntity, basePrompt, abortController.signal);
         } else {
-          await runDirectBotTurn(run, entity, basePrompt, abortController.signal);
+          await runDirectBotTurn(run, freshEntity, basePrompt, abortController.signal);
         }
 
         if (!abortController.signal.aborted) {
@@ -1489,31 +1579,41 @@ export function createOrchestrator({
           return;
         }
 
+        const completedCount = Number(err?.partialProgress?.completedToolCount || 0);
+        const progressNote =
+          completedCount > 0
+            ? isZh
+              ? `（已执行 ${completedCount} 步工具，会话上下文已保留，可直接回复「继续」接续处理）`
+              : ` (${completedCount} tool step(s) completed; session context preserved—reply "continue" to resume)`
+            : '';
+
         const errorText =
           err instanceof EngineUnavailableError
             ? err.message
             : isZh
-              ? `执行遇到异常：${err?.message || String(err)}。请检查引擎配置后重试。`
-              : `Execution failed: ${err?.message || String(err)}. Check your engine configuration and retry.`;
+              ? `执行遇到异常：${err?.message || String(err)}${progressNote}。请检查引擎配置后重试。`
+              : `Execution failed: ${err?.message || String(err)}${progressNote}. Check your engine configuration and retry.`;
 
         emitMessage(
           {
             threadId,
             role: 'bot',
-            senderId: entity.kind === 'group' ? 'chief' : entity.id,
+            senderId: freshEntity.kind === 'group' ? 'chief' : freshEntity.id,
             type: 'text',
             text: errorText,
-            meta: { error: true },
+            meta: { error: true, partialProgress: err?.partialProgress || null },
           },
           { incrementUnread: false, updatePreview: true }
         );
 
         run.status = 'error';
         broadcastRunStatus(run, { status: 'error', label: '' });
+      } finally {
+        db.deleteActiveInteractiveRun?.(runId);
       }
-    })();
+    });
 
-    return { runId, userMessage };
+    return { runId, status: run.status, userMessage };
   }
 
   function ingestToChief({ fromBotId, text }) {

@@ -215,6 +215,14 @@ export function createDatabase(dataDir = resolveDataDir()) {
       value_json TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS active_interactive_runs (
+      run_id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      bot_id TEXT NOT NULL,
+      bot_name TEXT NOT NULL DEFAULT '',
+      started_at INTEGER NOT NULL
+    );
   `);
 
   const botCols = db.prepare('PRAGMA table_info(bots)').all();
@@ -866,6 +874,42 @@ export function createDatabase(dataDir = resolveDataDir()) {
     return rows.map(rowToDispatchRun);
   }
 
+  function upsertActiveInteractiveRun({ runId, threadId, botId, botName = '', startedAt = Date.now() }) {
+    if (!runId || !threadId || !botId) return;
+    db.prepare(`
+      INSERT INTO active_interactive_runs (run_id, thread_id, bot_id, bot_name, started_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(run_id) DO UPDATE SET
+        thread_id = excluded.thread_id,
+        bot_id = excluded.bot_id,
+        bot_name = excluded.bot_name,
+        started_at = excluded.started_at
+    `).run(String(runId), String(threadId), String(botId), String(botName || ''), Math.floor(startedAt));
+  }
+
+  function deleteActiveInteractiveRun(runId) {
+    if (!runId) return;
+    db.prepare('DELETE FROM active_interactive_runs WHERE run_id = ?').run(String(runId));
+  }
+
+  function listActiveInteractiveRuns() {
+    return db
+      .prepare('SELECT run_id, thread_id, bot_id, bot_name, started_at FROM active_interactive_runs ORDER BY started_at ASC')
+      .all()
+      .map((r) => ({
+        runId: r.run_id,
+        threadId: r.thread_id,
+        botId: r.bot_id,
+        botName: r.bot_name || r.bot_id,
+        startedAt: Number(r.started_at),
+      }));
+  }
+
+  function clearActiveInteractiveRuns() {
+    const info = db.prepare('DELETE FROM active_interactive_runs').run();
+    return Number(info?.changes || 0);
+  }
+
   function close() {
     try {
       db.close();
@@ -893,5 +937,9 @@ export function createDatabase(dataDir = resolveDataDir()) {
     createDispatchRun,
     updateDispatchRun,
     listDispatchRuns,
+    upsertActiveInteractiveRun,
+    deleteActiveInteractiveRun,
+    listActiveInteractiveRuns,
+    clearActiveInteractiveRuns,
   };
 }

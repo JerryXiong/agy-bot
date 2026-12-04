@@ -21,7 +21,7 @@ import {
   writeBotPromptFile,
 } from '../server/prompts.mjs';
 import { createDatabase, normalizeEngineKind } from '../server/db.mjs';
-import { parseActionBlocks, parseCreateBotIntent } from '../server/orchestrator.mjs';
+import { createOrchestrator, parseActionBlocks, parseCreateBotIntent } from '../server/orchestrator.mjs';
 import {
   buildAcpChildEnv,
   createAcpClient,
@@ -933,7 +933,6 @@ test('engine-local.mjs normalizes URLs, ignores legacy OMLX_* env vars, checks o
       bot: { id: 'b1', name: 'B1', model: 'm1', skills: [] },
       config: { baseUrl: `http://127.0.0.1:${port}`, apiKey: '' },
       userPrompt: 'hello',
-      timeoutMs: 2000,
       idleTimeoutMs: 160,
     });
     assert.equal(okRes.thinking, 'plan done');
@@ -1020,5 +1019,300 @@ test('sse-hub.mjs enforces per-port client cap, replaces matching clientId, emit
   } finally {
     hub.closeAll();
     assert.equal(hub.clientCount(), 0);
+  }
+});
+
+test('engine-acp.mjs auto-respawns once before side effects, refuses replay after tool call, and returns partialProgress on timeout/disconnect', async () => {
+  const tmpDir = await createTempDir('agy-bot-acp-robust-');
+  const mockAcpBin = path.join(tmpDir, 'mock-acp-robust.mjs');
+  const logFile = path.join(tmpDir, 'acp-robust.jsonl');
+
+  await fs.writeFile(
+    mockAcpBin,
+    `import fs from 'node:fs';
+const logPath = ${JSON.stringify(logFile)};
+const record = (obj) => fs.appendFileSync(logPath, JSON.stringify({ pid: process.pid, ...obj }) + '\\n');
+let buf = '';
+let toolCount = 0;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+
+process.stdin.on('data', (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    record(msg);
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === 'session/new') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-robust-' + process.pid } });
+    } else if (msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/prompt') {
+      const sid = msg.params?.sessionId;
+      const text = String(msg.params?.prompt?.[0]?.text || '');
+      if (text.includes('CRASH_PRE_SIDE_EFFECT')) {
+        const marker = logPath + '.crashed_once';
+        if (!fs.existsSync(marker)) {
+          fs.writeFileSync(marker, '1');
+          process.exit(1);
+        }
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'recovered-clean' } } },
+        });
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      } else if (text.includes('CRASH_AFTER_TOOL')) {
+        toolCount += 1;
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc-' + toolCount,
+              title: 'run_command side_effect',
+              kind: 'execute',
+              status: 'completed',
+            },
+          },
+        });
+        setTimeout(() => process.exit(1), 25);
+      } else if (text.includes('PERIODIC_UNBOUNDED_PROGRESS')) {
+        let step = 0;
+        const tick = () => {
+          step += 1;
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: sid,
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'tc-unbounded-' + step,
+                title: 'run_command step_' + step,
+                kind: 'execute',
+                status: 'completed',
+              },
+            },
+          });
+          if (step < 4) {
+            setTimeout(tick, 45);
+          } else {
+            send({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'unbounded-ok' } } },
+            });
+            send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+          }
+        };
+        setTimeout(tick, 45);
+      } else if (text.includes('WALL_TIMEOUT_AFTER_TOOL')) {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc-wall-1',
+              title: 'run_command long_step',
+              kind: 'execute',
+              status: 'completed',
+            },
+          },
+        });
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial-step-output' } } },
+        });
+      }
+    } else if (msg.method === 'session/cancel') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { cancelled: true } });
+    }
+  }
+});
+`
+  );
+
+  const client = createAcpClient({
+    bin: process.execPath,
+    args: [mockAcpBin],
+  });
+
+  try {
+    // 1. Pre-side-effect pipe drop must auto-respawn and complete without user intervention
+    const res1 = await client.runTurn({
+      bot: { id: 'b-retry', model: 'flash' },
+      userPrompt: 'CRASH_PRE_SIDE_EFFECT',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(res1.text, 'recovered-clean');
+    assert.ok(client.getConnectionState().respawnCount >= 1);
+
+    // 2. Post-tool-call pipe drop must NOT replay the side effect and must preserve partialProgress
+    await assert.rejects(
+      () =>
+        client.runTurn({
+          bot: { id: 'b-noreplay', model: 'flash' },
+          userPrompt: 'CRASH_AFTER_TOOL',
+          idleTimeoutMs: 500,
+        }),
+      (err) => {
+        assert.equal(err?.partialProgress?.completedToolCount, 1);
+        assert.ok(err?.partialProgress?.conversationId);
+        return true;
+      }
+    );
+
+    // Count prompts across the log: CRASH_AFTER_TOOL must appear only once (never replayed)
+    const rawLog = await fs.readFile(logFile, 'utf8');
+    const postToolPrompts = rawLog
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l))
+      .filter((m) => m.method === 'session/prompt' && String(m.params?.prompt?.[0]?.text || '').includes('CRASH_AFTER_TOOL'));
+    assert.equal(postToolPrompts.length, 1);
+
+    // 3. Max-turn wall-clock timeout attaches partialProgress + conversationId for resume
+    await assert.rejects(
+      () =>
+        client.runTurn({
+          bot: { id: 'b-wall', model: 'flash' },
+          userPrompt: 'WALL_TIMEOUT_AFTER_TOOL',
+          idleTimeoutMs: 5000,
+          toolIdleTimeoutMs: 5000,
+          maxTurnMs: 120,
+        }),
+      (err) => {
+        assert.equal(err?.name, 'TimeoutError');
+        assert.equal(err?.partialProgress?.completedToolCount, 1);
+        assert.equal(err?.partialProgress?.partialText, 'partial-step-output');
+        assert.ok(err?.partialProgress?.conversationId);
+        return true;
+      }
+    );
+
+    // 4. Unbounded default maxTurnMs (0) lets active progress run past idleTimeoutMs without wall-clock kill
+    const res4 = await client.runTurn({
+      bot: { id: 'b-unbounded', model: 'flash' },
+      userPrompt: 'PERIODIC_UNBOUNDED_PROGRESS',
+      idleTimeoutMs: 90,
+      toolIdleTimeoutMs: 90,
+    });
+    assert.equal(res4.text, 'unbounded-ok');
+    assert.equal(res4.completedToolCount, 4);
+  } finally {
+    await client.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('orchestrator.mjs serializes rapid concurrent turns on the same thread and recovers stale active runs on restart', async () => {
+  const dir = await createTempDir('agy-bot-orch-serial-');
+  const capturedBodies = [];
+  let releaseFirstRequest = null;
+  let server = null;
+  let db1 = null;
+  let db2 = null;
+
+  try {
+    // 1. Seed a stale active_interactive_runs row before orchestrator boot to verify restart recovery notice
+    db1 = createDatabase(dir);
+    db1.upsertActiveInteractiveRun({
+      runId: 'run_interrupted_1',
+      threadId: 'chief',
+      botId: 'chief',
+      kind: 'chief',
+      status: 'running',
+    });
+    const events1 = [];
+    createOrchestrator({
+      db: db1,
+      dataDir: dir,
+      sseHub: { broadcast: (event, payload) => events1.push({ event, payload }) },
+      mockEngine: true,
+    });
+    assert.equal(db1.listActiveInteractiveRuns().length, 0);
+    assert.ok(db1.getMessages('chief').some((m) => m.text.includes('[Recovery Notice]') && m.meta?.recovery === true));
+    db1.close();
+    db1 = null;
+
+    // 2. Start local mock HTTP LLM server to hold Turn 1 open while Turn 2 arrives on the same thread
+    server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const parsed = JSON.parse(body);
+        capturedBodies.push(parsed);
+        const callIndex = capturedBodies.length;
+        const sendDone = () => {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write(`data: ${JSON.stringify({ model: parsed.model || 'test-local', choices: [{ delta: { content: `reply-${callIndex}` } }] })}\n\n`);
+          res.end('data: [DONE]\n\n');
+        };
+        if (callIndex === 1) {
+          releaseFirstRequest = sendDone;
+        } else {
+          sendDone();
+        }
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+
+    db2 = createDatabase(dir);
+    db2.createBot({
+      id: 'worker-1',
+      name: 'Worker 1',
+      engine: 'local',
+      model: 'local-test',
+      tone: 'concise',
+      permissions: { fileRead: true, fileWrite: false, shellExec: false, netWeb: false },
+    });
+
+    const sseEvents = [];
+    const orch = createOrchestrator({
+      db: db2,
+      dataDir: dir,
+      sseHub: { broadcast: (event, payload) => sseEvents.push({ event, payload }) },
+      getLocalConfig: () => ({ baseUrl: `http://127.0.0.1:${port}`, apiKey: 'test', model: 'local-test' }),
+      mockEngine: false,
+    });
+
+    const turn1 = orch.handleUserMessage('worker-1', 'first-question');
+    // Wait until HTTP request 1 is in-flight
+    for (let i = 0; i < 40 && capturedBodies.length < 1; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(capturedBodies.length, 1);
+
+    // Send second message while Turn 1 is still active -> must queue and NOT call server concurrently
+    const turn2 = orch.handleUserMessage('worker-1', 'second-question');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(capturedBodies.length, 1, 'Turn 2 must wait in per-thread queue while Turn 1 is running');
+    assert.ok(sseEvents.some((e) => e.event === 'run_status' && e.payload.runId === turn2.runId && e.payload.status === 'queued' && e.payload.active === true));
+
+    // Complete Turn 1 -> Turn 2 must execute next and observe fresh history containing reply-1
+    releaseFirstRequest();
+    for (let i = 0; i < 60 && !sseEvents.some((e) => e.event === 'run_status' && e.payload.runId === turn2.runId && e.payload.status === 'done'); i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    assert.equal(capturedBodies.length, 2);
+    assert.ok(capturedBodies[1].messages.some((m) => m.role === 'assistant' && m.content.includes('reply-1')));
+    assert.equal(db2.listActiveInteractiveRuns().length, 0);
+  } finally {
+    if (server) await new Promise((resolve) => server.close(resolve));
+    try { db1?.close?.(); } catch {}
+    try { db2?.close?.(); } catch {}
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
