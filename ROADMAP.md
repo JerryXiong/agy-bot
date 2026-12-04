@@ -1,0 +1,76 @@
+# Agy Bot Roadmap
+
+**English** | [简体中文](./ROADMAP_ZH.md) | [README](./README.md) | [Contributing](./CONTRIBUTING.md)
+
+This roadmap outlines the milestone plan and architectural principles for **Agy Bot**. Each milestone is scoped around concrete, user-facing deliverables so contributors and users know where the project is heading before opening PRs.
+
+## Architectural Principles & Guardrails
+
+These core constraints apply across all milestones:
+
+- **100% Antigravity ToS Compliant**: Strictly uses unmodified official `agy acp --stdio` and Antigravity Sidecar interfaces. Zero OAuth token extraction and zero external model proxy exposure.
+- **Zero External npm Dependencies (Core Sidecar)**: Built with pure Node.js ESM (`>= 22.13.0`) and built-in `node:sqlite` (WAL mode) so installation and upgrades remain instant and self-contained.
+- **Loopback-First Security**: The sidecar binds strictly to `127.0.0.1`. Remote and mobile access runs exclusively over private HTTPS tunnels such as Tailscale Serve or authenticated reverse proxies.
+- **Safety Guardrails & Observability**: Long-running workflows rely on liveness watchdogs plus configurable upper safety bounds (never silently replaying tool calls that already caused side effects).
+- **Decoupled Native Clients**: Native desktop and mobile clients talk to the sidecar exclusively over documented REST + SSE APIs and are packaged separately from the lightweight Antigravity plugin `.zip`.
+
+---
+
+## Milestones
+
+### v0.2.x — Core Workbench & Remote PWA Stability *(Shipped & Wrapping Up)*
+
+- [x] **v0.2.0 / v0.2.1** — Telegram-style multi-agent IM workbench inside Antigravity Aux Pane & standalone `:8790` window; warm resident Official ACP reuse, Chief dynamic specialist creation & parallel delegation, manual group chats (`@mention`), local OpenAI-compatible models (`oMLX` / `LM Studio` / `Ollama`), file/clipboard image attachments, Light/Dark themes, custom avatars, and bilingual UI (`EN / 中文`).
+- [x] **v0.2.2** — Tailscale Serve HTTPS (`--https=8790`), iOS/macOS standalone PWA support, SSE `clientId` deduplication & mobile anti-stall watchdog, Safari `Load failed` idempotent retry, Chief `Tone & Guidelines` injection, and global **ACP Upstream Proxy** settings (`Auto / Direct / Custom`).
+- [ ] **v0.2.3** *(In Progress — Stability Consolidation)*:
+  - [x] ACP `session/cancel` drain barrier & stable `bot.id` queue serialization (#3)
+  - [x] Separate model-stream vs. active-tool idle watchdog (`toolIdleTimeoutMs`) (#4)
+  - [x] Stabilized test timing & Windows mock ACP E2E support (#5)
+  - [ ] Per-thread message serialization, long-turn resilience with `partialProgress` resume, pre-side-effect ACP auto-respawn, and restart recovery notices (#6 / #7)
+
+---
+
+### v0.3.1 — Native Client Protocol Layer & Pairing Foundation *(Next Deliverable)*
+
+**Deliverable**: Stable, documented client protocol + pairing UX ready for first-party and third-party native clients or CLI tooling.
+
+- [ ] **Optional Token Auth for Native Clients**: Support `X-Agy-Bot-Token` / `Authorization: Bearer <token>` alongside existing same-origin browser CSRF checks so native apps (which do not send browser `Origin` headers) connect securely without compromising loopback/Tailnet safety.
+- [ ] **Pairing Panel & QR Code**: Generate a one-click pairing payload / QR code (Tailscale HTTPS URL + token) inside the host Web UI / Aux Pane so mobile and laptop clients pair in seconds.
+- [ ] **Cursor Pagination & Incremental Sync**: Add `?before=` / `?after=` message history endpoints and lightweight sync metadata so native apps can open instantly from local cache and catch up incrementally.
+- [ ] **Public Client Contract (`docs/API.md`)**: Document stable REST endpoints, SSE event schemas, attachment upload/media preview flows, and interactive permission resolution.
+
+---
+
+### v0.3.2 — Native macOS Client (SwiftUI) *(Planned Deliverable)*
+
+**Deliverable**: Standalone native macOS desktop app (`.dmg`), built with SwiftUI (`macOS 14+`) sharing a reusable Apple Core module for iOS.
+
+- [ ] **Native Typography & Visual Polish**: CoreText SF Pro + PingFang SC rendering, native `.ultraThinMaterial` translucent `NavigationSplitView` sidebar, Grok/Telegram-inspired dark & light palettes, and hairline borders.
+- [ ] **120Hz Incremental Streaming & Native SSE**: Native `URLSession.bytes` SSE stream parser (free from browser connection pool limits), block-cached streaming Markdown + syntax-highlighted code blocks, collapsible reasoning/tool cards, and full-screen image viewer.
+- [ ] **Local Cache & Keychain Credentials**: Instant launch via local message caching and system Keychain storage for host URL / pairing token (seamless switching between local `127.0.0.1:8790` and Tailscale HTTPS).
+- [ ] **macOS Desktop Ergonomics**: Menu bar presence + global shortcut to summon Chief, native macOS notifications & Dock unread badge, inline tool permission sheets, and native `Cmd+V` screenshot/file paste.
+
+---
+
+### v0.4 — Native iPhone Client (SwiftUI iOS) *(Planned Deliverable)*
+
+**Deliverable**: Standalone native iPhone app (`iOS 17+`), reusing the `v0.3.2` SwiftUI Core (API client, SSE engine, Markdown renderer, cache, and chat components).
+
+- [ ] **2-Second QR Pairing**: Scan the host machine's pairing QR code to connect over Tailscale Serve HTTPS with credentials stored in iOS Keychain.
+- [ ] **Native Mobile IM Feel**: 120Hz elastic scrolling, zero-lag floating composer bound to keyboard geometry, `CoreHaptics` / `sensoryFeedback` for streaming milestones and tool approvals, and native Photos / Files / Share Sheet attachments.
+- [ ] **Live Activity (Exploration)**: Display active Chief delegation progress (specialist name, tool step count, elapsed time) on the Lock Screen and Dynamic Island while away from the app.
+
+---
+
+### v0.5+ — Ecosystem & Community Contributions *(Exploring / Help Wanted)*
+
+- [ ] **Native Android Client (Jetpack Compose)**: Reuse the exact `v0.3.1` REST + SSE + Pairing protocol (planned after Apple clients or open for community collaboration).
+- [ ] **Additional UI Locales (`i18n.js`)**: Japanese, Korean, Spanish, Portuguese, French, German, etc. — PRs very welcome!
+- [ ] **Voice & Scheduled Workflows**: Voice input / local TTS playback and scheduled background check-ins reporting back to Chief.
+
+---
+
+## How to Get Involved
+
+- Have feedback or want to claim a milestone item? Comment on the pinned **Roadmap** issue or start a thread in [GitHub Discussions](https://github.com/JerryXiong/agy-bot/discussions).
+- Before working on large architectural changes, please open an issue first and review [`CONTRIBUTING.md`](./CONTRIBUTING.md) so we stay aligned on scope and design.

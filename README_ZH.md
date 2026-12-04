@@ -1,6 +1,6 @@
 # Agy Bot
 
-[English](./README.md) | **简体中文**
+[English](./README.md) | **简体中文** | [官方路线图](./ROADMAP_ZH.md) | [贡献指南](./CONTRIBUTING.md)
 
 专为 **Antigravity** 打造的 Telegram 风格多智能体 IM 工作台插件。云端直接走官方 **ACP 协议（`agy acp --stdio`）**，本地可按角色混搭任意 **OpenAI 兼容本地模型**（`oMLX`、`LM Studio`、`Ollama` 或自定义端点）。
 
@@ -168,8 +168,10 @@ agy plugin validate . --strict
 node scripts/package-release.mjs --repo JerryXiong/agy-bot
 ```
 
-## 社区交流
+## 路线图与社区交流
 
+- **官方路线图（Roadmap）**：[ROADMAP_ZH.md](./ROADMAP_ZH.md) — 从 `v0.2.x` 到 macOS（`v0.3.2`）与 iPhone（`v0.4`）原生 SwiftUI 客户端的分阶段交付计划
+- **贡献指南**：[CONTRIBUTING.md](./CONTRIBUTING.md)
 - **GitHub Discussions**：[问答、建议与玩法分享](https://github.com/JerryXiong/agy-bot/discussions)
 - **Telegram 交流群**：[点击加入 Agy-Bot 开源交流群](https://t.me/+OhK8Gws9NpgwNzU1)
 

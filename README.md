@@ -1,6 +1,6 @@
 # Agy Bot
 
-**English** | [简体中文](./README_ZH.md)
+**English** | [简体中文](./README_ZH.md) | [Roadmap](./ROADMAP.md) | [Contributing](./CONTRIBUTING.md)
 
 A Telegram-style multi-agent IM workbench inside **Antigravity**, powered by **Official Antigravity ACP (`agy acp --stdio`)** and **local OpenAI-compatible LLMs** (`oMLX`, `LM Studio`, `Ollama`, or custom endpoints).
 
@@ -169,8 +169,10 @@ Build a release archive and update `marketplace.json` SHA-256:
 node scripts/package-release.mjs --repo JerryXiong/agy-bot
 ```
 
-## Community
+## Community & Roadmap
 
+- **Official Roadmap**: [ROADMAP.md](./ROADMAP.md) — milestone plan from `v0.2.x` to native macOS (`v0.3.2`) & iPhone (`v0.4`) SwiftUI clients
+- **Contributing Guide**: [CONTRIBUTING.md](./CONTRIBUTING.md)
 - **GitHub Discussions**: [Questions, Ideas & Showcases](https://github.com/JerryXiong/agy-bot/discussions)
 - **Telegram Group**: [Join Agy-Bot Community](https://t.me/+OhK8Gws9NpgwNzU1)
 

@@ -1,0 +1,76 @@
+# Agy Bot 官方路线图（Roadmap）
+
+[English](./ROADMAP.md) | **简体中文** | [README](./README_ZH.md) | [贡献指南](./CONTRIBUTING.md)
+
+本文档用于同步 **Agy Bot** 的分阶段交付计划与核心工程原则。每个里程碑都以**独立可交付物**为目标，方便社区用户了解后续演进方向，也方便贡献者在提 PR 前对齐设计口径。
+
+## 核心架构原则与护栏（Guardrails）
+
+所有版本的演进与社区 PR 均遵循以下底线：
+
+- **100% 遵守 Antigravity 官方 ToS**：严格调用未修改的 `agy acp --stdio` 与 Antigravity Sidecar 接口，绝不提取 OAuth Token，绝不充当对外模型中转代理。
+- **核心 Sidecar 零外部 npm 依赖**：纯原生 Node.js ESM（`>= 22.13.0`）+ 内置 `node:sqlite`（WAL 持久化），保证插件安装与无损升级极速可靠。
+- **回环优先的安全模型**：Sidecar 严格仅监听 `127.0.0.1`，局域网与外网访问统一经由 Tailscale Serve HTTPS 或带鉴权的私有反代完成。
+- **健壮性安全阀与可观测性**：长耗时任务依赖活跃度看门狗 + 可配置的高兜底安全上限，绝不静默重放已有副作用的工具调用。
+- **原生客户端与插件解耦**：桌面/移动原生端仅通过公开的 REST + SSE 协议对接 Sidecar，与轻量插件 `.zip` 独立打包分发。
+
+---
+
+## 分阶段里程碑
+
+### v0.2.x — 核心工作台与远程 PWA 稳定性（已上线 & 收尾中）
+
+- [x] **v0.2.0 / v0.2.1** — Antigravity Aux Pane 与独立 `:8790` 大窗 Telegram 风格多智能体工作台；官方 ACP 热复用、Chief 动态建专员与并行派活、手动群聊（`@mention`）、本机 OpenAI 兼容端点（`oMLX` / `LM Studio` / `Ollama`）、文件与剪贴板贴图、明暗双主题、自定义头像与中英双语。
+- [x] **v0.2.2** — Tailscale Serve HTTPS（`--https=8790`）、iOS/macOS 独立 PWA、SSE `clientId` 去重与移动端防断连看门狗、Safari `Load failed` 幂等重试、Chief `Tone & Guidelines` 提示词注入，以及全局 **ACP 上游代理**设置（`自动检测 / 直连 / 自定义`）。
+- [ ] **v0.2.3**（进行中 — 稳定性收口）：
+  - [x] ACP `session/cancel` 排空屏障与稳定的 `bot.id` 队列键（#3）
+  - [x] 区分模型流式卡死与慢工具执行的双阶段看门狗 `toolIdleTimeoutMs`（#4）
+  - [x] 测试日志轮询防抖与 Windows 端模拟 ACP 集成测试兼容（#5）
+  - [ ] 同线程消息串行队列、长任务进度驱动与 `partialProgress` 断点恢复、无副作用断管自动重连、重启恢复提示（#6 / #7）
+
+---
+
+### v0.3.1 — 原生客户端协议层与扫码配对底座（下一可交付版本）
+
+**交付目标**：稳定公开的客户端通信协议与无感配对机制，使第一方原生客户端、第三方客户端及自动化脚本均可即刻接入。
+
+- [ ] **可选 Token 鉴权**：在保留浏览器同源 CSRF 校验的基础上，新增 `X-Agy-Bot-Token` / `Authorization: Bearer <token>` 鉴权，安全放行不带浏览器 `Origin` 头的原生 App 请求。
+- [ ] **主机端配对面板与二维码**：在宿主 Mac 的 Web / Aux Pane 一键生成配对凭证与二维码（内含 Tailscale HTTPS 地址 + Token），客户端扫码 2 秒完成接入。
+- [ ] **消息游标分页与增量同步**：提供 `?before=` / `?after=` 历史消息增量拉取与轻量同步元信息，支撑原生端本地缓存 0ms 秒开与后台补齐。
+- [ ] **公开客户端协议文档（`docs/API.md`）**：固化 REST 接口、SSE 事件结构、附件上传/图片预览与交互式工具权限审批契约。
+
+---
+
+### v0.3.2 — macOS 原生客户端（SwiftUI）（规划中可交付版本）
+
+**交付目标**：独立发行的 macOS 原生桌面端（`.dmg`，`macOS 14+`），采用 SwiftUI 构建并沉淀可供 iOS 复用的 Apple Core 模块。
+
+- [ ] **原生排版与视觉质感**：CoreText 原生 SF Pro + 苹方（PingFang SC）混排、`.ultraThinMaterial` 原生毛玻璃双栏 `NavigationSplitView`、对标 Grok / Telegram 的极简深浅配色与发丝边框。
+- [ ] **120Hz 增量渲染与原生 SSE**：基于 `URLSession.bytes` 的原生 SSE 长连接（摆脱浏览器连接池与 Safari 网络栈限制）、块级缓存流式 Markdown 与代码高亮、可折叠思考/工具芯片卡与原生图片大图预览。
+- [ ] **本地缓存与 Keychain 凭据**：本地消息缓存秒开历史记录，系统 Keychain 保存地址与配对 Token，支持本机 `127.0.0.1:8790` 与外出 Tailscale HTTPS 无缝切换。
+- [ ] **macOS 桌面效率增强**：菜单栏常驻 + 全局快捷键随时呼出 Chief、原生系统通知与 Dock 未读角标、交互式权限弹窗、原生 `Cmd+V` 贴图与文件拖拽上传。
+
+---
+
+### v0.4 — iPhone 原生客户端（SwiftUI iOS）（规划中可交付版本）
+
+**交付目标**：独立发行的 iPhone 原生应用（`iOS 17+`），复用 `v0.3.2` 的 SwiftUI Core（API 客户端、SSE 引擎、Markdown 渲染、本地缓存与聊天气泡组件）。
+
+- [ ] **扫码 2 秒配对**：扫描宿主机配对二维码接入 Tailscale Serve HTTPS，凭证安全存入 iOS Keychain。
+- [ ] **原生移动端 IM 手感**：120Hz 弹性滚动、键盘与底部悬浮胶囊输入框零延迟联动、`CoreHaptics` / `sensoryFeedback` 触觉反馈，以及系统相册、文件选择器与分享扩展直传附件。
+- [ ] **灵动岛 Live Activity（探索项）**：Chief 派活给专员执行长耗时多工具任务时，在锁屏与灵动岛实时展示执行专员、工具步数与已耗时。
+
+---
+
+### v0.5+ — 社区共建与远期扩展（探索 / 欢迎参与）
+
+- [ ] **Android 原生客户端（Jetpack Compose）**：复用同一套 `v0.3.1` REST + SSE + 配对协议（在 Apple 双端之后推进，也欢迎社区共同构建）。
+- [ ] **更多界面语言包（`i18n.js`）**：欢迎社区补充日语、韩语、西语、葡语、法语、德语等词条。
+- [ ] **语音与自动化探索**：语音输入 / 本地 TTS 播报，以及定时后台巡检任务主动向 Chief 汇报。
+
+---
+
+## 如何参与
+
+- 对路线图有建议，或想认领某个子项？欢迎直接在置顶 **Roadmap Issue** 下留言，或前往 [GitHub Discussions](https://github.com/JerryXiong/agy-bot/discussions) 发起讨论。
+- 准备提交较大的架构/特性改动前，建议先开 Issue 对齐方向并阅读 [`CONTRIBUTING.md`](./CONTRIBUTING.md)。
