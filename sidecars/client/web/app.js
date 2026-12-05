@@ -111,6 +111,7 @@
     localModels: [],
     localAvailable: false,
     activeRuns: new Map(),
+    terminalRunIds: new Set(),
     pendingPermissions: new Map(),
     pendingAttachments: [],
     traceOpenOverrides: new Map(),
@@ -1082,14 +1083,23 @@
   }
 
   // --- Live Run Status Banner ---
-  function getActiveRunForThread(threadId) {
-    let matched = null;
+  function getThreadRuns(threadId) {
+    let runningRun = null;
+    const queuedRuns = [];
     for (const run of state.activeRuns.values()) {
-      if (run.threadId === threadId) {
-        matched = run;
+      if (run.threadId !== threadId) continue;
+      if (String(run.status || '').toLowerCase() === 'queued') {
+        queuedRuns.push(run);
+      } else if (!runningRun) {
+        runningRun = run;
       }
     }
-    return matched;
+    return { runningRun, queuedRuns };
+  }
+
+  function getActiveRunForThread(threadId) {
+    const { runningRun, queuedRuns } = getThreadRuns(threadId);
+    return runningRun || queuedRuns[0] || null;
   }
 
   function formatDuration(ms) {
@@ -1146,6 +1156,31 @@
     }
   }
 
+  function buildToolChipsHtml(tools) {
+    const list = Array.isArray(tools) ? tools : [];
+    if (!list.length) return '';
+    const maxVisible = 30;
+    const hiddenCount = Math.max(0, list.length - maxVisible);
+    const visible = hiddenCount > 0 ? list.slice(-maxVisible) : list;
+    const chips = visible
+      .map((tl) => {
+        const st = String(tl?.status || '').toLowerCase();
+        const stateCls =
+          st === 'in_progress' || st === 'running' || st === 'pending'
+            ? 'is-running'
+            : st === 'failed' || st === 'error' || st === 'rejected' || st === 'denied'
+              ? 'is-error'
+              : '';
+        return `<span class="reasoning-tool-chip ${stateCls}">${escapeHtml(tl.summary || tl.name || 'tool')}</span>`;
+      })
+      .join('');
+    const moreBadge =
+      hiddenCount > 0
+        ? `<span class="reasoning-tool-more">${escapeHtml(t('earlierToolsCount', { n: hiddenCount }))}</span>`
+        : '';
+    return `<div class="reasoning-tools">${moreBadge}${chips}</div>`;
+  }
+
   function buildReasoningStepsHtml(reasoning, { isLive = false, waitingText = '' } = {}) {
     const steps = Array.isArray(reasoning?.steps) ? reasoning.steps : [];
     const fallbackThinking = String(reasoning?.thinking || '').trim();
@@ -1163,11 +1198,7 @@
               <div class="reasoning-step">
                 <div class="reasoning-step-head">Step ${escapeHtml(st.stepIndex ?? idx + 1)}</div>
                 ${thought ? `<div class="reasoning-thought">${escapeHtml(thought)}</div>` : ''}
-                ${tools.length > 0 ? `
-                  <div class="reasoning-tools">
-                    ${tools.map((tl) => `<span class="reasoning-tool-chip">${escapeHtml(tl.summary || tl.name || 'tool')}</span>`).join('')}
-                  </div>
-                ` : ''}
+                ${buildToolChipsHtml(tools)}
               </div>
             `;
           })
@@ -1180,11 +1211,7 @@
       return `
         <div class="reasoning-step">
           ${fallbackThinking ? `<div class="reasoning-thought">${escapeHtml(fallbackThinking)}</div>` : ''}
-          ${fallbackTools.length > 0 ? `
-            <div class="reasoning-tools">
-              ${fallbackTools.map((tl) => `<span class="reasoning-tool-chip">${escapeHtml(tl.summary || tl.name || 'tool')}</span>`).join('')}
-            </div>
-          ` : ''}
+          ${buildToolChipsHtml(fallbackTools)}
         </div>
       `;
     }
@@ -1328,8 +1355,18 @@
     }
   }
 
+  function markRunTerminal(runId) {
+    if (!runId) return;
+    state.terminalRunIds.add(runId);
+    if (state.terminalRunIds.size > 200) {
+      const oldest = state.terminalRunIds.values().next().value;
+      if (oldest) state.terminalRunIds.delete(oldest);
+    }
+  }
+
   function renderRunStatusBanner() {
-    const activeRun = getActiveRunForThread(state.activeId);
+    const { runningRun, queuedRuns } = getThreadRuns(state.activeId);
+    const activeRun = runningRun || queuedRuns[0] || null;
     if (!activeRun) {
       runStatusBannerEl.classList.add('hidden');
       cancelRunBtn.removeAttribute('data-run-id');
@@ -1337,10 +1374,14 @@
       return;
     }
     const label = activeRun.label || t('runningDefault');
+    const queueBadgeHtml =
+      runningRun && queuedRuns.length > 0
+        ? ` <span class="run-status-queue-badge">${escapeHtml(t('queuedBadge', { n: queuedRuns.length }))}</span>`
+        : '';
     if (activeRun.startedAt) {
-      runStatusTextEl.innerHTML = `${escapeHtml(label)} <span class="run-status-elapsed" data-elapsed-start="${escapeHtml(activeRun.startedAt)}">${escapeHtml(formatDuration(Date.now() - activeRun.startedAt))}</span>`;
+      runStatusTextEl.innerHTML = `${escapeHtml(label)}${queueBadgeHtml} <span class="run-status-elapsed" data-elapsed-start="${escapeHtml(activeRun.startedAt)}">${escapeHtml(formatDuration(Date.now() - activeRun.startedAt))}</span>`;
     } else {
-      runStatusTextEl.textContent = label;
+      runStatusTextEl.innerHTML = `${escapeHtml(label)}${queueBadgeHtml}`;
     }
     cancelRunBtn.setAttribute('data-run-id', activeRun.runId);
     runStatusBannerEl.classList.remove('hidden');
@@ -1353,6 +1394,7 @@
     cancelRunBtn.disabled = true;
     try {
       await apiFetch(`/api/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' });
+      markRunTerminal(runId);
       state.activeRuns.delete(runId);
       renderRunStatusBanner();
       renderLiveThinkingCard();
@@ -2137,6 +2179,14 @@
 
       const isErrorBubble = Boolean(meta.error || msg.type === 'error');
       const canForwardToChief = msg.role === 'bot' && entity.kind === 'bot' && !isErrorBubble;
+      const canResume = Boolean(
+        msg.role === 'bot' &&
+          (meta.recovery === true ||
+            (isErrorBubble &&
+              (meta.partialProgress?.conversationId ||
+                meta.partialProgress?.sessionEvicted ||
+                Number(meta.partialProgress?.completedToolCount || 0) > 0)))
+      );
 
       const reasoning = meta.reasoning;
       const hasReasoning = Boolean(
@@ -2221,6 +2271,7 @@
           ${fileChipsHtml}
           ${extraInner}
           <div class="bubble-footer">
+            ${canResume ? `<button type="button" class="bubble-resume-btn" data-resume-thread="1">${escapeHtml(t('resumeTurn'))}</button>` : ''}
             ${canForwardToChief ? `<button type="button" class="bubble-cc-btn" data-cc-chief="1">${escapeHtml(t('ccToChief'))}</button>` : ''}
             <span class="bubble-time">${escapeHtml(msg.time || nowHHMM())}</span>
           </div>
@@ -2255,6 +2306,14 @@
           if (jid) selectEntity(jid);
         });
       });
+
+      const resumeBtn = row.querySelector('[data-resume-thread]');
+      if (resumeBtn) {
+        resumeBtn.addEventListener('click', () => {
+          resumeBtn.disabled = true;
+          submitUserText(t('resumePrompt'));
+        });
+      }
 
       const ccBtn = row.querySelector('[data-cc-chief]');
       if (ccBtn) {
@@ -2503,13 +2562,14 @@
         renderMessageFeed(true);
       }
       if (res && res.runId) {
-        if (!state.activeRuns.has(res.runId)) {
+        if (!state.activeRuns.has(res.runId) && !state.terminalRunIds.has(res.runId)) {
+          const initialStatus = res.status || (getThreadRuns(entity.id).runningRun ? 'queued' : 'running');
           state.activeRuns.set(res.runId, {
             runId: res.runId,
             threadId: entity.id,
             botId: entity.id,
             botName: getDisplayName(entity),
-            status: 'running',
+            status: initialStatus,
             label: t('botThinking', { name: getDisplayName(entity) }),
           });
           renderRunStatusBanner();
@@ -3761,6 +3821,7 @@
         ['done', 'completed', 'idle', 'cancelled', 'canceled', 'error', 'failed'].includes(status);
 
       if (isTerminal) {
+        markRunTerminal(runId);
         state.activeRuns.delete(runId);
       } else {
         const prev = state.activeRuns.get(runId);

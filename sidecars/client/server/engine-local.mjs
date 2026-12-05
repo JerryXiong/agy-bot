@@ -473,6 +473,22 @@ async function streamOneLocalRound({
   };
 }
 
+const MAX_SAFE_TIMEOUT_MS = 2_147_400_000;
+
+function parseLocalDurationMs(raw, fallback, { allowZero = false, min = 1 } = {}) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return fallback;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return fallback;
+  }
+  if (parsed === 0) {
+    return allowZero ? 0 : fallback;
+  }
+  return Math.min(MAX_SAFE_TIMEOUT_MS, Math.max(min, parsed));
+}
+
 export async function runLocalTurn({
   bot,
   systemPrompt = '',
@@ -481,11 +497,14 @@ export async function runLocalTurn({
   config = null,
   onProgress,
   signal,
-  timeoutMs = 300000,
+  timeoutMs = 900000,
   idleTimeoutMs = 90000,
   maxToolRounds = 3,
 }) {
   const resolvedConfig = resolveLocalConfig(config);
+  const effectiveTimeoutMs = parseLocalDurationMs(timeoutMs, 900000, { allowZero: true, min: 1 });
+  const rawIdleMs = parseLocalDurationMs(idleTimeoutMs, 90000, { allowZero: false, min: 100 });
+  const effectiveIdleMs = effectiveTimeoutMs > 0 ? Math.min(effectiveTimeoutMs, rawIdleMs) : rawIdleMs;
   const controller = new AbortController();
   let timedOut = false;
   let timeoutReasonMsg = '';
@@ -501,14 +520,17 @@ export async function runLocalTurn({
     signal.addEventListener('abort', onExternalAbort, { once: true });
   }
 
-  const timeoutHandle = setTimeout(() => {
-    timedOut = true;
-    timeoutReasonMsg = `Local LLM request timed out after ${timeoutMs}ms`;
-    controller.abort(makeTimeoutError(timeoutMs));
-  }, timeoutMs);
-  timeoutHandle.unref?.();
+  let timeoutHandle = null;
+  if (effectiveTimeoutMs > 0) {
+    timeoutHandle = setTimeout(() => {
+      if (timedOut || controller.signal.aborted) return;
+      timedOut = true;
+      timeoutReasonMsg = `Local LLM request timed out after ${effectiveTimeoutMs}ms`;
+      controller.abort(makeTimeoutError(effectiveTimeoutMs));
+    }, effectiveTimeoutMs);
+    timeoutHandle.unref?.();
+  }
 
-  const effectiveIdleMs = Math.max(100, Math.min(timeoutMs, Number(idleTimeoutMs) || 90000));
   let idleHandle = null;
   const pauseIdleWatchdog = () => {
     if (idleHandle) {
@@ -519,6 +541,7 @@ export async function runLocalTurn({
   const resetIdleWatchdog = () => {
     pauseIdleWatchdog();
     idleHandle = setTimeout(() => {
+      if (timedOut || controller.signal.aborted) return;
       timedOut = true;
       timeoutReasonMsg = `Local LLM request stalled after ${effectiveIdleMs}ms without output`;
       const err = new Error(timeoutReasonMsg);
@@ -758,7 +781,7 @@ export async function runLocalTurn({
     };
   } catch (err) {
     if (timedOut) {
-      const timeoutErr = new Error(timeoutReasonMsg || `Local LLM request timed out after ${timeoutMs}ms`);
+      const timeoutErr = new Error(timeoutReasonMsg || `Local LLM request timed out after ${effectiveTimeoutMs}ms`);
       timeoutErr.name = 'TimeoutError';
       throw timeoutErr;
     }
@@ -767,7 +790,7 @@ export async function runLocalTurn({
     }
     throw err;
   } finally {
-    clearTimeout(timeoutHandle);
+    if (timeoutHandle) clearTimeout(timeoutHandle);
     if (idleHandle) clearTimeout(idleHandle);
     if (signal) {
       signal.removeEventListener('abort', onExternalAbort);

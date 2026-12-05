@@ -24,6 +24,7 @@ import {
   isAcpAvailable,
   resolveAcpBinary,
   getAcpAvailableModels,
+  getAcpConnectionState,
   closeAcpClient,
   normalizeAcpProxyConfig,
   resolveEffectiveAcpProxy,
@@ -423,6 +424,7 @@ export async function startServer(opts = {}) {
 
   let primaryPort = 0;
   let secondaryPort = 0;
+  let closed = false;
 
   function getStandaloneUrl() {
     if (secondaryPort > 0) {
@@ -435,6 +437,10 @@ export async function startServer(opts = {}) {
   }
 
   async function handleRequest(req, res) {
+    if (closed) {
+      sendJson(res, 503, { error: 'Server is shutting down' });
+      return;
+    }
     const method = (req.method || 'GET').toUpperCase();
     const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
     const pathname = parsedUrl.pathname;
@@ -586,6 +592,7 @@ export async function startServer(opts = {}) {
           acpAvailable: isAcpAvailable(),
           acpBin: resolveAcpBinary() || null,
           acpProxy,
+          acpConnection: getAcpConnectionState(),
           localWebSearchAvailable: isLocalWebSearchAvailable(),
           localSettings: serializeLocalSettings(localCfg),
           mockEngine,
@@ -1386,16 +1393,15 @@ export async function startServer(opts = {}) {
     }
   }
 
-  let closed = false;
   async function close() {
     if (closed) return;
     closed = true;
 
+    sseHub.closeAll();
+    await Promise.all([closeHttpServer(server), closeHttpServer(secondaryServer)]);
     await orchestrator.shutdown();
     setAcpProxyConfigGetter(null);
 
-    sseHub.closeAll();
-    await Promise.all([closeHttpServer(server), closeHttpServer(secondaryServer)]);
     try {
       db.close();
     } catch {

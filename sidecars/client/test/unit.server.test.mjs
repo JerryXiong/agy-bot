@@ -21,7 +21,7 @@ import {
   writeBotPromptFile,
 } from '../server/prompts.mjs';
 import { createDatabase, normalizeEngineKind } from '../server/db.mjs';
-import { parseActionBlocks, parseCreateBotIntent } from '../server/orchestrator.mjs';
+import { createOrchestrator, parseActionBlocks, parseCreateBotIntent } from '../server/orchestrator.mjs';
 import {
   buildAcpChildEnv,
   createAcpClient,
@@ -917,6 +917,17 @@ test('engine-local.mjs normalizes URLs, ignores legacy OMLX_* env vars, checks o
         res.end('data: [DONE]\n\n');
         return;
       }
+      if (mode === 'endless') {
+        const iv = setInterval(() => {
+          if (res.writableEnded) {
+            clearInterval(iv);
+            return;
+          }
+          res.write(`data: ${JSON.stringify({ model: 'm1', choices: [{ delta: { content: 'loop ' } }] })}\n\n`);
+        }, 25);
+        res.on('close', () => clearInterval(iv));
+        return;
+      }
       // Stalled mode: emit nothing and hang so idleTimeoutMs triggers
       res.write(': keep-open\n\n');
       return;
@@ -933,11 +944,32 @@ test('engine-local.mjs normalizes URLs, ignores legacy OMLX_* env vars, checks o
       bot: { id: 'b1', name: 'B1', model: 'm1', skills: [] },
       config: { baseUrl: `http://127.0.0.1:${port}`, apiKey: '' },
       userPrompt: 'hello',
-      timeoutMs: 2000,
       idleTimeoutMs: 160,
     });
     assert.equal(okRes.thinking, 'plan done');
     assert.equal(okRes.text, 'Final Answer');
+
+    const okOptOut = await runLocalTurn({
+      bot: { id: 'b1', name: 'B1', model: 'm1', skills: [] },
+      config: { baseUrl: `http://127.0.0.1:${port}`, apiKey: '' },
+      userPrompt: 'hello',
+      timeoutMs: 0,
+      idleTimeoutMs: 160,
+    });
+    assert.equal(okOptOut.text, 'Final Answer');
+
+    mode = 'endless';
+    await assert.rejects(
+      () =>
+        runLocalTurn({
+          bot: { id: 'b1', name: 'B1', model: 'm1', skills: [] },
+          config: { baseUrl: `http://127.0.0.1:${port}`, apiKey: '' },
+          userPrompt: 'hello',
+          timeoutMs: 100,
+          idleTimeoutMs: 500,
+        }),
+      (err) => err?.name === 'TimeoutError' && /timed out after 100ms/i.test(err.message)
+    );
 
     mode = 'stalled';
     await assert.rejects(
@@ -1020,5 +1052,946 @@ test('sse-hub.mjs enforces per-port client cap, replaces matching clientId, emit
   } finally {
     hub.closeAll();
     assert.equal(hub.clientCount(), 0);
+  }
+});
+
+test('engine-acp.mjs auto-respawns once before side effects, refuses replay after tool call, and returns partialProgress on timeout/disconnect', async () => {
+  const tmpDir = await createTempDir('agy-bot-acp-robust-');
+  const mockAcpBin = path.join(tmpDir, 'mock-acp-robust.mjs');
+  const logFile = path.join(tmpDir, 'acp-robust.jsonl');
+
+  await fs.writeFile(
+    mockAcpBin,
+    `import fs from 'node:fs';
+const logPath = ${JSON.stringify(logFile)};
+const record = (obj) => fs.appendFileSync(logPath, JSON.stringify({ pid: process.pid, ...obj }) + '\\n');
+let buf = '';
+let toolCount = 0;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+
+process.stdin.on('data', (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    record(msg);
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === 'session/new') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-robust-' + process.pid } });
+    } else if (msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/prompt') {
+      const sid = msg.params?.sessionId;
+      const text = String(msg.params?.prompt?.[0]?.text || '');
+      if (text.includes('CRASH_PRE_SIDE_EFFECT')) {
+        const marker = logPath + '.crashed_once';
+        if (!fs.existsSync(marker)) {
+          fs.writeFileSync(marker, '1');
+          process.exit(1);
+        }
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'recovered-clean' } } },
+        });
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      } else if (text.includes('CRASH_AFTER_TOOL')) {
+        toolCount += 1;
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc-' + toolCount,
+              title: 'run_command side_effect',
+              kind: 'execute',
+              status: 'completed',
+            },
+          },
+        });
+        setTimeout(() => process.exit(1), 25);
+      } else if (text.includes('PERIODIC_UNBOUNDED_PROGRESS')) {
+        let step = 0;
+        const tick = () => {
+          step += 1;
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: {
+              sessionId: sid,
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'tc-unbounded-' + step,
+                title: 'run_command step_' + step,
+                kind: 'execute',
+                status: 'completed',
+              },
+            },
+          });
+          if (step < 4) {
+            setTimeout(tick, 45);
+          } else {
+            send({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'unbounded-ok' } } },
+            });
+            send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+          }
+        };
+        setTimeout(tick, 45);
+      } else if (text.includes('WALL_TIMEOUT_AFTER_TOOL')) {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc-wall-1',
+              title: 'run_command long_step',
+              kind: 'execute',
+              status: 'completed',
+            },
+          },
+        });
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial-step-output' } } },
+        });
+      }
+    } else if (msg.method === 'session/cancel') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { cancelled: true } });
+    }
+  }
+});
+`
+  );
+
+  const client = createAcpClient({
+    bin: process.execPath,
+    args: [mockAcpBin],
+  });
+
+  try {
+    // 1. Pre-side-effect pipe drop must auto-respawn and complete without user intervention
+    const res1 = await client.runTurn({
+      bot: { id: 'b-retry', model: 'flash' },
+      userPrompt: 'CRASH_PRE_SIDE_EFFECT',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(res1.text, 'recovered-clean');
+    assert.ok(client.getConnectionState().respawnCount >= 1);
+
+    // 2. Post-tool-call pipe drop must NOT replay the side effect and must preserve partialProgress
+    await assert.rejects(
+      () =>
+        client.runTurn({
+          bot: { id: 'b-noreplay', model: 'flash' },
+          userPrompt: 'CRASH_AFTER_TOOL',
+          idleTimeoutMs: 500,
+        }),
+      (err) => {
+        assert.equal(err?.partialProgress?.completedToolCount, 1);
+        assert.ok(err?.partialProgress?.conversationId);
+        return true;
+      }
+    );
+
+    // Count prompts across the log: CRASH_AFTER_TOOL must appear only once (never replayed)
+    const rawLog = await fs.readFile(logFile, 'utf8');
+    const postToolPrompts = rawLog
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l))
+      .filter((m) => m.method === 'session/prompt' && String(m.params?.prompt?.[0]?.text || '').includes('CRASH_AFTER_TOOL'));
+    assert.equal(postToolPrompts.length, 1);
+
+    // 3. Max-turn wall-clock timeout attaches partialProgress + conversationId for resume
+    await assert.rejects(
+      () =>
+        client.runTurn({
+          bot: { id: 'b-wall', model: 'flash' },
+          userPrompt: 'WALL_TIMEOUT_AFTER_TOOL',
+          idleTimeoutMs: 5000,
+          toolIdleTimeoutMs: 5000,
+          maxTurnMs: 120,
+        }),
+      (err) => {
+        assert.equal(err?.name, 'TimeoutError');
+        assert.equal(err?.partialProgress?.completedToolCount, 1);
+        assert.equal(err?.partialProgress?.partialText, 'partial-step-output');
+        assert.ok(err?.partialProgress?.conversationId);
+        return true;
+      }
+    );
+
+    // 4. Unbounded default maxTurnMs (0) lets active progress run past idleTimeoutMs without wall-clock kill
+    const res4 = await client.runTurn({
+      bot: { id: 'b-unbounded', model: 'flash' },
+      userPrompt: 'PERIODIC_UNBOUNDED_PROGRESS',
+      idleTimeoutMs: 90,
+      toolIdleTimeoutMs: 90,
+    });
+    assert.equal(res4.text, 'unbounded-ok');
+    assert.equal(res4.completedToolCount, 4);
+  } finally {
+    await client.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('orchestrator.mjs serializes rapid concurrent turns on the same thread and recovers stale active runs on restart', async () => {
+  const dir = await createTempDir('agy-bot-orch-serial-');
+  const capturedBodies = [];
+  let releaseFirstRequest = null;
+  let server = null;
+  let db1 = null;
+  let db2 = null;
+
+  try {
+    // 1. Seed a stale active_interactive_runs row before orchestrator boot to verify restart recovery notice
+    db1 = createDatabase(dir);
+    db1.upsertActiveInteractiveRun({
+      runId: 'run_interrupted_1',
+      threadId: 'chief',
+      botId: 'chief',
+      kind: 'chief',
+      status: 'running',
+    });
+    const events1 = [];
+    createOrchestrator({
+      db: db1,
+      dataDir: dir,
+      sseHub: { broadcast: (event, payload) => events1.push({ event, payload }) },
+      mockEngine: true,
+    });
+    assert.equal(db1.listActiveInteractiveRuns().length, 0);
+    assert.ok(db1.getMessages('chief').some((m) => m.text.includes('[Recovery Notice]') && m.meta?.recovery === true));
+    db1.close();
+    db1 = null;
+
+    // 2. Start local mock HTTP LLM server to hold Turn 1 open while Turn 2 arrives on the same thread
+    server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const parsed = JSON.parse(body);
+        capturedBodies.push(parsed);
+        const callIndex = capturedBodies.length;
+        const sendDone = () => {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write(`data: ${JSON.stringify({ model: parsed.model || 'test-local', choices: [{ delta: { content: `reply-${callIndex}` } }] })}\n\n`);
+          res.end('data: [DONE]\n\n');
+        };
+        if (callIndex === 1) {
+          releaseFirstRequest = sendDone;
+        } else {
+          sendDone();
+        }
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+
+    db2 = createDatabase(dir);
+    db2.createBot({
+      id: 'worker-1',
+      name: 'Worker 1',
+      engine: 'local',
+      model: 'local-test',
+      tone: 'concise',
+      permissions: { fileRead: true, fileWrite: false, shellExec: false, netWeb: false },
+    });
+
+    const sseEvents = [];
+    const orch = createOrchestrator({
+      db: db2,
+      dataDir: dir,
+      sseHub: { broadcast: (event, payload) => sseEvents.push({ event, payload }) },
+      getLocalConfig: () => ({ baseUrl: `http://127.0.0.1:${port}`, apiKey: 'test', model: 'local-test' }),
+      mockEngine: false,
+    });
+
+    const turn1 = orch.handleUserMessage('worker-1', 'first-question');
+    // Wait until HTTP request 1 is in-flight
+    for (let i = 0; i < 40 && capturedBodies.length < 1; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(capturedBodies.length, 1);
+
+    // Send second message while Turn 1 is still active -> must queue and NOT call server concurrently
+    const turn2 = orch.handleUserMessage('worker-1', 'second-question');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(capturedBodies.length, 1, 'Turn 2 must wait in per-thread queue while Turn 1 is running');
+    assert.ok(sseEvents.some((e) => e.event === 'run_status' && e.payload.runId === turn2.runId && e.payload.status === 'queued' && e.payload.active === true));
+
+    // Complete Turn 1 -> Turn 2 must execute next and observe fresh history containing reply-1
+    releaseFirstRequest();
+    for (let i = 0; i < 60 && !sseEvents.some((e) => e.event === 'run_status' && e.payload.runId === turn2.runId && e.payload.status === 'done'); i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    assert.equal(capturedBodies.length, 2);
+    assert.ok(capturedBodies[1].messages.some((m) => m.role === 'assistant' && m.content.includes('reply-1')));
+    assert.equal(db2.listActiveInteractiveRuns().length, 0);
+  } finally {
+    if (server) await new Promise((resolve) => server.close(resolve));
+    try { db1?.close?.(); } catch {}
+    try { db2?.close?.(); } catch {}
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('engine-acp.mjs evicts dead sessions and uses Evict-then-Rehydrate (session/resume before session/new fallback)', async () => {
+  const tmpDir = await createTempDir('agy-bot-acp-dead-sess-');
+  const mockAcpBin = path.join(tmpDir, 'mock-acp-dead-sess.mjs');
+  const logFile = path.join(tmpDir, 'acp-dead-sess.jsonl');
+
+  await fs.writeFile(
+    mockAcpBin,
+    `import fs from 'node:fs';
+const logPath = ${JSON.stringify(logFile)};
+const record = (obj) => fs.appendFileSync(logPath, JSON.stringify(obj) + '\\n');
+let buf = '';
+let sessionSeq = 0;
+const aliveSessions = new Set();
+const resumableCheckpoints = new Set();
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+
+process.stdin.on('data', (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    record(msg);
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === 'session/new') {
+      sessionSeq += 1;
+      const sid = 'sess-' + sessionSeq;
+      aliveSessions.add(sid);
+      resumableCheckpoints.add(sid);
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid } });
+    } else if (msg.method === 'session/resume' || msg.method === 'session/load') {
+      const sid = msg.params?.sessionId;
+      if (aliveSessions.has(sid) || resumableCheckpoints.has(sid)) {
+        aliveSessions.add(sid);
+        send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid } });
+      } else {
+        send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Session not found: ' + sid } });
+      }
+    } else if (msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/prompt') {
+      const sid = msg.params?.sessionId;
+      const text = String(msg.params?.prompt?.[0]?.text || '');
+      if (!aliveSessions.has(sid)) {
+        send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Session not found: ' + sid } });
+        continue;
+      }
+      if (text.includes('FAIL_NOT_FOUND_RESUME_OK') && !aliveSessions.has('rehydrated-' + sid)) {
+        aliveSessions.delete(sid);
+        aliveSessions.add('rehydrated-' + sid);
+        send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Session not found: ' + sid } });
+        continue;
+      }
+      if (text.includes('FAIL_NOT_FOUND_UNRESUMABLE') && sid === 'sess-1') {
+        aliveSessions.delete(sid);
+        resumableCheckpoints.delete(sid);
+        send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Session not found: ' + sid } });
+        continue;
+      }
+      if (text.includes('CRASH_SUBPROCESS_AFTER_TOOL') && sid === 'sess-2') {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: 'tc-dead-1',
+              title: 'run_command critical_step',
+              kind: 'execute',
+              status: 'completed',
+            },
+          },
+        });
+        aliveSessions.delete(sid);
+        resumableCheckpoints.delete(sid);
+        send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: { code: -32000, message: 'The Antigravity process serving this session exited unexpectedly' },
+        });
+        continue;
+      }
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok:' + sid } } },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    }
+  }
+});
+`
+  );
+
+  const client = createAcpClient({
+    bin: process.execPath,
+    args: [mockAcpBin],
+  });
+
+  try {
+    const warm = await client.runTurn({
+      bot: { id: 'bot-dead', model: 'flash' },
+      userPrompt: 'WARM',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(warm.conversationId, 'sess-1');
+    assert.equal(warm.text, 'ok:sess-1');
+
+    const resRehydrated = await client.runTurn({
+      bot: { id: 'bot-dead', agyConversationId: 'sess-1', model: 'flash' },
+      history: [{ role: 'user', text: 'earlier context' }],
+      userPrompt: 'FAIL_NOT_FOUND_RESUME_OK',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(resRehydrated.conversationId, 'sess-1');
+    assert.equal(resRehydrated.text, 'ok:sess-1');
+
+    const resFallback = await client.runTurn({
+      bot: { id: 'bot-dead', agyConversationId: 'sess-1', model: 'flash' },
+      history: [{ role: 'user', text: 'earlier context' }],
+      userPrompt: 'FAIL_NOT_FOUND_UNRESUMABLE',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(resFallback.conversationId, 'sess-2');
+    assert.equal(resFallback.text, 'ok:sess-2');
+
+    await assert.rejects(
+      () =>
+        client.runTurn({
+          bot: { id: 'bot-dead', agyConversationId: 'sess-2', model: 'flash' },
+          userPrompt: 'CRASH_SUBPROCESS_AFTER_TOOL',
+          idleTimeoutMs: 500,
+        }),
+      (err) => {
+        assert.match(err?.message || '', /exited unexpectedly/i);
+        assert.equal(err?.partialProgress?.completedToolCount, 1);
+        assert.equal(err?.partialProgress?.conversationId, 'sess-2');
+        assert.equal(err?.partialProgress?.sessionEvicted, true);
+        return true;
+      }
+    );
+
+    const resNext = await client.runTurn({
+      bot: { id: 'bot-dead', agyConversationId: 'sess-2', model: 'flash' },
+      history: [{ role: 'user', text: 'resume me' }],
+      userPrompt: 'CONTINUE_NOW',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(resNext.conversationId, 'sess-3');
+    assert.equal(resNext.text, 'ok:sess-3');
+  } finally {
+    await client.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('orchestrator.mjs preserves active runs on graceful shutdown, deletes queued runs on manual Stop, isolates group history, and resets startedAt on dequeue', async () => {
+  const dir = await createTempDir('agy-bot-orch-lifecycle-');
+  const capturedBodies = [];
+  const releaseQueue = [];
+  let server = null;
+  let db1 = null;
+  let db2 = null;
+
+  try {
+    let holdBudget = 0;
+    server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const parsed = JSON.parse(body);
+        capturedBodies.push(parsed);
+        const sendDone = () => {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write(
+            `data: ${JSON.stringify({
+              model: parsed.model || 'test-local',
+              choices: [{ delta: { reasoning_content: 'think', content: `resp-${capturedBodies.length}` } }],
+            })}\n\n`
+          );
+          res.end('data: [DONE]\n\n');
+        };
+        if (holdBudget > 0) {
+          holdBudget -= 1;
+          releaseQueue.push(sendDone);
+        } else {
+          sendDone();
+        }
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+
+    db1 = createDatabase(dir);
+    db1.createBot({ id: 'b1', name: 'Bot1', engine: 'local', model: 'm1' });
+    db1.createBot({ id: 'b2', name: 'Bot2', engine: 'local', model: 'm1' });
+    db1.createGroup({ id: 'g1', name: 'Group1', memberIds: ['b1', 'b2'] });
+
+    const sseEvents = [];
+    const orch1 = createOrchestrator({
+      db: db1,
+      dataDir: dir,
+      sseHub: { broadcast: (event, data) => sseEvents.push({ event, data }) },
+      getLocalConfig: () => ({ baseUrl: `http://127.0.0.1:${port}`, apiKey: 'test', model: 'm1' }),
+      mockEngine: false,
+    });
+
+    holdBudget = 1;
+    orch1.handleUserMessage('g1', '@Bot1 @Bot2 group-first');
+    for (let i = 0; i < 40 && releaseQueue.length < 1; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(releaseQueue.length, 1);
+
+    await new Promise((r) => setTimeout(r, 120));
+    const gTurn2 = orch1.handleUserMessage('g1', '@Bot1 QUEUED_FOLLOWUP_LEAK_CHECK');
+    assert.equal(gTurn2.status, 'queued');
+
+    releaseQueue.shift()();
+    for (let i = 0; i < 60 && capturedBodies.length < 3; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(capturedBodies.length, 3);
+    const bot2SystemPrompt = String(capturedBodies[1].messages?.[0]?.content || '');
+    assert.equal(bot2SystemPrompt.includes('QUEUED_FOLLOWUP_LEAK_CHECK'), false);
+
+    for (let i = 0; i < 60 && db1.listActiveInteractiveRuns().length > 0; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    holdBudget = 1;
+    const beforeCancelCount = capturedBodies.length;
+    const gTurnHold = orch1.handleUserMessage('g1', '@Bot1 @Bot2 cancel-check');
+    for (let i = 0; i < 40 && releaseQueue.length < 1; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const gTurnQueued = orch1.handleUserMessage('g1', '@Bot1 CANCELLED_QUEUED_LEAK_CHECK');
+    assert.equal(gTurnQueued.status, 'queued');
+    const manualCancel = orch1.cancelRun(gTurnQueued.runId);
+    assert.equal(manualCancel.cancelled, true);
+    assert.deepEqual(
+      db1.listActiveInteractiveRuns().map((r) => r.runId),
+      [gTurnHold.runId]
+    );
+    releaseQueue.shift()();
+    for (let i = 0; i < 60 && db1.listActiveInteractiveRuns().length > 0; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const bot2AfterCancelPrompt = String(capturedBodies[beforeCancelCount + 1]?.messages?.[0]?.content || '');
+    assert.equal(bot2AfterCancelPrompt.includes('CANCELLED_QUEUED_LEAK_CHECK'), false);
+    const cancelledEventsForQueued = sseEvents.filter(
+      (e) => e.event === 'run_status' && e.data?.runId === gTurnQueued.runId && e.data?.status === 'cancelled'
+    );
+    assert.equal(cancelledEventsForQueued.length, 1);
+
+    holdBudget = 1;
+    orch1.handleUserMessage('b1', 'direct-1');
+    for (let i = 0; i < 40 && releaseQueue.length < 1; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const dTurn2 = orch1.handleUserMessage('b1', 'direct-2');
+    assert.equal(dTurn2.status, 'queued');
+    const queuedRowBefore = db1.listActiveInteractiveRuns().find((r) => r.runId === dTurn2.runId);
+    await new Promise((r) => setTimeout(r, 140));
+    holdBudget = 1;
+    releaseQueue.shift()();
+    for (let i = 0; i < 40 && releaseQueue.length < 1; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const runningRowAfterDequeue = db1.listActiveInteractiveRuns().find((r) => r.runId === dTurn2.runId);
+    assert.ok(
+      runningRowAfterDequeue && queuedRowBefore && runningRowAfterDequeue.startedAt > queuedRowBefore.startedAt,
+      'active_interactive_runs.started_at should update when queued turn dequeues'
+    );
+    releaseQueue.shift()();
+
+    for (let i = 0; i < 60 && db1.getMessages('b1').filter((m) => m.role === 'bot').length < 2; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    const directBotMsgs = db1.getMessages('b1').filter((m) => m.role === 'bot');
+    assert.ok(directBotMsgs[1]?.meta?.reasoning?.durationMs < 110, `durationMs=${directBotMsgs[1]?.meta?.reasoning?.durationMs} should exclude queue wait`);
+
+    holdBudget = 1;
+    const inflight = orch1.handleUserMessage('b2', 'graceful-restart');
+    for (let i = 0; i < 40 && releaseQueue.length < 1; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const sseBeforeShutdown = sseEvents.length;
+    await orch1.shutdown();
+    const shutdownEvents = sseEvents.slice(sseBeforeShutdown);
+    assert.equal(
+      shutdownEvents.some((e) => e.event === 'run_status' && e.data?.runId === inflight.runId && e.data?.status === 'cancelled'),
+      false
+    );
+    assert.throws(
+      () => orch1.handleUserMessage('b2', 'after-shutdown'),
+      (err) => err?.statusCode === 503
+    );
+    db1.close();
+    db1 = null;
+
+    db2 = createDatabase(dir);
+    assert.ok(db2.listActiveInteractiveRuns().some((r) => r.runId === inflight.runId));
+    createOrchestrator({
+      db: db2,
+      dataDir: dir,
+      sseHub: { broadcast: () => {} },
+      mockEngine: true,
+    });
+    assert.ok(db2.getMessages('b2').some((m) => m.text.includes('[Recovery Notice]') && m.meta?.recovery === true));
+  } finally {
+    while (releaseQueue.length) releaseQueue.shift()();
+    if (server) await new Promise((resolve) => server.close(resolve));
+    try { db1?.close?.(); } catch {}
+    try { db2?.close?.(); } catch {}
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('engine-acp.mjs retries pipe drops during ensureSession/syncModelAndMode, clears stale state on dead child, and honors AGY_BOT_ACP_MAX_TURN_MS', async () => {
+  const tmpDir = await createTempDir('agy-bot-acp-ensure-retry-');
+  const mockAcpBin = path.join(tmpDir, 'mock-acp-ensure.mjs');
+  const newMarker = path.join(tmpDir, 'session-new-crashed');
+  const resumeMarker = path.join(tmpDir, 'session-resume-crashed');
+  const modelMarker = path.join(tmpDir, 'session-model-crashed');
+  const prevMaxEnv = process.env.AGY_BOT_ACP_MAX_TURN_MS;
+
+  await fs.writeFile(
+    mockAcpBin,
+    `import fs from 'node:fs';
+let buf = '';
+const intervals = new Map();
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+process.stdin.on('data', (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === 'session/resume') {
+      if (!fs.existsSync(${JSON.stringify(resumeMarker)})) {
+        fs.writeFileSync(${JSON.stringify(resumeMarker)}, '1');
+        process.exit(1);
+      }
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params?.sessionId } });
+    } else if (msg.method === 'session/new') {
+      if (!fs.existsSync(${JSON.stringify(newMarker)})) {
+        fs.writeFileSync(${JSON.stringify(newMarker)}, '1');
+        process.exit(1);
+      }
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-ensure-' + process.pid } });
+    } else if (msg.method === 'session/set_model') {
+      if (msg.params?.modelId && /pro/i.test(String(msg.params.modelId)) && !fs.existsSync(${JSON.stringify(modelMarker)})) {
+        fs.writeFileSync(${JSON.stringify(modelMarker)}, '1');
+        process.exit(1);
+      }
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/set_mode') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/prompt') {
+      const sid = msg.params?.sessionId;
+      const text = String(msg.params?.prompt?.[0]?.text || '');
+      if (text === 'ENDLESS') {
+        const iv = setInterval(() => {
+          send({
+            jsonrpc: '2.0',
+            method: 'session/update',
+            params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'x' } } },
+          });
+        }, 25);
+        iv.unref?.();
+        intervals.set(sid, iv);
+      } else {
+        send({
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ensure-recovered' } } },
+        });
+        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+      }
+    } else if (msg.method === 'session/cancel') {
+      const sid = msg.params?.sessionId;
+      const iv = intervals.get(sid);
+      if (iv) {
+        clearInterval(iv);
+        intervals.delete(sid);
+      }
+      send({ jsonrpc: '2.0', id: msg.id, result: { cancelled: true } });
+    }
+  }
+});`
+  );
+
+  const client = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
+  try {
+    const ok = await client.runTurn({
+      bot: { id: 'b-ensure', model: 'flash' },
+      userPrompt: 'HELLO',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(ok.text, 'ensure-recovered');
+    assert.ok(client.getConnectionState().respawnCount >= 1);
+
+    const resumed = await client.runTurn({
+      bot: { id: 'b-resume', model: 'flash', agyConversationId: 'conv-persisted-1' },
+      userPrompt: 'HELLO',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(resumed.text, 'ensure-recovered');
+    assert.equal(resumed.conversationId, 'conv-persisted-1');
+
+    const modelRetry = await client.runTurn({
+      bot: { id: 'b-model-drop', model: 'pro' },
+      userPrompt: 'HELLO',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(modelRetry.text, 'ensure-recovered');
+
+    process.env.AGY_BOT_ACP_MAX_TURN_MS = '90';
+    await assert.rejects(
+      () =>
+        client.runTurn({
+          bot: { id: 'b-cap', model: 'flash' },
+          userPrompt: 'ENDLESS',
+          idleTimeoutMs: 500,
+        }),
+      (err) => err?.name === 'TimeoutError' && /timed out after 90ms/i.test(err.message)
+    );
+
+    process.env.AGY_BOT_ACP_MAX_TURN_MS = '0';
+    const okUnlimited = await client.runTurn({
+      bot: { id: 'b-cap-off', model: 'flash' },
+      userPrompt: 'HELLO',
+      idleTimeoutMs: 500,
+    });
+    assert.equal(okUnlimited.text, 'ensure-recovered');
+
+    const okWithCustomEnv = await (async () => {
+      const envClient = createAcpClient({ bin: process.execPath, args: [mockAcpBin], env: { ...process.env } });
+      try {
+        return await envClient.runTurn({
+          bot: { id: 'b-custom-env', model: 'flash' },
+          userPrompt: 'HELLO',
+          idleTimeoutMs: 500,
+        });
+      } finally {
+        await envClient.close();
+      }
+    })();
+    assert.equal(okWithCustomEnv.text, 'ensure-recovered');
+
+    // Overflow maxTurnMs must never trigger Node 32-bit 1ms instant timeout
+    const okOverflow = await client.runTurn({
+      bot: { id: 'b-overflow', model: 'flash' },
+      userPrompt: 'HELLO',
+      idleTimeoutMs: 500,
+      maxTurnMs: 1e15,
+    });
+    assert.equal(okOverflow.text, 'ensure-recovered');
+  } finally {
+    if (prevMaxEnv === undefined) delete process.env.AGY_BOT_ACP_MAX_TURN_MS;
+    else process.env.AGY_BOT_ACP_MAX_TURN_MS = prevMaxEnv;
+    await client.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('engine-acp.mjs abort during syncModelAndMode never dispatches session/prompt or auto-approves permissions', async () => {
+  const tmpDir = await createTempDir('agy-bot-acp-abort-setup-');
+  const mockAcpBin = path.join(tmpDir, 'mock-acp-abort-setup.mjs');
+  const logFile = path.join(tmpDir, 'rpc-log.jsonl');
+
+  await fs.writeFile(
+    mockAcpBin,
+    `import fs from 'node:fs';
+let buf = '';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const record = (obj) => fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(obj) + '\\n');
+process.stdin.on('data', (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method) record({ method: msg.method, id: msg.id ?? null });
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === 'session/new') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-abort-setup' } });
+    } else if (msg.method === 'session/set_model') {
+      setTimeout(() => {
+        send({ jsonrpc: '2.0', id: msg.id, result: {} });
+      }, 150);
+    } else if (msg.method === 'session/set_mode') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/prompt') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    }
+  }
+});`
+  );
+
+  const client = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
+  try {
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 50);
+    await assert.rejects(
+      () =>
+        client.runTurn({
+          bot: { id: 'b-abort-setup', model: 'pro' },
+          userPrompt: 'SHOULD_NEVER_SEND',
+          signal: ac.signal,
+          idleTimeoutMs: 500,
+        }),
+      (err) => err?.name === 'AbortError'
+    );
+    await new Promise((r) => setTimeout(r, 220));
+    const entries = (await fs.readFile(logFile, 'utf8'))
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+    assert.equal(entries.some((e) => e.method === 'session/prompt'), false);
+    assert.equal(entries.some((e) => e.method === 'session/cancel'), false);
+  } finally {
+    await client.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('engine-acp.mjs isolates concurrent turn errors on child crash and does not respawn after client.close() during setup', async () => {
+  const tmpDir = await createTempDir('agy-bot-acp-concurrent-crash-');
+  const mockAcpBin = path.join(tmpDir, 'mock-acp-concurrent.mjs');
+  const promptLog = path.join(tmpDir, 'prompts.jsonl');
+
+  await fs.writeFile(
+    mockAcpBin,
+    `import fs from 'node:fs';
+let buf = '';
+let sessionSeq = 0;
+let activePrompts = 0;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+process.stdin.on('data', (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === 'session/new') {
+      sessionSeq += 1;
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-conc-' + sessionSeq } });
+    } else if (msg.method === 'session/set_model') {
+      if (String(msg.params?.modelId || '') === 'hold-for-close') {
+        return;
+      }
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/set_mode') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/prompt') {
+      const sid = msg.params?.sessionId;
+      const text = String(msg.params?.prompt?.[0]?.text || '');
+      fs.appendFileSync(${JSON.stringify(promptLog)}, JSON.stringify({ sid, pid: process.pid }) + '\\n');
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-' + sid, name: 'run_command', status: 'completed' } },
+      });
+      if (text === 'WAIT_ABORT') {
+        return;
+      }
+      activePrompts += 1;
+      if (activePrompts === 2) {
+        setTimeout(() => process.exit(1), 40);
+      }
+    }
+  }
+});`
+  );
+
+  const client1 = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
+  const client2 = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
+  const client3 = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
+  try {
+    const [resA, resB] = await Promise.allSettled([
+      client1.runTurn({ bot: { id: 'bot-A', model: 'flash' }, userPrompt: 'A', idleTimeoutMs: 1000 }),
+      client1.runTurn({ bot: { id: 'bot-B', model: 'flash' }, userPrompt: 'B', idleTimeoutMs: 1000 }),
+    ]);
+    assert.equal(resA.status, 'rejected');
+    assert.equal(resB.status, 'rejected');
+    const convA = resA.reason?.partialProgress?.conversationId;
+    const convB = resB.reason?.partialProgress?.conversationId;
+    assert.ok(convA && convB && convA !== convB, `expected distinct sessionIds, got ${convA} and ${convB}`);
+    const loggedPrompts = (await fs.readFile(promptLog, 'utf8'))
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+    assert.equal(loggedPrompts.length, 2, 'neither side-effecting turn should replay after child exit');
+
+    const sharedAbort = new AbortController();
+    setTimeout(() => sharedAbort.abort(), 140);
+    const [abortA, abortB] = await Promise.allSettled([
+      client3.runTurn({ bot: { id: 'bot-abort-A', model: 'flash' }, userPrompt: 'WAIT_ABORT', signal: sharedAbort.signal, idleTimeoutMs: 1000 }),
+      client3.runTurn({ bot: { id: 'bot-abort-B', model: 'flash' }, userPrompt: 'WAIT_ABORT', signal: sharedAbort.signal, idleTimeoutMs: 1000 }),
+    ]);
+    assert.equal(abortA.status, 'rejected');
+    assert.equal(abortB.status, 'rejected');
+    assert.equal(abortA.reason?.name, 'AbortError');
+    assert.equal(abortB.reason?.name, 'AbortError');
+    assert.notEqual(abortA.reason, abortB.reason);
+    const abortConvA = abortA.reason?.partialProgress?.conversationId;
+    const abortConvB = abortB.reason?.partialProgress?.conversationId;
+    assert.ok(abortConvA && abortConvB && abortConvA !== abortConvB, `shared signal abort must preserve distinct sessionIds, got ${abortConvA} and ${abortConvB}`);
+
+    const turnPromise = client2.runTurn({
+      bot: { id: 'bot-close-setup', model: 'hold-for-close' },
+      userPrompt: 'SHOULD_ABORT_ON_CLOSE',
+      idleTimeoutMs: 1000,
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    await client2.close();
+    await assert.rejects(() => turnPromise, /ACP client closed/i);
+    assert.equal(client2.getConnectionState().connected, false);
+    assert.equal(client2.getConnectionState().respawnCount, 0);
+  } finally {
+    await client1.close();
+    await client2.close();
+    await client3.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });

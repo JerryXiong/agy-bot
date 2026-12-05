@@ -1066,7 +1066,8 @@ a {
   color: var(--text-bubble-out-time);
 }
 
-.bubble-cc-btn {
+.bubble-cc-btn,
+.bubble-resume-btn {
   font-size: 11px;
   color: var(--accent);
   padding: 1px 6px;
@@ -1074,8 +1075,14 @@ a {
   background: var(--accent-soft);
 }
 
-.bubble-cc-btn:hover {
+.bubble-cc-btn:hover,
+.bubble-resume-btn:hover {
   background: var(--accent-hover);
+}
+
+.bubble-resume-btn {
+  font-weight: 600;
+  border: 1px solid var(--accent-border);
 }
 
 /* Inline Bot Creation Receipt Card */
@@ -2434,6 +2441,37 @@ a {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.reasoning-tool-chip.is-running {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.reasoning-tool-chip.is-error {
+  border-color: var(--red-border);
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.reasoning-tool-more {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px dashed var(--border-subtle);
+}
+
+.run-status-queue-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
 }
 
 .reasoning-waiting {

@@ -350,15 +350,119 @@ export function createOrchestrator({
   const resolvedDataDir = dataDir || resolveDataDir();
   const activeRuns = new Map();
   const pendingPermissions = new Map();
+  const threadQueues = new Map();
+  let isShuttingDown = false;
+
+  function enqueueThreadRun(threadId, taskFn) {
+    const prev = threadQueues.get(threadId) || Promise.resolve();
+    const next = prev.then(taskFn, taskFn);
+    threadQueues.set(threadId, next.catch(() => {}));
+    return next;
+  }
+
+  function getTurnHistory(threadId, run, limit) {
+    const all = db.getMessages(threadId);
+    if (run?.userMessageId) {
+      const anchorIdx = all.findIndex((m) => m.id === run.userMessageId);
+      if (anchorIdx !== -1) {
+        const causal = [];
+        for (let i = 0; i < all.length; i += 1) {
+          if (i === anchorIdx) continue;
+          const msg = all[i];
+          if (i > anchorIdx && msg.role === 'user') continue;
+          causal.push(msg);
+        }
+        return causal.slice(-limit);
+      }
+    }
+    const excludedIds = new Set();
+    if (run?.userMessageId) excludedIds.add(run.userMessageId);
+    for (const active of activeRuns.values()) {
+      if (active.threadId === threadId && active.status === 'queued' && active.userMessageId) {
+        excludedIds.add(active.userMessageId);
+      }
+    }
+    if (excludedIds.size > 0) {
+      return all.filter((m) => !excludedIds.has(m.id)).slice(-limit);
+    }
+    return all.slice(0, -1).slice(-limit);
+  }
+
+  function isClosedDbError(err) {
+    return err?.code === 'ERR_SQLITE_ERROR' && /database is not open/i.test(String(err?.message || ''));
+  }
+
+  function finalizeRun(run, { status, label = '', preserveRecovery = false, broadcast = true } = {}) {
+    if (!run || run.finalized) return false;
+    run.finalized = true;
+    run.status = status;
+    activeRuns.delete(run.runId);
+    if (!preserveRecovery && !isShuttingDown) {
+      try {
+        db.deleteActiveInteractiveRun?.(run.runId);
+      } catch (err) {
+        if (!isClosedDbError(err)) throw err;
+      }
+    }
+    if (broadcast) {
+      broadcastRunStatus(run, { status, label });
+    }
+    return true;
+  }
+
+  function persistBotConversationId(bot, conversationId) {
+    if (!bot?.id || !conversationId || conversationId === bot.agyConversationId) return;
+    try {
+      db.updateBot(bot.id, { agyConversationId: conversationId });
+    } catch (err) {
+      if (!isClosedDbError(err)) throw err;
+      return;
+    }
+    if (!isShuttingDown) {
+      broadcastEntity(bot.id);
+    }
+  }
+
+  function reconcileStaleInteractiveRuns() {
+    if (typeof db.listActiveInteractiveRuns !== 'function') return 0;
+    const stale = db.listActiveInteractiveRuns();
+    if (!stale.length) return 0;
+    const seenThreads = new Set();
+    const isZh = getActiveLang() === 'zh';
+    for (const item of stale) {
+      if (!item?.threadId || seenThreads.has(item.threadId)) continue;
+      seenThreads.add(item.threadId);
+      const entity = db.getEntity(item.threadId);
+      if (!entity) continue;
+      const notice = isZh
+        ? '[系统恢复提示] 上一轮对话在服务重启或异常中断时未完成（会话上下文已保留），可直接回复「继续」从中断处恢复。'
+        : '[Recovery Notice] The previous turn did not finish due to a service restart or interruption (session context preserved). Reply "continue" to resume.';
+      db.addMessage({
+        threadId: item.threadId,
+        role: 'bot',
+        senderId: item.botId || (entity.kind === 'group' ? 'chief' : item.threadId),
+        type: 'text',
+        text: notice,
+        meta: { recovery: true, interruptedRunId: item.runId },
+        incrementUnread: true,
+        updatePreview: true,
+      });
+    }
+    db.clearActiveInteractiveRuns?.();
+    return seenThreads.size;
+  }
 
   function getActiveLang() {
     const saved = typeof db.getSetting === 'function' ? db.getSetting('ui_lang', 'en') : 'en';
     return saved === 'zh' ? 'zh' : 'en';
   }
 
+  reconcileStaleInteractiveRuns();
+
   function broadcastRunStatus(run, extra = {}) {
     const status = extra.status || run.status;
-    const active = status === 'running' || status === 'streaming' || status === 'tool_calling';
+    const active = status === 'queued' || status === 'running' || status === 'streaming' || status === 'tool_calling';
+    if (active && run.finalized) return;
     const nextBotId = extra.botId ?? run.botId;
     const nextBotName = extra.botName ?? run.botName;
     const nextLabel = extra.label ?? run.label ?? '';
@@ -595,28 +699,31 @@ export function createOrchestrator({
       throw new EngineUnavailableError(formatAcpUnavailableMessage(bot, lang));
     }
 
-    const res = await runAcpTurn({
-      bot,
-      systemPrompt,
-      history,
-      userPrompt: effectiveUserPrompt,
-      cwd: process.cwd(),
-      onProgress,
-      onPermissionRequest: ({ toolCall, options, signal: permSignal }) =>
-        requestInteractivePermission({
-          run,
-          bot,
-          toolCall,
-          options,
-          signal: permSignal || signal,
-        }),
-      signal,
-    });
-
-    if (res?.conversationId && res.conversationId !== bot.agyConversationId) {
-      db.updateBot(bot.id, { agyConversationId: res.conversationId });
-      broadcastEntity(bot.id);
+    let res;
+    try {
+      res = await runAcpTurn({
+        bot,
+        systemPrompt,
+        history,
+        userPrompt: effectiveUserPrompt,
+        cwd: process.cwd(),
+        onProgress,
+        onPermissionRequest: ({ toolCall, options, signal: permSignal }) =>
+          requestInteractivePermission({
+            run,
+            bot,
+            toolCall,
+            options,
+            signal: permSignal || signal,
+          }),
+        signal,
+      });
+    } catch (err) {
+      persistBotConversationId(bot, err?.partialProgress?.conversationId);
+      throw err;
     }
+
+    persistBotConversationId(bot, res?.conversationId);
 
     return {
       text: String(res?.text || '').trim(),
@@ -947,7 +1054,7 @@ export function createOrchestrator({
     );
 
     if (signal.aborted) {
-      if (dispatchRunId && typeof db.updateDispatchRun === 'function') {
+      if (!isShuttingDown && dispatchRunId && typeof db.updateDispatchRun === 'function') {
         try {
           db.updateDispatchRun(dispatchRunId, { status: 'cancelled' });
         } catch {
@@ -1014,7 +1121,7 @@ export function createOrchestrator({
           run,
           bot: chief,
           systemPrompt: buildChiefSystemPrompt(db.listEntities(), lang, chief),
-          history: db.getMessages('chief').slice(-8),
+          history: getTurnHistory('chief', run, 8),
           userPrompt: synthesisPrompt,
           signal,
           onProgress: (prog) => {
@@ -1044,6 +1151,8 @@ export function createOrchestrator({
         summaryText = `Synthesis fallback (${err?.message || 'error'}):\n\n${bullets}`;
       }
     }
+
+    if (signal.aborted) return;
 
     const jumpTargets = validTasks.map((t) => ({
       id: t.bot.id,
@@ -1111,7 +1220,7 @@ export function createOrchestrator({
       }
     } else {
       const systemPrompt = buildChiefSystemPrompt(db.listEntities(), lang);
-      const history = db.getMessages('chief').slice(0, -1).slice(-12);
+      const history = getTurnHistory('chief', run, 12);
       chiefRes = await invokeLiveEngine({
         run,
         bot: chief,
@@ -1147,6 +1256,7 @@ export function createOrchestrator({
 
     if (createAction) {
       const newBot = await executeCreateBotAction(createAction.payload, lang);
+      if (signal.aborted) return;
       const chiefText =
         visibleText ||
         (isZh
@@ -1218,7 +1328,7 @@ export function createOrchestrator({
     }
 
     const systemPrompt = buildSpecialistSystemPrompt(bot, lang);
-    const history = db.getMessages(bot.id).slice(0, -1).slice(-14);
+    const history = getTurnHistory(bot.id, run, 14);
 
     const res = await invokeLiveEngine({
       run,
@@ -1307,13 +1417,10 @@ export function createOrchestrator({
         replyText = generateMockGroupReply(responder, group, userText, lang);
       } else {
         const entityMap = new Map(entities.map((e) => [e.id, e]));
-        const recentMessages = db
-          .getMessages(group.id)
-          .slice(-12)
-          .map((m) => ({
-            ...m,
-            senderName: m.senderId ? entityMap.get(m.senderId)?.name || m.senderId : (isZh ? '用户' : 'User'),
-          }));
+        const recentMessages = getTurnHistory(group.id, run, 12).map((m) => ({
+          ...m,
+          senderName: m.senderId ? entityMap.get(m.senderId)?.name || m.senderId : (isZh ? '用户' : 'User'),
+        }));
         const systemPrompt = buildGroupSystemPrompt(group, responder, recentMessages, lang);
         try {
           const res = await invokeLiveEngine({
@@ -1371,6 +1478,11 @@ export function createOrchestrator({
   }
 
   function clearThread(threadId) {
+    if (isShuttingDown) {
+      const err = new Error('Server is shutting down');
+      err.statusCode = 503;
+      throw err;
+    }
     const existing = db.getEntity(threadId);
     if (!existing) {
       const err = new Error(`Thread not found: ${threadId}`);
@@ -1400,6 +1512,11 @@ export function createOrchestrator({
   }
 
   function handleUserMessage(threadId, text, opts = {}) {
+    if (isShuttingDown) {
+      const err = new Error('Server is shutting down');
+      err.statusCode = 503;
+      throw err;
+    }
     const cleanText = String(text || '').trim();
     const attachments = Array.isArray(opts?.attachments) ? opts.attachments : [];
     if (!cleanText && attachments.length === 0) {
@@ -1446,6 +1563,7 @@ export function createOrchestrator({
       }
     );
 
+    const alreadyBusy = Array.from(activeRuns.values()).some((r) => r.threadId === threadId);
     const runId = `run_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
     const abortController = new AbortController();
     const run = {
@@ -1454,66 +1572,128 @@ export function createOrchestrator({
       threadId,
       botId: entity.kind === 'group' ? 'chief' : entity.id,
       botName: entity.name,
+      userMessageId: userMessage?.id || null,
       attachments,
-      status: 'running',
-      label: isZh ? `${entity.name} 正在处理...` : `${entity.name} processing...`,
+      status: alreadyBusy ? 'queued' : 'running',
+      label: alreadyBusy
+        ? isZh
+          ? '排队等待上一轮完成...'
+          : 'Queued behind current turn...'
+        : isZh
+          ? `${entity.name} 正在处理...`
+          : `${entity.name} processing...`,
       startedAt: Date.now(),
     };
 
     activeRuns.set(runId, run);
-    broadcastRunStatus(run, { status: 'running', label: run.label });
+    db.upsertActiveInteractiveRun?.({
+      runId,
+      threadId,
+      botId: run.botId,
+      botName: run.botName,
+      startedAt: run.startedAt,
+    });
+    broadcastRunStatus(run, { status: run.status, label: run.label });
 
-    (async () => {
+    enqueueThreadRun(threadId, async () => {
+      if (abortController.signal.aborted || isShuttingDown) {
+        finalizeRun(run, {
+          status: 'cancelled',
+          preserveRecovery: isShuttingDown,
+          broadcast: false,
+        });
+        return;
+      }
+
+      const freshEntity = db.getEntity(threadId) || entity;
+      run.startedAt = Date.now();
+      run.status = 'running';
+      run.label = isZh ? `${freshEntity.name} 正在处理...` : `${freshEntity.name} processing...`;
+      if (!isShuttingDown) {
+        try {
+          db.upsertActiveInteractiveRun?.({
+            runId,
+            threadId,
+            botId: run.botId,
+            botName: run.botName,
+            startedAt: run.startedAt,
+          });
+        } catch (err) {
+          if (!isClosedDbError(err)) throw err;
+        }
+      }
+      broadcastRunStatus(run, { status: 'running', label: run.label });
+
       try {
-        if (entity.kind === 'chief') {
-          await runChiefTurn(run, entity, basePrompt, abortController.signal);
-        } else if (entity.kind === 'group') {
-          await runGroupTurn(run, entity, basePrompt, abortController.signal);
+        if (freshEntity.kind === 'chief') {
+          await runChiefTurn(run, freshEntity, basePrompt, abortController.signal);
+        } else if (freshEntity.kind === 'group') {
+          await runGroupTurn(run, freshEntity, basePrompt, abortController.signal);
         } else {
-          await runDirectBotTurn(run, entity, basePrompt, abortController.signal);
+          await runDirectBotTurn(run, freshEntity, basePrompt, abortController.signal);
         }
 
-        if (!abortController.signal.aborted) {
-          run.status = 'done';
-          activeRuns.delete(runId);
-          broadcastRunStatus(run, { status: 'done', label: '' });
+        if (!abortController.signal.aborted && !isShuttingDown) {
+          finalizeRun(run, { status: 'done', label: '' });
         }
       } catch (err) {
-        activeRuns.delete(runId);
-        if (isAbortError(err) || abortController.signal.aborted) {
-          run.status = 'cancelled';
-          broadcastRunStatus(run, {
+        if (isShuttingDown || isAbortError(err) || abortController.signal.aborted) {
+          finalizeRun(run, {
             status: 'cancelled',
             label: isZh ? '已停止生成' : 'Generation stopped',
+            preserveRecovery: isShuttingDown,
+            broadcast: !isShuttingDown,
           });
           return;
+        }
+
+        const completedCount = Number(err?.partialProgress?.completedToolCount || 0);
+        const sessionEvicted = Boolean(err?.partialProgress?.sessionEvicted);
+        let progressNote = '';
+        if (sessionEvicted && completedCount > 0) {
+          progressNote = isZh
+            ? `（会话子进程已退出，之前已完成 ${completedCount} 步工具；点击「继续执行」或回复「继续」将优先从磁盘检查点无损恢复，否则自动基于近期历史重建）`
+            : ` (session worker exited after ${completedCount} tool step(s); click "Continue" or reply "continue" to rehydrate from disk checkpoint or rebuild from history)`;
+        } else if (sessionEvicted) {
+          progressNote = isZh
+            ? '（会话子进程已退出，点击「继续执行」或回复「继续」将优先从磁盘检查点无损恢复，否则自动基于近期历史重建）'
+            : ' (session worker exited; click "Continue" or reply "continue" to rehydrate from disk checkpoint or rebuild from history)';
+        } else if (completedCount > 0) {
+          progressNote = isZh
+            ? `（已执行 ${completedCount} 步工具，会话上下文已保留，可直接回复「继续」接续处理）`
+            : ` (${completedCount} tool step(s) completed; session context preserved—reply "continue" to resume)`;
         }
 
         const errorText =
           err instanceof EngineUnavailableError
             ? err.message
             : isZh
-              ? `执行遇到异常：${err?.message || String(err)}。请检查引擎配置后重试。`
-              : `Execution failed: ${err?.message || String(err)}. Check your engine configuration and retry.`;
+              ? `执行遇到异常：${err?.message || String(err)}${progressNote}。请检查引擎配置后重试。`
+              : `Execution failed: ${err?.message || String(err)}${progressNote}. Check your engine configuration and retry.`;
 
         emitMessage(
           {
             threadId,
             role: 'bot',
-            senderId: entity.kind === 'group' ? 'chief' : entity.id,
+            senderId: freshEntity.kind === 'group' ? 'chief' : freshEntity.id,
             type: 'text',
             text: errorText,
-            meta: { error: true },
+            meta: { error: true, partialProgress: err?.partialProgress || null },
           },
           { incrementUnread: false, updatePreview: true }
         );
 
-        run.status = 'error';
-        broadcastRunStatus(run, { status: 'error', label: '' });
+        finalizeRun(run, { status: 'error', label: '' });
+      } finally {
+        finalizeRun(run, {
+          status: abortController.signal.aborted || isShuttingDown ? 'cancelled' : run.status,
+          preserveRecovery: isShuttingDown,
+          broadcast: false,
+        });
       }
-    })();
+    });
 
-    return { runId, userMessage };
+    return { runId, status: run.status, userMessage };
   }
 
   function ingestToChief({ fromBotId, text }) {
@@ -1556,12 +1736,12 @@ export function createOrchestrator({
       return { cancelled: false, runId };
     }
     const isZh = getActiveLang() === 'zh';
-    run.status = 'cancelled';
     run.abortController.abort();
-    activeRuns.delete(runId);
-    broadcastRunStatus(run, {
+    finalizeRun(run, {
       status: 'cancelled',
       label: isZh ? '已手动停止' : 'Stopped',
+      preserveRecovery: false,
+      broadcast: true,
     });
     return { cancelled: true, runId };
   }
@@ -1586,13 +1766,32 @@ export function createOrchestrator({
   }
 
   async function shutdown() {
+    isShuttingDown = true;
     for (const run of Array.from(activeRuns.values())) {
-      cancelRun(run.runId);
+      run.abortController.abort();
+      finalizeRun(run, {
+        status: 'cancelled',
+        label: '',
+        preserveRecovery: true,
+        broadcast: false,
+      });
     }
     for (const perm of Array.from(pendingPermissions.values())) {
       perm.finish({ cancelled: true });
     }
     await closeAcpClient();
+    const pendingQueues = Array.from(threadQueues.values());
+    if (pendingQueues.length > 0) {
+      let drainTimer = null;
+      await Promise.race([
+        Promise.allSettled(pendingQueues),
+        new Promise((resolve) => {
+          drainTimer = setTimeout(resolve, 1500);
+          drainTimer.unref?.();
+        }),
+      ]);
+      if (drainTimer) clearTimeout(drainTimer);
+    }
   }
 
   return {
