@@ -116,6 +116,11 @@ test('web/index.html, web/app.js, and web/styles.css share consistent IDs and CS
     'preset-pill',
     'local-endpoint-status',
     'permission-card',
+    'roster-avatar-wrap',
+    'typing-dots',
+    'notif-settings-popover',
+    'compact-back-badge',
+    'in-app-notif-banner',
     'media-lightbox',
     'msg-image-card',
     'routing-trace-box',
@@ -139,6 +144,93 @@ test('web/index.html, web/app.js, and web/styles.css share consistent IDs and CS
   assert.ok(appJs.includes('agyConversationId'));
   assert.ok(appJs.includes('terminalRunIds'));
   assert.ok(appJs.includes('markRunTerminal'));
+  assert.ok(appJs.includes('notification_settings_updated'));
+  assert.ok(appJs.includes('/api/settings/notifications'));
+  assert.ok(appJs.includes('pendingReadThreads'));
+  assert.ok(appJs.includes('evaluateBackgroundSsePolicy'));
+  assert.ok(appJs.includes('computeDisplayedUnread'));
+});
+
+test('web/app.js background SSE policy and focused-thread unread suppression enforce review invariants', async () => {
+  const appJs = await fs.readFile(path.join(WEB_DIR, 'app.js'), 'utf8');
+
+  const extractFn = (name) => {
+    const start = appJs.indexOf(`function ${name}(`);
+    assert.ok(start !== -1, `Expected ${name} in web/app.js`);
+    let parenDepth = 0;
+    let bodyStart = -1;
+    for (let i = appJs.indexOf('(', start); i < appJs.length; i += 1) {
+      if (appJs[i] === '(') parenDepth += 1;
+      else if (appJs[i] === ')') {
+        parenDepth -= 1;
+        if (parenDepth === 0) {
+          bodyStart = appJs.indexOf('{', i);
+          break;
+        }
+      }
+    }
+    assert.ok(bodyStart !== -1, `Expected body for ${name}`);
+    let depth = 0;
+    for (let i = bodyStart; i < appJs.length; i += 1) {
+      if (appJs[i] === '{') depth += 1;
+      else if (appJs[i] === '}') {
+        depth -= 1;
+        if (depth === 0) return appJs.slice(start, i + 1);
+      }
+    }
+    throw new Error(`Unclosed function ${name}`);
+  };
+
+  const sandbox = {};
+  vm.runInNewContext(
+    `${extractFn('evaluateBackgroundSsePolicy')}\n${extractFn('computeDisplayedUnread')}\nthis.evaluateBackgroundSsePolicy = evaluateBackgroundSsePolicy;\nthis.computeDisplayedUnread = computeDisplayedUnread;`,
+    sandbox
+  );
+
+  const { evaluateBackgroundSsePolicy, computeDisplayedUnread } = sandbox;
+  const desktopStandaloneBase = {
+    notificationSettings: { enabled: true, desktop: true, scope: 'background_or_other' },
+    notificationPermission: 'granted',
+    hasSidecarToken: false,
+    isEmbeddedFrame: false,
+    isPrimaryAuxPort: false,
+    isCompactViewport: false,
+    isMobileOrTouch: false,
+  };
+
+  assert.equal(evaluateBackgroundSsePolicy(desktopStandaloneBase), true);
+  assert.equal(evaluateBackgroundSsePolicy({ ...desktopStandaloneBase, notificationPermission: 'default' }), false);
+  assert.equal(evaluateBackgroundSsePolicy({ ...desktopStandaloneBase, notificationPermission: 'denied' }), false);
+  assert.equal(
+    evaluateBackgroundSsePolicy({
+      ...desktopStandaloneBase,
+      notificationSettings: { enabled: true, desktop: false, scope: 'background_or_other' },
+    }),
+    false
+  );
+  assert.equal(
+    evaluateBackgroundSsePolicy({
+      ...desktopStandaloneBase,
+      notificationSettings: { enabled: true, desktop: true, scope: 'muted' },
+    }),
+    false
+  );
+  assert.equal(evaluateBackgroundSsePolicy({ ...desktopStandaloneBase, hasSidecarToken: true }), false);
+  assert.equal(evaluateBackgroundSsePolicy({ ...desktopStandaloneBase, isEmbeddedFrame: true }), false);
+  assert.equal(evaluateBackgroundSsePolicy({ ...desktopStandaloneBase, isPrimaryAuxPort: true }), false);
+  assert.equal(evaluateBackgroundSsePolicy({ ...desktopStandaloneBase, isCompactViewport: true }), false);
+  assert.equal(evaluateBackgroundSsePolicy({ ...desktopStandaloneBase, isMobileOrTouch: true }), false);
+
+  assert.equal(computeDisplayedUnread({ id: 'bot-a', unread: 2 }, { isActivelyViewing: true, pendingRead: false }), 0);
+  assert.equal(computeDisplayedUnread({ id: 'bot-a', unread: 2 }, { isActivelyViewing: false, pendingRead: true }), 0);
+  assert.equal(computeDisplayedUnread({ id: 'bot-a', unread: 2 }, { isActivelyViewing: false, pendingRead: false }), 2);
+
+  const pollFnSrc = extractFn('startFallbackPoll');
+  assert.match(pollFnSrc, /if\s*\(\s*fallbackPollTimer\s*\|\|\s*document\.hidden\s*\|\|\s*state\.sseConnected\s*\)\s*return;/);
+  assert.ok(!pollFnSrc.includes('shouldKeepBackgroundSseAlive'), 'fallbackPollTimer must never run while document.hidden');
+
+  const connectFnSrc = extractFn('connectSse');
+  assert.match(connectFnSrc, /eventSource\.readyState === EventSource\.OPEN\)\s*\{\s*ensureSseWatchdog\(\);\s*return;/);
 });
 
 test('plugin manifests and codebase contain zero hardcoded secrets or personal traces', async () => {

@@ -91,6 +91,18 @@
     cloudEngine: 'none',
     acpAvailable: false,
     acpModels: [],
+    notificationSettings: {
+      enabled: true,
+      sound: true,
+      desktop: true,
+      scope: 'background_or_other',
+      notifyOnPermission: true,
+    },
+    freshReplyThreads: new Map(),
+    notifiedMessageIds: new Set(),
+    notifiedPermIds: new Set(),
+    pendingReadThreads: new Set(),
+    recheckReadThreads: new Set(),
     mockEngine: false,
     standaloneUrl: null,
     acpProxy: {
@@ -129,6 +141,9 @@
   let toastTimer = null;
   let lastSseEventAt = 0;
   let sseWatchdogTimer = null;
+  let audioCtx = null;
+  let lastSoundAt = 0;
+  let freshReplyCleanupTimer = null;
 
   const SIDECAR_TOKEN = new URLSearchParams(window.location.search).get('token') || '';
   const SSE_CLIENT_ID = (() => {
@@ -149,6 +164,8 @@
   const rosterScrim = document.getElementById('roster-scrim');
   const rosterListEl = document.getElementById('roster-list');
   const editRosterBtn = document.getElementById('edit-roster-btn');
+  const notifToggleBtn = document.getElementById('notif-toggle-btn');
+  const notifSettingsPopoverEl = document.getElementById('notif-settings-popover');
   const themeToggleBtn = document.getElementById('theme-toggle-btn');
   const langToggleBtn = document.getElementById('lang-toggle-btn');
   const toggleSearchBtn = document.getElementById('toggle-search-btn');
@@ -156,6 +173,9 @@
   const rosterSearchInput = document.getElementById('roster-search-input');
   const openCreateModalBtn = document.getElementById('open-create-modal-btn');
   const compactBackBtn = document.getElementById('compact-back-btn');
+  const compactBackBadgeEl = document.getElementById('compact-back-badge');
+  const compactBackLiveDotEl = document.getElementById('compact-back-live-dot');
+  const inAppNotifStackEl = document.getElementById('in-app-notif-stack');
 
   const engineStatusBadgeEl = document.getElementById('engine-status-badge');
   const engineStatusTextEl = document.getElementById('engine-status-text');
@@ -968,6 +988,10 @@
   function applyStaticChromeTranslations() {
     editRosterBtn.textContent = state.editMode ? t('done') : t('edit');
     syncThemeToggleBtn();
+    if (notifToggleBtn) {
+      notifToggleBtn.title = t('notifToggleTitle');
+      notifToggleBtn.setAttribute('aria-label', t('notifToggleTitle'));
+    }
     langToggleBtn.textContent = getLocale() === 'zh' ? '中文 / EN' : 'EN / 中文';
     langToggleBtn.title = t('langSwitchTitle');
     toggleSearchBtn.title = t('searchAria');
@@ -1406,23 +1430,353 @@
     }
   });
 
+  function isActivelyViewingThread(threadId) {
+    if (!threadId || threadId !== state.activeId) return false;
+    if (document.hidden) return false;
+    if (messengerShell?.classList?.contains('roster-open')) return false;
+    if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false;
+    return true;
+  }
+
+  function computeDisplayedUnread(entity, { isActivelyViewing = false, pendingRead = false } = {}) {
+    if (!entity || isActivelyViewing || pendingRead) return 0;
+    return Math.max(0, Number(entity.unread) || 0);
+  }
+
+  function getDisplayedUnreadCount(entity) {
+    if (!entity || !entity.id) return 0;
+    return computeDisplayedUnread(entity, {
+      isActivelyViewing: isActivelyViewingThread(entity.id),
+      pendingRead: state.pendingReadThreads.has(entity.id),
+    });
+  }
+
+  function unlockAudioContext() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!audioCtx) {
+      try {
+        audioCtx = new AudioCtx();
+      } catch {
+        audioCtx = null;
+        return null;
+      }
+    }
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
+
+  document.addEventListener('pointerdown', unlockAudioContext, { passive: true });
+  document.addEventListener('keydown', unlockAudioContext, { passive: true });
+
+  function playNotificationSound(kind = 'reply', { force = false } = {}) {
+    if (!force) {
+      const cfg = state.notificationSettings || {};
+      if (cfg.enabled === false || cfg.sound === false || cfg.scope === 'muted') return;
+      const now = Date.now();
+      if (now - lastSoundAt < 3000) return;
+      lastSoundAt = now;
+    }
+    const ctx = unlockAudioContext();
+    if (!ctx || ctx.state === 'suspended') return;
+
+    try {
+      const now = ctx.currentTime;
+      const notes = kind === 'permission' ? [440, 554.37] : [523.25, 659.25];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const startAt = now + idx * 0.085;
+        const stopAt = startAt + 0.14;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, startAt);
+        gain.gain.setValueAtTime(0.0001, startAt);
+        gain.gain.exponentialRampToValueAtTime(0.055, startAt + 0.018);
+        gain.gain.exponentialRampToValueAtTime(0.0001, stopAt);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(startAt);
+        osc.stop(stopAt + 0.01);
+      });
+    } catch {
+      // ignore audio playback restrictions
+    }
+  }
+
+  function showInAppNotifBanner({ threadId, kind = 'reply', title, body, avatarHtml }) {
+    if (!inAppNotifStackEl || !threadId) return;
+    while (inAppNotifStackEl.children.length >= 3) {
+      inAppNotifStackEl.firstElementChild?.remove();
+    }
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = `in-app-notif-banner ${kind === 'permission' ? 'is-perm' : 'is-reply'}`;
+    card.innerHTML = `
+      <span class="in-app-notif-avatar">${avatarHtml || ''}</span>
+      <span class="in-app-notif-body">
+        <span class="in-app-notif-title">${escapeHtml(title || '')}</span>
+        <span class="in-app-notif-text">${escapeHtml(body || '')}</span>
+      </span>
+      <span class="in-app-notif-action">${escapeHtml(t('notifBannerView'))}</span>
+    `;
+    const dismissTimer = setTimeout(() => {
+      card.remove();
+    }, kind === 'permission' ? 6000 : 3800);
+    card.addEventListener('click', () => {
+      clearTimeout(dismissTimer);
+      card.remove();
+      selectEntity(threadId);
+    });
+    inAppNotifStackEl.appendChild(card);
+  }
+
+  function dispatchAgentNotification({ threadId, kind = 'reply', title, body, entity = null }) {
+    const cfg = state.notificationSettings || {};
+    if (cfg.enabled === false || cfg.scope === 'muted') return;
+    if (kind === 'permission' && cfg.notifyOnPermission === false) return;
+
+    const viewing = isActivelyViewingThread(threadId);
+    if (cfg.scope !== 'always' && viewing) return;
+
+    playNotificationSound(kind);
+
+    const isWindowInactive =
+      document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus());
+    const canNative =
+      typeof window.Notification === 'function' && window.Notification.permission === 'granted';
+
+    if (cfg.desktop !== false && isWindowInactive && canNative) {
+      try {
+        const notif = new window.Notification(title || t('appTitle'), {
+          body: String(body || '').slice(0, 120),
+          tag: `agy-bot-${kind}-${threadId}`,
+          renotify: true,
+        });
+        notif.onclick = () => {
+          try { window.focus(); } catch {}
+          selectEntity(threadId);
+          notif.close();
+        };
+        return;
+      } catch {
+        // Fallback to in-app banner below
+      }
+    }
+
+    if (!viewing || cfg.scope === 'always') {
+      const targetEntity = entity || getEntity(threadId);
+      showInAppNotifBanner({
+        threadId,
+        kind,
+        title,
+        body,
+        avatarHtml: targetEntity ? renderEntityAvatarHtml(targetEntity, 'sm') : '',
+      });
+    }
+  }
+
+  function updateGlobalUnreadIndicators() {
+    let totalUnread = 0;
+    for (const ent of state.entities) {
+      totalUnread += getDisplayedUnreadCount(ent);
+    }
+    const anyPendingPerm = state.pendingPermissions.size > 0;
+    const anyRunning = state.activeRuns.size > 0;
+
+    if (compactBackBadgeEl) {
+      if (totalUnread > 0) {
+        compactBackBadgeEl.textContent = totalUnread > 99 ? '99+' : String(totalUnread);
+        compactBackBadgeEl.classList.remove('hidden');
+      } else {
+        compactBackBadgeEl.textContent = '';
+        compactBackBadgeEl.classList.add('hidden');
+      }
+    }
+
+    if (compactBackLiveDotEl) {
+      compactBackLiveDotEl.classList.toggle('hidden', !anyPendingPerm && !anyRunning);
+      compactBackLiveDotEl.classList.toggle('is-perm', anyPendingPerm);
+      compactBackLiveDotEl.classList.toggle('is-running', !anyPendingPerm && anyRunning);
+    }
+
+    if (notifToggleBtn) {
+      const cfg = state.notificationSettings || {};
+      const muted = cfg.enabled === false || cfg.scope === 'muted' || (cfg.sound === false && cfg.desktop === false);
+      notifToggleBtn.classList.toggle('is-muted', muted);
+    }
+
+    const baseTitle = t('appTitle');
+    if (anyPendingPerm && totalUnread > 0) {
+      document.title = `[!] (${totalUnread}) ${baseTitle}`;
+    } else if (anyPendingPerm) {
+      document.title = `[!] ${baseTitle}`;
+    } else if (totalUnread > 0) {
+      document.title = `(${totalUnread}) ${baseTitle}`;
+    } else if (anyRunning) {
+      document.title = `⋯ ${baseTitle}`;
+    } else {
+      document.title = baseTitle;
+    }
+  }
+
+  function closeNotifSettingsPopover() {
+    if (notifSettingsPopoverEl) {
+      notifSettingsPopoverEl.classList.add('hidden');
+      notifToggleBtn?.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  async function saveNotificationSettingsPatch(patch) {
+    const prev = state.notificationSettings || {};
+    state.notificationSettings = { ...prev, ...patch };
+    updateGlobalUnreadIndicators();
+    try {
+      const saved = await apiFetch('/api/settings/notifications', {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      if (saved && typeof saved === 'object') {
+        state.notificationSettings = saved;
+      }
+      if (document.hidden && !shouldKeepBackgroundSseAlive()) {
+        disconnectSse();
+        stopFallbackPoll();
+      }
+      updateGlobalUnreadIndicators();
+      if (notifSettingsPopoverEl && !notifSettingsPopoverEl.classList.contains('hidden')) {
+        renderNotifSettingsPopover();
+      }
+      showToast(t('notifSavedToast'));
+    } catch {
+      // Keep local choice if offline
+    }
+  }
+
+  function renderNotifSettingsPopover() {
+    if (!notifSettingsPopoverEl) return;
+    const cfg = state.notificationSettings || {};
+    const hasWebNotif = typeof window.Notification === 'function';
+    const permState = hasWebNotif ? window.Notification.permission : 'unsupported';
+    let permHintKey = 'notifDesktopUnsupported';
+    if (permState === 'granted') permHintKey = 'notifDesktopGranted';
+    else if (permState === 'denied') permHintKey = 'notifDesktopDenied';
+    else if (permState === 'default') permHintKey = 'notifDesktopDefault';
+
+    notifSettingsPopoverEl.innerHTML = `
+      <div class="notif-popover-head">
+        <span>${escapeHtml(t('notifHeading'))}</span>
+        <button type="button" class="notif-test-btn" id="notif-test-sound-btn">${escapeHtml(t('notifTestSound'))}</button>
+      </div>
+      <label class="form-toggle-row notif-toggle-row">
+        <input type="checkbox" id="notif-sound-cb" ${cfg.sound !== false ? 'checked' : ''} />
+        <span>${escapeHtml(t('notifSoundLabel'))}</span>
+      </label>
+      <label class="form-toggle-row notif-toggle-row">
+        <input type="checkbox" id="notif-desktop-cb" ${cfg.desktop !== false ? 'checked' : ''} />
+        <span>${escapeHtml(t('notifDesktopLabel'))}</span>
+      </label>
+      <div class="notif-desktop-hint">${escapeHtml(t(permHintKey))}</div>
+      <label class="form-toggle-row notif-toggle-row">
+        <input type="checkbox" id="notif-perm-cb" ${cfg.notifyOnPermission !== false ? 'checked' : ''} />
+        <span>${escapeHtml(t('notifPermAlertLabel'))}</span>
+      </label>
+      <label class="drawer-field notif-scope-field">
+        <span>${escapeHtml(t('notifScopeLabel'))}</span>
+        <select id="notif-scope-select">
+          <option value="background_or_other" ${cfg.scope === 'background_or_other' ? 'selected' : ''}>${escapeHtml(t('notifScopeBackground'))}</option>
+          <option value="always" ${cfg.scope === 'always' ? 'selected' : ''}>${escapeHtml(t('notifScopeAlways'))}</option>
+          <option value="muted" ${cfg.scope === 'muted' ? 'selected' : ''}>${escapeHtml(t('notifScopeMuted'))}</option>
+        </select>
+      </label>
+    `;
+
+    document.getElementById('notif-test-sound-btn')?.addEventListener('click', () => {
+      playNotificationSound('reply', { force: true });
+      showToast(t('notifTestPlayedToast'));
+    });
+    document.getElementById('notif-sound-cb')?.addEventListener('change', (ev) => {
+      saveNotificationSettingsPatch({ sound: Boolean(ev.target.checked), enabled: true });
+    });
+    document.getElementById('notif-desktop-cb')?.addEventListener('change', async (ev) => {
+      const nextDesktop = Boolean(ev.target.checked);
+      if (nextDesktop && typeof window.Notification === 'function' && window.Notification.permission === 'default') {
+        try {
+          await window.Notification.requestPermission();
+        } catch {
+          // Webview or restricted environment; falls back to in-app banner
+        }
+      }
+      saveNotificationSettingsPatch({ desktop: nextDesktop, enabled: true });
+    });
+    document.getElementById('notif-perm-cb')?.addEventListener('change', (ev) => {
+      saveNotificationSettingsPatch({ notifyOnPermission: Boolean(ev.target.checked) });
+    });
+    document.getElementById('notif-scope-select')?.addEventListener('change', (ev) => {
+      const scope = ev.target.value;
+      saveNotificationSettingsPatch({ scope, enabled: scope !== 'muted' });
+    });
+  }
+
+  if (notifToggleBtn) {
+    notifToggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeModelSwitcher();
+      if (!notifSettingsPopoverEl) return;
+      if (notifSettingsPopoverEl.classList.contains('hidden')) {
+        renderNotifSettingsPopover();
+        notifSettingsPopoverEl.classList.remove('hidden');
+        notifToggleBtn.setAttribute('aria-expanded', 'true');
+      } else {
+        closeNotifSettingsPopover();
+      }
+    });
+  }
+
   compactBackBtn.addEventListener('click', () => {
     messengerShell.classList.toggle('roster-open');
+    if (isActivelyViewingThread(state.activeId) && Number(getActiveEntity()?.unread) > 0) {
+      markThreadRead(state.activeId);
+    }
   });
 
   rosterScrim.addEventListener('click', () => {
     messengerShell.classList.remove('roster-open');
+    if (isActivelyViewingThread(state.activeId) && Number(getActiveEntity()?.unread) > 0) {
+      markThreadRead(state.activeId);
+    }
   });
 
-  async function markThreadRead(id) {
+  async function markThreadRead(id, { render = true, force = false } = {}) {
     const target = getEntity(id);
-    if (!target || !(Number(target.unread) > 0)) return;
+    if (!target || (!force && !(Number(target.unread) > 0))) return;
+    if (state.pendingReadThreads.has(id)) {
+      state.recheckReadThreads.add(id);
+      target.unread = 0;
+      return;
+    }
+    state.pendingReadThreads.add(id);
     target.unread = 0;
-    renderRoster();
+    if (render) {
+      renderRoster();
+      updateGlobalUnreadIndicators();
+    }
     try {
       await apiFetch(`/api/threads/${encodeURIComponent(id)}/read`, { method: 'POST' });
     } catch {
       // Non-fatal
+    } finally {
+      state.pendingReadThreads.delete(id);
+      const needsRecheck = state.recheckReadThreads.delete(id);
+      const latest = getEntity(id);
+      const hasFreshUnread = Boolean(latest && Number(latest.unread) > 0);
+      if (needsRecheck || (hasFreshUnread && isActivelyViewingThread(id))) {
+        markThreadRead(id, { render: false, force: true });
+      } else {
+        syncRosterLiveIndicators();
+        updateGlobalUnreadIndicators();
+      }
     }
   }
 
@@ -1443,13 +1797,16 @@
     if (modelSwitcherPopoverEl) {
       modelSwitcherPopoverEl.classList.add('hidden');
     }
+    closeNotifSettingsPopover();
+    state.freshReplyThreads.delete(id);
     messengerShell.classList.remove('roster-open');
 
     if (Number(target.unread) > 0) {
-      markThreadRead(id);
+      markThreadRead(id, { render: false });
     }
 
     renderRoster();
+    updateGlobalUnreadIndicators();
     renderChatHeader();
     renderScenarioBar();
     renderMessageFeed(true);
@@ -1476,6 +1833,125 @@
     }
   }
 
+  function getRosterItemLiveState(entityId) {
+    const hasPendingPerm = Array.from(state.pendingPermissions.values()).some(
+      (p) => (p.threadId || p.botId) === entityId
+    );
+    const { runningRun, queuedRuns } = getThreadRuns(entityId);
+    const activeRun = runningRun || queuedRuns[0] || null;
+    const queuedCount = runningRun ? queuedRuns.length : Math.max(0, queuedRuns.length - 1);
+
+    if (hasPendingPerm) {
+      return {
+        mode: 'permission',
+        statusText: t('rosterPermWaiting'),
+        queuedCount,
+      };
+    }
+    if (activeRun) {
+      const st = String(activeRun.status || '').toLowerCase();
+      let statusText = t('rosterStatusThinking');
+      if (st === 'tool_calling') statusText = t('rosterStatusTool');
+      else if (st === 'streaming' || activeRun.partialText) statusText = t('rosterStatusReplying');
+      return {
+        mode: 'running',
+        statusText,
+        queuedCount,
+      };
+    }
+    return { mode: 'idle', statusText: '', queuedCount: 0 };
+  }
+
+  function getRosterDefaultPreview(entity) {
+    return entity.id === 'chief' && (!entity.lastPreview || entity.lastPreview.startsWith('Ready.'))
+      ? t('chiefDefaultRole')
+      : entity.lastPreview || '';
+  }
+
+  function buildRosterBottomHtml(entity, live, preview) {
+    const canDelete = entity.kind !== 'chief' && entity.id !== 'chief';
+    const unread = getDisplayedUnreadCount(entity);
+    const isFresh = (state.freshReplyThreads.get(entity.id) || 0) > Date.now();
+
+    let previewHtml;
+    if (live.mode === 'permission') {
+      previewHtml = `<span class="roster-preview roster-perm-waiting">${escapeHtml(live.statusText)}</span>`;
+    } else if (live.mode === 'running') {
+      previewHtml = `<span class="roster-preview roster-typing-preview"><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span><span class="roster-typing-label">${escapeHtml(live.statusText)}</span></span>`;
+    } else {
+      previewHtml = `<span class="roster-preview">${escapeHtml(preview)}</span>`;
+    }
+
+    const badges = [];
+    if (state.editMode && canDelete) {
+      badges.push(`<button type="button" class="roster-delete-btn" data-del-id="${escapeHtml(entity.id)}">${escapeHtml(t('remove'))}</button>`);
+    } else {
+      if (live.mode === 'permission') {
+        badges.push(`<span class="roster-perm-badge" title="${escapeHtml(live.statusText)}">!</span>`);
+      }
+      if (live.queuedCount > 0) {
+        badges.push(`<span class="roster-queue-pill">+${live.queuedCount}</span>`);
+      }
+      if (unread > 0) {
+        badges.push(`<span class="unread-pill ${isFresh ? 'is-pop' : ''}">${unread > 99 ? '99+' : unread}</span>`);
+      }
+    }
+
+    return `${previewHtml}<span class="roster-badges">${badges.join('')}</span>`;
+  }
+
+  function syncRosterLiveIndicators() {
+    if (!rosterListEl) return;
+    const rows = rosterListEl.querySelectorAll('.roster-item[data-entity-id]');
+    const now = Date.now();
+    rows.forEach((row) => {
+      const entityId = row.getAttribute('data-entity-id');
+      const entity = entityId ? getEntity(entityId) : null;
+      if (!entity) return;
+      const live = getRosterItemLiveState(entity.id);
+      const unread = getDisplayedUnreadCount(entity);
+      const isFresh = (state.freshReplyThreads.get(entity.id) || 0) > now;
+
+      row.classList.toggle('is-replying', live.mode === 'running');
+      row.classList.toggle('is-pending-perm', live.mode === 'permission');
+      row.classList.toggle('has-unread', unread > 0);
+      row.classList.toggle('is-fresh-reply', isFresh);
+
+      const avatarWrap = row.querySelector('.roster-avatar-wrap');
+      if (avatarWrap) {
+        const dotEl = avatarWrap.querySelector('.roster-unread-dot');
+        if (dotEl) dotEl.classList.toggle('hidden', !(unread > 0 && live.mode !== 'permission'));
+        const permDotEl = avatarWrap.querySelector('.roster-perm-dot');
+        if (permDotEl) permDotEl.classList.toggle('hidden', live.mode !== 'permission');
+      }
+
+      const bottomEl = row.querySelector('.roster-item-bottom');
+      if (bottomEl) {
+        bottomEl.innerHTML = buildRosterBottomHtml(entity, live, getRosterDefaultPreview(entity));
+      }
+    });
+  }
+
+  function scheduleFreshReplyCleanup() {
+    if (freshReplyCleanupTimer) {
+      clearTimeout(freshReplyCleanupTimer);
+    }
+    freshReplyCleanupTimer = setTimeout(() => {
+      freshReplyCleanupTimer = null;
+      const now = Date.now();
+      let removed = false;
+      for (const [tid, until] of state.freshReplyThreads.entries()) {
+        if (until <= now) {
+          state.freshReplyThreads.delete(tid);
+          removed = true;
+        }
+      }
+      if (removed) {
+        syncRosterLiveIndicators();
+      }
+    }, 1450);
+  }
+
   function renderRoster() {
     const q = state.searchQuery.trim().toLowerCase();
     const filtered = state.entities.filter((e) => {
@@ -1488,11 +1964,20 @@
       );
     });
 
+    const sortByLatestTime = (a, b) => {
+      const pinDiff = (isTruthyFlag(b.pinned) ? 1 : 0) - (isTruthyFlag(a.pinned) ? 1 : 0);
+      if (pinDiff !== 0) return pinDiff;
+      const tA = String(a.lastMessageAt || a.createdAt || '');
+      const tB = String(b.lastMessageAt || b.createdAt || '');
+      return tB.localeCompare(tA);
+    };
+
     const chiefList = filtered.filter((e) => e.kind === 'chief');
-    const botList = filtered.filter((e) => e.kind === 'bot');
-    const groupList = filtered.filter((e) => e.kind === 'group');
+    const botList = filtered.filter((e) => e.kind === 'bot').sort(sortByLatestTime);
+    const groupList = filtered.filter((e) => e.kind === 'group').sort(sortByLatestTime);
 
     rosterListEl.innerHTML = '';
+    const now = Date.now();
 
     const appendGroup = (label, items) => {
       if (!items.length) return;
@@ -1504,23 +1989,33 @@
       }
       items.forEach((entity) => {
         const row = document.createElement('div');
-        row.className = `roster-item ${entity.id === state.activeId ? 'active' : ''}`;
+        const unread = getDisplayedUnreadCount(entity);
+        const live = getRosterItemLiveState(entity.id);
+        const isFresh = (state.freshReplyThreads.get(entity.id) || 0) > now;
+        const classes = ['roster-item'];
+        if (entity.id === state.activeId) classes.push('active');
+        if (live.mode === 'running') classes.push('is-replying');
+        if (live.mode === 'permission') classes.push('is-pending-perm');
+        if (unread > 0) classes.push('has-unread');
+        if (isFresh) classes.push('is-fresh-reply');
+
+        row.className = classes.join(' ');
         row.setAttribute('data-entity-id', entity.id);
         row.setAttribute('role', 'option');
         row.setAttribute('aria-selected', String(entity.id === state.activeId));
         row.tabIndex = 0;
 
         const isPinned = isTruthyFlag(entity.pinned);
-        const canDelete = entity.kind !== 'chief' && entity.id !== 'chief';
-        const unread = Number(entity.unread) || 0;
         const displayName = getDisplayName(entity);
-        const preview =
-          entity.id === 'chief' && (!entity.lastPreview || entity.lastPreview.startsWith('Ready.'))
-            ? t('chiefDefaultRole')
-            : entity.lastPreview || '';
+        const preview = getRosterDefaultPreview(entity);
 
         row.innerHTML = `
-          ${renderEntityAvatarHtml(entity)}
+          <div class="roster-avatar-wrap">
+            <span class="roster-avatar-ring" aria-hidden="true"></span>
+            ${renderEntityAvatarHtml(entity)}
+            <span class="roster-unread-dot ${unread > 0 && live.mode !== 'permission' ? '' : 'hidden'}" aria-hidden="true"></span>
+            <span class="roster-perm-dot ${live.mode === 'permission' ? '' : 'hidden'}" aria-hidden="true"></span>
+          </div>
           <div class="roster-item-body">
             <div class="roster-item-top">
               <div class="roster-name-wrap">
@@ -1530,10 +2025,7 @@
               <span class="roster-time">${escapeHtml(entity.lastTime || '')}</span>
             </div>
             <div class="roster-item-bottom">
-              <span class="roster-preview">${escapeHtml(preview)}</span>
-              ${state.editMode && canDelete
-                ? `<button type="button" class="roster-delete-btn" data-del-id="${escapeHtml(entity.id)}">${escapeHtml(t('remove'))}</button>`
-                : (unread > 0 ? `<span class="unread-pill">${unread}</span>` : '')}
+              ${buildRosterBottomHtml(entity, live, preview)}
             </div>
           </div>
         `;
@@ -1599,6 +2091,7 @@
       renderChatHeader();
     }
     renderRoster();
+    updateGlobalUnreadIndicators();
     if (state.inspectorOpen) renderInspector();
   }
 
@@ -1897,6 +2390,14 @@
       !headerModelPillEl?.contains(e.target)
     ) {
       closeModelSwitcher();
+    }
+    if (
+      notifSettingsPopoverEl &&
+      !notifSettingsPopoverEl.classList.contains('hidden') &&
+      !notifSettingsPopoverEl.contains(e.target) &&
+      !notifToggleBtn?.contains(e.target)
+    ) {
+      closeNotifSettingsPopover();
     }
   });
 
@@ -3686,6 +4187,19 @@
       return;
     }
 
+    if (eventName === 'notification_settings_updated') {
+      state.notificationSettings = { ...(state.notificationSettings || {}), ...payload };
+      if (document.hidden && !shouldKeepBackgroundSseAlive()) {
+        disconnectSse();
+        stopFallbackPoll();
+      }
+      updateGlobalUnreadIndicators();
+      if (notifSettingsPopoverEl && !notifSettingsPopoverEl.classList.contains('hidden')) {
+        renderNotifSettingsPopover();
+      }
+      return;
+    }
+
     if (eventName === 'thread_cleared') {
       const threadId = payload.threadId || payload.id;
       if (!threadId) return;
@@ -3702,8 +4216,14 @@
       state.loadedThreads.add(threadId);
 
       const entity = getEntity(threadId);
-      if (entity && msg.type !== 'routing_trace') {
+      const isTrace = msg.type === 'routing_trace';
+      const meta = parseMeta(msg.meta);
+      const isTerminalBotReply = msg.role === 'bot' && !isTrace && meta.streaming !== true;
+
+      if (entity && !isTrace) {
         if (msg.time) entity.lastTime = msg.time;
+        if (msg.createdAt) entity.lastMessageAt = msg.createdAt;
+        else entity.lastMessageAt = new Date().toISOString();
         if (msg.text && !entity.lastPreview) {
           entity.lastPreview = String(msg.text).replace(/\s+/g, ' ').slice(0, 56);
         }
@@ -3711,11 +4231,39 @@
 
       if (threadId === state.activeId) {
         renderMessageFeed(wasAppended);
-        if (entity && Number(entity.unread) > 0) {
-          markThreadRead(threadId);
-        }
       }
+
+      if (isTerminalBotReply && wasAppended && msg.id && !state.notifiedMessageIds.has(msg.id)) {
+        state.notifiedMessageIds.add(msg.id);
+        if (state.notifiedMessageIds.size > 500) {
+          const oldest = state.notifiedMessageIds.values().next().value;
+          if (oldest) state.notifiedMessageIds.delete(oldest);
+        }
+        if (!isActivelyViewingThread(threadId)) {
+          state.freshReplyThreads.set(threadId, Date.now() + 1400);
+          scheduleFreshReplyCleanup();
+        }
+
+        const sender = msg.senderId ? getEntity(msg.senderId) || entity : entity;
+        const senderName =
+          entity?.kind === 'group' && sender && sender.id !== entity.id
+            ? `${getDisplayName(entity)} · ${getDisplayName(sender)}`
+            : getDisplayName(sender || entity || { name: 'Agent' });
+        dispatchAgentNotification({
+          threadId,
+          kind: 'reply',
+          title: senderName,
+          body: String(msg.text || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+          entity: sender || entity,
+        });
+      }
+
+      if (isActivelyViewingThread(threadId) && entity && Number(entity.unread) > 0) {
+        markThreadRead(threadId, { render: false });
+      }
+
       renderRoster();
+      updateGlobalUnreadIndicators();
       return;
     }
 
@@ -3737,11 +4285,12 @@
 
       upsertEntity(entity);
 
-      if (entity.id === state.activeId && Number(entity.unread) > 0) {
-        markThreadRead(entity.id);
+      if (isActivelyViewingThread(entity.id) && Number(entity.unread) > 0) {
+        markThreadRead(entity.id, { render: false });
       }
 
       renderRoster();
+      updateGlobalUnreadIndicators();
       const activeEntity = getActiveEntity();
       if (entity.id === state.activeId) {
         renderChatHeader();
@@ -3800,6 +4349,24 @@
       if (!permId) return;
       state.pendingPermissions.set(permId, payload);
       renderPermissionDock();
+      syncRosterLiveIndicators();
+      updateGlobalUnreadIndicators();
+      if (!state.notifiedPermIds.has(permId)) {
+        state.notifiedPermIds.add(permId);
+        if (state.notifiedPermIds.size > 200) {
+          const oldest = state.notifiedPermIds.values().next().value;
+          if (oldest) state.notifiedPermIds.delete(oldest);
+        }
+        const targetThreadId = payload.threadId || payload.botId || state.activeId;
+        const sender = getEntity(payload.botId || targetThreadId);
+        dispatchAgentNotification({
+          threadId: targetThreadId,
+          kind: 'permission',
+          title: t('notifBannerPermTitle', { name: payload.botName || getDisplayName(sender || { name: 'Agent' }) }),
+          body: formatPermissionDetail(payload.toolCall),
+          entity: sender,
+        });
+      }
       return;
     }
 
@@ -3808,6 +4375,8 @@
       if (permId) {
         state.pendingPermissions.delete(permId);
         renderPermissionDock();
+        syncRosterLiveIndicators();
+        updateGlobalUnreadIndicators();
       }
       return;
     }
@@ -3843,6 +4412,8 @@
       }
       renderRunStatusBanner();
       renderLiveThinkingCard();
+      syncRosterLiveIndicators();
+      updateGlobalUnreadIndicators();
       ensureElapsedTicker();
     }
   }
@@ -3897,6 +4468,75 @@
     }
   }
 
+  function evaluateBackgroundSsePolicy({
+    notificationSettings = {},
+    notificationPermission = 'unsupported',
+    hasSidecarToken = false,
+    isEmbeddedFrame = false,
+    isPrimaryAuxPort = false,
+    isCompactViewport = false,
+    isMobileOrTouch = false,
+  } = {}) {
+    if (
+      notificationSettings.enabled === false ||
+      notificationSettings.scope === 'muted' ||
+      notificationSettings.desktop === false
+    ) {
+      return false;
+    }
+    if (notificationPermission !== 'granted') {
+      return false;
+    }
+    if (hasSidecarToken || isEmbeddedFrame || isPrimaryAuxPort || isCompactViewport || isMobileOrTouch) {
+      return false;
+    }
+    return true;
+  }
+
+  function shouldKeepBackgroundSseAlive() {
+    let isEmbeddedFrame = false;
+    try {
+      isEmbeddedFrame = window.self !== window.top;
+    } catch {
+      isEmbeddedFrame = true;
+    }
+
+    let isPrimaryAuxPort = false;
+    if (state.standaloneUrl) {
+      try {
+        const host = window.location.hostname;
+        const isLoopbackPage = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+        const targetPort = new URL(state.standaloneUrl).port;
+        isPrimaryAuxPort = isLoopbackPage && window.location.port !== targetPort;
+      } catch {
+        isPrimaryAuxPort = false;
+      }
+    }
+
+    const isCompactViewport =
+      (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 720px)').matches) ||
+      (typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= 720);
+
+    const ua = String(window.navigator?.userAgent || '');
+    const isMobileOrTouch =
+      window.navigator?.standalone === true ||
+      /Mobi|Android|iPhone|iPad|iPod/i.test(ua) ||
+      (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+
+    const notificationPermission =
+      typeof window.Notification === 'function' ? window.Notification.permission : 'unsupported';
+
+    return evaluateBackgroundSsePolicy({
+      notificationSettings: state.notificationSettings || {},
+      notificationPermission,
+      hasSidecarToken: Boolean(SIDECAR_TOKEN),
+      isEmbeddedFrame,
+      isPrimaryAuxPort,
+      isCompactViewport,
+      isMobileOrTouch,
+    });
+  }
+
   function startFallbackPoll() {
     if (fallbackPollTimer || document.hidden || state.sseConnected) return;
     fallbackPollTimer = setInterval(() => {
@@ -3909,12 +4549,13 @@
   }
 
   function connectSse({ force = false } = {}) {
-    if (document.hidden) {
+    if (document.hidden && !shouldKeepBackgroundSseAlive()) {
       disconnectSse();
       return;
     }
 
     if (!force && eventSource && eventSource.readyState === EventSource.OPEN) {
+      ensureSseWatchdog();
       return;
     }
 
@@ -3958,9 +4599,9 @@
     eventSource.onerror = () => {
       state.sseConnected = false;
       renderConnectionStatus();
-      if (sseSuperseded || document.hidden) {
+      if (sseSuperseded || (document.hidden && !shouldKeepBackgroundSseAlive())) {
         disconnectSse();
-      } else {
+      } else if (!document.hidden) {
         startFallbackPoll();
       }
     };
@@ -3977,7 +4618,9 @@
       }
       sseSuperseded = true;
       disconnectSse();
-      startFallbackPoll();
+      if (!document.hidden) {
+        startFallbackPoll();
+      }
     });
 
     const eventNames = [
@@ -3989,6 +4632,7 @@
       'bot_deleted',
       'permission_request',
       'permission_resolved',
+      'notification_settings_updated',
       'local_settings_updated',
       'acp_proxy_updated',
       'theme_updated',
@@ -4044,16 +4688,29 @@
     state.messagesByThread = Object.create(null);
     state.loadedThreads.clear();
 
+    const wasBootstrapped = state.bootstrapped;
     const map = data.messagesByThread || {};
     Object.keys(map).forEach((tid) => {
       const list = Array.isArray(map[tid]) ? map[tid] : [];
-      state.messagesByThread[tid] = list.map((m) => ({
-        ...m,
-        threadId: tid,
-        meta: parseMeta(m.meta),
-      }));
+      state.messagesByThread[tid] = list.map((m) => {
+        if (!wasBootstrapped && m && m.id) {
+          state.notifiedMessageIds.add(m.id);
+        }
+        return {
+          ...m,
+          threadId: tid,
+          meta: parseMeta(m.meta),
+        };
+      });
       state.loadedThreads.add(tid);
     });
+
+    if (data.notificationSettings && typeof data.notificationSettings === 'object') {
+      state.notificationSettings = {
+        ...state.notificationSettings,
+        ...data.notificationSettings,
+      };
+    }
 
     state.cloudEngine = data.cloudEngine || (data.acpAvailable ? 'acp' : 'none');
     state.acpAvailable = Boolean(data.acpAvailable);
@@ -4109,7 +4766,10 @@
     state.pendingPermissions.clear();
     if (Array.isArray(data.pendingPermissions)) {
       data.pendingPermissions.forEach((perm) => {
-        if (perm && perm.id) state.pendingPermissions.set(perm.id, perm);
+        if (perm && perm.id) {
+          state.pendingPermissions.set(perm.id, perm);
+          if (!wasBootstrapped) state.notifiedPermIds.add(perm.id);
+        }
       });
     }
 
@@ -4130,6 +4790,10 @@
     }
 
     state.bootstrapped = true;
+    const active = getActiveEntity();
+    if (active && Number(active.unread) > 0 && isActivelyViewingThread(active.id)) {
+      markThreadRead(active.id, { render: false });
+    }
     applyStaticChromeTranslations();
     renderConnectionStatus();
     renderRoster();
@@ -4138,12 +4802,8 @@
     renderMessageFeed(scrollToBottom);
     renderPermissionDock();
     renderRunStatusBanner();
+    updateGlobalUnreadIndicators();
     ensureElapsedTicker();
-
-    const active = getActiveEntity();
-    if (active && Number(active.unread) > 0) {
-      markThreadRead(active.id);
-    }
   }
 
   let snapshotRefreshing = false;
@@ -4182,11 +4842,27 @@
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      disconnectSse();
       stopFallbackPoll();
+      if (shouldKeepBackgroundSseAlive()) {
+        stopSseWatchdog();
+      } else {
+        disconnectSse();
+      }
     } else if (state.bootstrapped) {
       refreshSnapshot();
       connectSse();
+      const active = getActiveEntity();
+      if (active && Number(active.unread) > 0 && isActivelyViewingThread(active.id)) {
+        markThreadRead(active.id);
+      }
+    }
+  });
+
+  window.addEventListener('focus', () => {
+    if (!state.bootstrapped) return;
+    const active = getActiveEntity();
+    if (active && Number(active.unread) > 0 && isActivelyViewingThread(active.id)) {
+      markThreadRead(active.id);
     }
   });
 

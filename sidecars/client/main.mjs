@@ -47,6 +47,29 @@ const WEB_DIR = path.join(__dirname, 'web');
 const ASSETS_DIR = path.resolve(__dirname, '..', '..', 'assets');
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const VALID_NOTIFICATION_SCOPES = new Set(['background_or_other', 'always', 'muted']);
+const DEFAULT_NOTIFICATION_SETTINGS = {
+  enabled: true,
+  sound: true,
+  desktop: true,
+  scope: 'background_or_other',
+  notifyOnPermission: true,
+};
+
+function normalizeNotificationSettings(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const scopeRaw = typeof src.scope === 'string' ? src.scope.trim().toLowerCase() : '';
+  return {
+    enabled: src.enabled === undefined ? DEFAULT_NOTIFICATION_SETTINGS.enabled : Boolean(src.enabled),
+    sound: src.sound === undefined ? DEFAULT_NOTIFICATION_SETTINGS.sound : Boolean(src.sound),
+    desktop: src.desktop === undefined ? DEFAULT_NOTIFICATION_SETTINGS.desktop : Boolean(src.desktop),
+    scope: VALID_NOTIFICATION_SCOPES.has(scopeRaw) ? scopeRaw : DEFAULT_NOTIFICATION_SETTINGS.scope,
+    notifyOnPermission:
+      src.notifyOnPermission === undefined
+        ? DEFAULT_NOTIFICATION_SETTINGS.notifyOnPermission
+        : Boolean(src.notifyOnPermission),
+  };
+}
 const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
 const TAILSCALE_HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.ts\.net(:\d+)?$/i;
 
@@ -397,6 +420,14 @@ export async function startServer(opts = {}) {
     }
   }
 
+  function getNotificationSettings() {
+    try {
+      return normalizeNotificationSettings(db.getSetting('notification_settings', null));
+    } catch {
+      return normalizeNotificationSettings(null);
+    }
+  }
+
   setAcpProxyConfigGetter(() => getAcpProxyConfig());
 
   function serializeLocalSettings(cfg) {
@@ -601,6 +632,7 @@ export async function startServer(opts = {}) {
           standaloneUrl: getStandaloneUrl(),
           sseClients: sseHub.clientCount(),
           uiTheme: db.getSetting('ui_theme', 'dark'),
+          notificationSettings: getNotificationSettings(),
           activeRunsCount: orchestrator.getActiveRuns().length,
           pendingPermissionsCount: orchestrator.getPendingPermissions().length,
         });
@@ -754,6 +786,30 @@ export async function startServer(opts = {}) {
         return;
       }
 
+      // GET /api/settings/notifications & PATCH /api/settings/notifications
+      if (pathname === '/api/settings/notifications') {
+        if (method === 'GET') {
+          sendJson(res, 200, getNotificationSettings());
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          if (body.scope !== undefined) {
+            const cleanScope = String(body.scope || '').trim().toLowerCase();
+            if (!VALID_NOTIFICATION_SCOPES.has(cleanScope)) {
+              sendJson(res, 400, { error: "scope must be 'background_or_other', 'always', or 'muted'" });
+              return;
+            }
+          }
+          const current = getNotificationSettings();
+          const next = normalizeNotificationSettings({ ...current, ...(body || {}) });
+          db.setSetting('notification_settings', next);
+          sseHub.broadcast('notification_settings_updated', next);
+          sendJson(res, 200, next);
+          return;
+        }
+      }
+
       // GET /api/local/models (and alias /api/omlx/models)
       if (method === 'GET' && (pathname === '/api/local/models' || pathname === '/api/omlx/models')) {
         const localModels = await listLocalModels({ config: getLocalLlmConfig() });
@@ -786,6 +842,7 @@ export async function startServer(opts = {}) {
           omlx: localLlm,
           uiLang: db.getSetting('ui_lang', null),
           uiTheme: db.getSetting('ui_theme', 'dark'),
+          notificationSettings: getNotificationSettings(),
           mockEngine,
           standaloneUrl: getStandaloneUrl(),
           activeRuns: orchestrator.getActiveRuns(),
