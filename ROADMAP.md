@@ -18,15 +18,16 @@ These core constraints apply across all milestones:
 
 ## Milestones
 
-### v0.2.x — Core Workbench & Remote PWA Stability *(Shipped & Wrapping Up)*
+### v0.2.x — Core Workbench & Remote PWA Stability *(Shipped)*
 
 - [x] **v0.2.0 / v0.2.1** — Telegram-style multi-agent IM workbench inside Antigravity Aux Pane & standalone `:8790` window; warm resident Official ACP reuse, Chief dynamic specialist creation & parallel delegation, manual group chats (`@mention`), local OpenAI-compatible models (`oMLX` / `LM Studio` / `Ollama`), file/clipboard image attachments, Light/Dark themes, custom avatars, and bilingual UI (`EN / 中文`).
 - [x] **v0.2.2** — Tailscale Serve HTTPS (`--https=8790`), iOS/macOS standalone PWA support, SSE `clientId` deduplication & mobile anti-stall watchdog, Safari `Load failed` idempotent retry, Chief `Tone & Guidelines` injection, and global **ACP Upstream Proxy** settings (`Auto / Direct / Custom`).
-- [ ] **v0.2.3** *(In Progress — Stability Consolidation)*:
+- [x] **v0.2.3** — Stability consolidation & live UX polish:
   - [x] ACP `session/cancel` drain barrier & stable `bot.id` queue serialization (#3)
   - [x] Separate model-stream vs. active-tool idle watchdog (`toolIdleTimeoutMs`) (#4)
   - [x] Stabilized test timing & Windows mock ACP E2E support (#5)
-  - [ ] Per-thread message serialization, long-turn resilience with `partialProgress` resume, pre-side-effect ACP auto-respawn, and restart recovery notices (#6 / #7)
+  - [x] Per-thread message serialization, long-turn resilience with `partialProgress` resume, pre-side-effect ACP auto-respawn, dead-session Evict-then-Rehydrate, and restart recovery notices (#6 / #7)
+  - [x] Live roster activity indicators, newest-message ordering (`last_message_at`), zero-flicker unread badges, Web Audio chimes, and dual Web/Plugin alerts (#9)
 
 ---
 

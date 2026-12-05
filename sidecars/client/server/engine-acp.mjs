@@ -856,7 +856,7 @@ function rejectAllPending(err) {
           },
           clientInfo: {
             name: 'agy-bot-acp',
-            version: '0.2.2',
+            version: '0.2.3',
           },
         },
         20000

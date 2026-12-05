@@ -18,15 +18,16 @@
 
 ## 分阶段里程碑
 
-### v0.2.x — 核心工作台与远程 PWA 稳定性（已上线 & 收尾中）
+### v0.2.x — 核心工作台与远程 PWA 稳定性（已发布）
 
 - [x] **v0.2.0 / v0.2.1** — Antigravity Aux Pane 与独立 `:8790` 大窗 Telegram 风格多智能体工作台；官方 ACP 热复用、Chief 动态建专员与并行派活、手动群聊（`@mention`）、本机 OpenAI 兼容端点（`oMLX` / `LM Studio` / `Ollama`）、文件与剪贴板贴图、明暗双主题、自定义头像与中英双语。
 - [x] **v0.2.2** — Tailscale Serve HTTPS（`--https=8790`）、iOS/macOS 独立 PWA、SSE `clientId` 去重与移动端防断连看门狗、Safari `Load failed` 幂等重试、Chief `Tone & Guidelines` 提示词注入，以及全局 **ACP 上游代理**设置（`自动检测 / 直连 / 自定义`）。
-- [ ] **v0.2.3**（进行中 — 稳定性收口）：
+- [x] **v0.2.3** — 稳定性收口与实时交互增强：
   - [x] ACP `session/cancel` 排空屏障与稳定的 `bot.id` 队列键（#3）
   - [x] 区分模型流式卡死与慢工具执行的双阶段看门狗 `toolIdleTimeoutMs`（#4）
   - [x] 测试日志轮询防抖与 Windows 端模拟 ACP 集成测试兼容（#5）
-  - [ ] 同线程消息串行队列、长任务进度驱动与 `partialProgress` 断点恢复、无副作用断管自动重连、重启恢复提示（#6 / #7）
+  - [x] 同线程消息串行队列、长任务进度驱动与 `partialProgress` 断点恢复、无副作用断管自动重连、死会话无损恢复与重启恢复提示（#6 / #7）
+  - [x] 列表实时活动状态灯、最新消息倒序置顶（`last_message_at`）、零闪烁未读角标、Web Audio 提示音与双端通知提醒（#9）
 
 ---
 

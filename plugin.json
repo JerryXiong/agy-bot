@@ -1,7 +1,7 @@
 {
   "name": "agy-bot",
   "displayName": "Agy Bot",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Multi-agent IM workbench inside Antigravity powered by Official ACP (agy acp --stdio) and local OpenAI-compatible LLMs (oMLX, LM Studio, Ollama), featuring a Chief orchestrator, dynamic specialist bots, manual group chats, and SQLite persistence.",
   "logo": "assets/logo.svg",
   "author": {
