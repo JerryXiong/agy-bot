@@ -647,6 +647,7 @@ a {
 .compact-back-btn {
   display: none;
   flex-shrink: 0;
+  position: relative;
 }
 
 .header-avatar {
@@ -3006,4 +3007,389 @@ a {
 
 .local-endpoint-status.ok {
   color: var(--green);
+}
+
+/* Roster Item Live Replying Ring, Typing Dots & Unread Indicators */
+.roster-avatar-wrap {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.roster-avatar-ring {
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.roster-item.is-replying .roster-avatar-ring {
+  opacity: 1;
+  border-top-color: var(--accent);
+  border-right-color: var(--accent-border);
+  animation: agyRosterSpin 1s linear infinite;
+}
+
+.roster-item.is-pending-perm .roster-avatar-ring {
+  opacity: 1;
+  border-color: var(--amber);
+  animation: agyRosterPulse 1.4s ease-in-out infinite;
+}
+
+.roster-item.active.is-replying .roster-avatar-ring {
+  border-top-color: #FFFFFF;
+  border-right-color: rgba(255, 255, 255, 0.45);
+}
+
+.roster-unread-dot,
+.roster-perm-dot {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid var(--bg-sidebar);
+  pointer-events: none;
+}
+
+.roster-unread-dot {
+  background: var(--accent);
+}
+
+.roster-perm-dot {
+  background: var(--amber);
+  animation: agyRosterPulse 1.3s ease-in-out infinite;
+}
+
+.roster-item.active .roster-unread-dot {
+  border-color: var(--bg-active);
+  background: #FFFFFF;
+}
+
+.roster-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.roster-typing-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+}
+
+.roster-item.active .roster-typing-preview {
+  color: rgba(255, 255, 255, 0.94);
+}
+
+.roster-typing-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.typing-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.typing-dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: agyTypingBounce 1.1s ease-in-out infinite;
+}
+
+.typing-dots span:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.typing-dots span:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+.roster-perm-waiting {
+  color: var(--amber);
+  font-weight: 500;
+}
+
+.roster-item.active .roster-perm-waiting {
+  color: var(--amber-text);
+}
+
+.roster-perm-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--amber);
+  color: var(--text-on-accent);
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.roster-queue-pill {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+}
+
+.roster-item.active .roster-queue-pill {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.34);
+  color: #FFFFFF;
+}
+
+.roster-item.is-fresh-reply {
+  animation: agyFreshHighlight 1.35s ease-out;
+}
+
+.unread-pill.is-pop {
+  animation: agyBadgePop 0.32s cubic-bezier(0.22, 1.28, 0.36, 1);
+}
+
+/* Notification Bell & Popover (Desktop + Plugin Aux Pane) */
+.notif-toggle-btn .notif-icon-off {
+  display: none;
+}
+
+.notif-toggle-btn.is-muted {
+  color: var(--text-muted);
+}
+
+.notif-toggle-btn.is-muted .notif-icon-on {
+  display: none;
+}
+
+.notif-toggle-btn.is-muted .notif-icon-off {
+  display: block;
+}
+
+.notif-settings-popover {
+  position: absolute;
+  top: 48px;
+  left: 10px;
+  right: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow-popover);
+  padding: 10px 11px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.notif-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.notif-test-btn {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+}
+
+.notif-test-btn:hover {
+  background: var(--accent-hover);
+}
+
+.notif-toggle-row {
+  padding: 2px 0;
+}
+
+.notif-desktop-hint {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: -4px;
+  padding-left: 22px;
+}
+
+.notif-scope-field {
+  margin-top: 2px;
+}
+
+/* Plugin Aux Pane Compact Back Button Unread & Running Indicators */
+.compact-back-badge {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--bg-sidebar);
+}
+
+.compact-back-live-dot {
+  position: absolute;
+  bottom: 1px;
+  right: 1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+}
+
+.compact-back-live-dot.is-running {
+  animation: agyRosterPulse 1.2s ease-in-out infinite;
+}
+
+.compact-back-live-dot.is-perm {
+  background: var(--amber);
+  animation: agyRosterPulse 1s ease-in-out infinite;
+}
+
+/* Dual-End Clickable In-App Notification Banner Stack */
+.in-app-notif-stack {
+  position: absolute;
+  top: 60px;
+  right: 14px;
+  width: min(320px, calc(100% - 28px));
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  z-index: 28;
+  pointer-events: none;
+}
+
+.in-app-notif-banner {
+  pointer-events: auto;
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent-border);
+  box-shadow: var(--shadow-popover);
+  color: var(--text-primary);
+  animation: agyBannerIn 0.22s ease-out;
+}
+
+.in-app-notif-banner:hover {
+  background: var(--bg-sidebar-hover);
+}
+
+.in-app-notif-banner.is-perm {
+  border-color: var(--amber-border);
+}
+
+.in-app-notif-avatar {
+  flex-shrink: 0;
+  display: inline-flex;
+}
+
+.in-app-notif-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.in-app-notif-title {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.in-app-notif-banner.is-perm .in-app-notif-title {
+  color: var(--amber);
+}
+
+.in-app-notif-text {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.in-app-notif-action {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+@keyframes agyRosterSpin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes agyRosterPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.95); }
+}
+
+@keyframes agyTypingBounce {
+  0%, 80%, 100% { opacity: 0.35; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-2.5px); }
+}
+
+@keyframes agyFreshHighlight {
+  0% { background: var(--accent-hover); }
+  100% { background: transparent; }
+}
+
+@keyframes agyBadgePop {
+  0% { transform: scale(0.5); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+@keyframes agyBannerIn {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .roster-item.is-replying .roster-avatar-ring,
+  .roster-item.is-pending-perm .roster-avatar-ring,
+  .roster-perm-dot,
+  .typing-dots span,
+  .roster-item.is-fresh-reply,
+  .unread-pill.is-pop,
+  .compact-back-live-dot.is-running,
+  .compact-back-live-dot.is-perm,
+  .in-app-notif-banner {
+    animation: none !important;
+  }
 }

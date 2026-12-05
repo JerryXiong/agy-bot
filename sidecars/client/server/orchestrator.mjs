@@ -525,6 +525,7 @@ export function createOrchestrator({
       if (updatePreview) {
         patch.lastTime = time;
         patch.lastPreview = previewOverride ?? previewText(msgInput.text);
+        patch.lastMessageAt = message.createdAt || new Date().toISOString();
       }
       if (incrementUnread) {
         patch.unread = (Number(entity.unread) || 0) + 1;
@@ -1177,7 +1178,7 @@ export function createOrchestrator({
           ...(synthesisReasoning ? { reasoning: synthesisReasoning } : {}),
         },
       },
-      { incrementUnread: false, updatePreview: true }
+      { incrementUnread: true, updatePreview: true }
     );
 
     if (dispatchRunId && typeof db.updateDispatchRun === 'function') {
@@ -1275,7 +1276,7 @@ export function createOrchestrator({
             ...(reasoningMeta ? { reasoning: reasoningMeta } : {}),
           },
         },
-        { incrementUnread: false, updatePreview: true }
+        { incrementUnread: true, updatePreview: true }
       );
       return;
     }
@@ -1301,7 +1302,7 @@ export function createOrchestrator({
         text: visibleText || (isZh ? '收到。' : 'Done.'),
         meta: reasoningMeta ? { reasoning: reasoningMeta } : {},
       },
-      { incrementUnread: false, updatePreview: true }
+      { incrementUnread: true, updatePreview: true }
     );
   }
 
@@ -1322,7 +1323,7 @@ export function createOrchestrator({
           type: 'text',
           text: replyText,
         },
-        { incrementUnread: false, updatePreview: true }
+        { incrementUnread: true, updatePreview: true }
       );
       return;
     }
@@ -1380,7 +1381,7 @@ export function createOrchestrator({
         meta: reasoningMeta ? { reasoning: reasoningMeta } : {},
         time,
       },
-      { incrementUnread: false, updatePreview: true }
+      { incrementUnread: true, updatePreview: true }
     );
   }
 
@@ -1469,7 +1470,7 @@ export function createOrchestrator({
           meta: responderReasoning ? { reasoning: responderReasoning } : {},
         },
         {
-          incrementUnread: false,
+          incrementUnread: true,
           updatePreview: true,
           previewOverride: `${responder.name}: ${previewText(replyText, 44)}`,
         }
@@ -1680,7 +1681,7 @@ export function createOrchestrator({
             text: errorText,
             meta: { error: true, partialProgress: err?.partialProgress || null },
           },
-          { incrementUnread: false, updatePreview: true }
+          { incrementUnread: true, updatePreview: true }
         );
 
         finalizeRun(run, { status: 'error', label: '' });

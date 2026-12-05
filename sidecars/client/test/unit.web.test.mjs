@@ -116,6 +116,11 @@ test('web/index.html, web/app.js, and web/styles.css share consistent IDs and CS
     'preset-pill',
     'local-endpoint-status',
     'permission-card',
+    'roster-avatar-wrap',
+    'typing-dots',
+    'notif-settings-popover',
+    'compact-back-badge',
+    'in-app-notif-banner',
     'media-lightbox',
     'msg-image-card',
     'routing-trace-box',
@@ -139,6 +144,8 @@ test('web/index.html, web/app.js, and web/styles.css share consistent IDs and CS
   assert.ok(appJs.includes('agyConversationId'));
   assert.ok(appJs.includes('terminalRunIds'));
   assert.ok(appJs.includes('markRunTerminal'));
+  assert.ok(appJs.includes('notification_settings_updated'));
+  assert.ok(appJs.includes('/api/settings/notifications'));
 });
 
 test('plugin manifests and codebase contain zero hardcoded secrets or personal traces', async () => {

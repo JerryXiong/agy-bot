@@ -98,6 +98,7 @@ function rowToEntity(row) {
     unread: Number(row.unread || 0),
     lastTime: row.last_time || '',
     lastPreview: row.last_preview || '',
+    lastMessageAt: row.last_message_at || row.created_at || '',
     engine: normalizeEngineKind(row.engine),
     model: row.model || 'gemini-4-hydrogen-high',
     tone: row.tone || '',
@@ -167,6 +168,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
       unread INTEGER NOT NULL DEFAULT 0,
       last_time TEXT NOT NULL DEFAULT '',
       last_preview TEXT NOT NULL DEFAULT '',
+      last_message_at TEXT NOT NULL DEFAULT '',
       engine TEXT NOT NULL DEFAULT 'acp',
       model TEXT NOT NULL DEFAULT 'gemini-4-hydrogen-high',
       tone TEXT NOT NULL DEFAULT '',
@@ -229,6 +231,17 @@ export function createDatabase(dataDir = resolveDataDir()) {
   if (!botCols.some((c) => c.name === 'avatar_url')) {
     db.exec("ALTER TABLE bots ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
   }
+  if (!botCols.some((c) => c.name === 'last_message_at')) {
+    db.exec("ALTER TABLE bots ADD COLUMN last_message_at TEXT NOT NULL DEFAULT ''");
+    db.exec(`
+      UPDATE bots
+      SET last_message_at = COALESCE(
+        (SELECT MAX(created_at) FROM messages WHERE messages.thread_id = bots.id),
+        created_at
+      )
+      WHERE last_message_at = ''
+    `);
+  }
 
   // Heal stale auto-generated group role/subtitle counts on startup (preserving custom descriptions).
   const existingGroups = db.prepare("SELECT id, role, subtitle, members_json FROM bots WHERE kind = 'group'").all();
@@ -248,6 +261,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
     ORDER BY
       pinned DESC,
       CASE kind WHEN 'chief' THEN 0 WHEN 'bot' THEN 1 ELSE 2 END ASC,
+      COALESCE(NULLIF(last_message_at, ''), created_at) DESC,
       sort_order ASC,
       created_at ASC
   `);
@@ -255,12 +269,12 @@ export function createDatabase(dataDir = resolveDataDir()) {
   const stmtInsertBot = db.prepare(`
     INSERT INTO bots (
       id, kind, name, short, role, subtitle, color, bg1, bg2, avatar_url,
-      pinned, unread, last_time, last_preview, engine, model, tone,
+      pinned, unread, last_time, last_preview, last_message_at, engine, model, tone,
       sandbox, skills_json, keywords, members_json, agy_conversation_id,
       custom, sort_order, created_at
     ) VALUES (
       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-      ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?,
       ?, ?, ?
     )
@@ -276,7 +290,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
   `);
   const stmtGetMessage = db.prepare('SELECT * FROM messages WHERE id = ?');
   const stmtUpdateThreadPreview = db.prepare(
-    'UPDATE bots SET last_time = ?, last_preview = ? WHERE id = ?'
+    'UPDATE bots SET last_time = ?, last_preview = ?, last_message_at = ? WHERE id = ?'
   );
   const stmtIncrementUnread = db.prepare(
     'UPDATE bots SET unread = unread + 1 WHERE id = ?'
@@ -323,6 +337,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
           Number(bot.unread || 0),
           bot.lastTime || nowHHMM(),
           bot.lastPreview || '',
+          bot.lastMessageAt || createdAt,
           normalizeEngineKind(bot.engine),
           bot.model || 'gemini-4-neon-high',
           bot.tone || '',
@@ -465,6 +480,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
       Number(input.unread ?? 0),
       time,
       input.lastPreview || (kind === 'group' ? `${cleanName} created` : `${cleanName} ready`),
+      input.lastMessageAt || createdAt,
       cleanEngine,
       cleanModel,
       String(input.tone || '').trim(),
@@ -520,6 +536,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
       ['avatarUrl', 'avatar_url'],
       ['lastTime', 'last_time'],
       ['lastPreview', 'last_preview'],
+      ['lastMessageAt', 'last_message_at'],
       ['model', 'model'],
       ['tone', 'tone'],
       ['keywords', 'keywords'],
@@ -695,7 +712,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
           preview = formatPreview(`${sender.name}: ${text}`);
         }
       }
-      stmtUpdateThreadPreview.run(time, preview, String(input.threadId));
+      stmtUpdateThreadPreview.run(time, preview, createdAt, String(input.threadId));
     }
 
     if (input.incrementUnread) {

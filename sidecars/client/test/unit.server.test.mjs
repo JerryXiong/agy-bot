@@ -22,6 +22,10 @@ import {
 } from '../server/prompts.mjs';
 import { createDatabase, normalizeEngineKind } from '../server/db.mjs';
 import { createOrchestrator, parseActionBlocks, parseCreateBotIntent } from '../server/orchestrator.mjs';
+<<<<<<< HEAD
+=======
+import { startServer } from '../main.mjs';
+>>>>>>> d1e3d91 (feat(notifications): add live roster indicators, time ordering, sound chimes, and dual web/plugin alerts)
 import {
   buildAcpChildEnv,
   createAcpClient,
@@ -1350,6 +1354,135 @@ test('orchestrator.mjs serializes rapid concurrent turns on the same thread and 
   }
 });
 
+test('db.mjs migrates legacy bots lacking last_message_at and orders specialists newest-first while keeping Chief pinned first', async () => {
+  const dir = await createTempDir('agy-bot-legacy-lastmsg-');
+  const dbPath = path.join(dir, 'agy-bot.db');
+  try {
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec(`
+      CREATE TABLE bots (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL DEFAULT 'bot',
+        name TEXT NOT NULL,
+        short TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT '',
+        subtitle TEXT NOT NULL DEFAULT '',
+        color TEXT NOT NULL DEFAULT '#5EB5F7',
+        bg1 TEXT NOT NULL DEFAULT '#1E3A5F',
+        bg2 TEXT NOT NULL DEFAULT '#0F223A',
+        pinned INTEGER NOT NULL DEFAULT 0,
+        unread INTEGER NOT NULL DEFAULT 0,
+        last_time TEXT NOT NULL DEFAULT '',
+        last_preview TEXT NOT NULL DEFAULT '',
+        engine TEXT NOT NULL DEFAULT 'acp',
+        model TEXT NOT NULL DEFAULT 'gemini-4-hydrogen-high',
+        tone TEXT NOT NULL DEFAULT '',
+        sandbox INTEGER NOT NULL DEFAULT 1,
+        skills_json TEXT NOT NULL DEFAULT '[]',
+        keywords TEXT NOT NULL DEFAULT '',
+        members_json TEXT NOT NULL DEFAULT '[]',
+        agy_conversation_id TEXT,
+        custom INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 100,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        sender_id TEXT,
+        type TEXT NOT NULL DEFAULT 'text',
+        text TEXT NOT NULL DEFAULT '',
+        meta_json TEXT,
+        time TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO bots (id, kind, name, short, pinned, created_at) VALUES
+        ('chief', 'chief', 'Chief', 'CH', 1, '2026-12-01T00:00:00.000Z'),
+        ('alpha', 'bot', 'Alpha', 'AL', 0, '2026-12-01T01:00:00.000Z'),
+        ('beta', 'bot', 'Beta', 'BE', 0, '2026-12-01T02:00:00.000Z');
+      INSERT INTO messages (id, thread_id, role, text, time, created_at) VALUES
+        ('m_alpha', 'alpha', 'bot', 'Alpha latest reply', '10:00', '2026-12-02T10:00:00.000Z');
+    `);
+    legacy.close();
+
+    const db = createDatabase(dir);
+    try {
+      const migratedAlpha = db.getEntity('alpha');
+      assert.equal(migratedAlpha.lastMessageAt, '2026-12-02T10:00:00.000Z');
+
+      // Alpha has newer message than Beta so Alpha sorts before Beta; Chief stays pinned first
+      let orderedBots = db.listEntities().filter((e) => e.kind !== 'group').map((e) => e.id);
+      assert.deepEqual(orderedBots, ['chief', 'alpha', 'beta']);
+
+      // New message on Beta bumps Beta above Alpha
+      db.addMessage({
+        threadId: 'beta',
+        role: 'bot',
+        senderId: 'beta',
+        text: 'Beta fresh reply',
+        time: '11:00',
+        createdAt: '2026-12-03T11:00:00.000Z',
+        incrementUnread: true,
+      });
+      orderedBots = db.listEntities().filter((e) => e.kind !== 'group').map((e) => e.id);
+      assert.deepEqual(orderedBots, ['chief', 'beta', 'alpha']);
+      assert.equal(db.getEntity('beta').unread, 1);
+    } finally {
+      db.close();
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('orchestrator.mjs increments unread and updates lastMessageAt on Chief, specialist, and group terminal replies', async () => {
+  const dir = await createTempDir('agy-bot-unread-replies-');
+  let db = null;
+  try {
+    db = createDatabase(dir);
+    db.createBot({
+      id: 'spec-one',
+      name: 'Spec One',
+      engine: 'acp',
+      model: 'gemini-4-hydrogen-high',
+    });
+    const sseEvents = [];
+    const orch = createOrchestrator({
+      db,
+      dataDir: dir,
+      sseHub: { broadcast: (event, payload) => sseEvents.push({ event, payload }) },
+      mockEngine: true,
+    });
+
+    // Direct specialist reply increments unread
+    const specLaunch = orch.handleUserMessage('spec-one', 'hello specialist');
+    for (let i = 0; i < 40 && !sseEvents.some((e) => e.event === 'run_status' && e.payload.runId === specLaunch.runId && e.payload.status === 'done'); i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(db.getEntity('spec-one').unread, 1);
+    assert.ok(db.getEntity('spec-one').lastMessageAt);
+
+    // Chief direct reply increments unread (user message did not double-increment)
+    const chiefLaunch = orch.handleUserMessage('chief', 'hello chief directly');
+    for (let i = 0; i < 40 && !sseEvents.some((e) => e.event === 'run_status' && e.payload.runId === chiefLaunch.runId && e.payload.status === 'done'); i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.ok(db.getEntity('chief').unread >= 1);
+
+    // Group reply increments group unread
+    const grp = db.createGroup({ name: 'Test Group', members: ['chief', 'spec-one'] });
+    const grpLaunch = orch.handleUserMessage(grp.id, '@spec-one check status');
+    for (let i = 0; i < 40 && !sseEvents.some((e) => e.event === 'run_status' && e.payload.runId === grpLaunch.runId && e.payload.status === 'done'); i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(db.getEntity(grp.id).unread, 1);
+  } finally {
+    try { db?.close?.(); } catch {}
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
 test('engine-acp.mjs evicts dead sessions and uses Evict-then-Rehydrate (session/resume before session/new fallback)', async () => {
   const tmpDir = await createTempDir('agy-bot-acp-dead-sess-');
   const mockAcpBin = path.join(tmpDir, 'mock-acp-dead-sess.mjs');
@@ -1993,5 +2126,60 @@ process.stdin.on('data', (chunk) => {
     await client2.close();
     await client3.close();
     await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('HTTP notification settings endpoints expose defaults, validate scope, and persist updates', async () => {
+  const dir = await createTempDir('agy-bot-http-notifs-');
+  const srv = await startServer({
+    port: 0,
+    standalonePort: 0,
+    dataDir: dir,
+    mockEngine: true,
+  });
+
+  try {
+    const bootRes = await fetch(`${srv.url}api/bootstrap`);
+    assert.equal(bootRes.status, 200);
+    const boot = await bootRes.json();
+    assert.deepEqual(boot.notificationSettings, {
+      enabled: true,
+      sound: true,
+      desktop: true,
+      scope: 'background_or_other',
+      notifyOnPermission: true,
+    });
+
+    const getRes = await fetch(`${srv.url}api/settings/notifications`);
+    assert.equal(getRes.status, 200);
+    assert.equal((await getRes.json()).scope, 'background_or_other');
+
+    const badPatch = await fetch(`${srv.url}api/settings/notifications`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope: 'everywhere' }),
+    });
+    assert.equal(badPatch.status, 400);
+
+    const goodPatch = await fetch(`${srv.url}api/settings/notifications`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sound: false, scope: 'always', notifyOnPermission: false }),
+    });
+    assert.equal(goodPatch.status, 200);
+    const updated = await goodPatch.json();
+    assert.deepEqual(updated, {
+      enabled: true,
+      sound: false,
+      desktop: true,
+      scope: 'always',
+      notifyOnPermission: false,
+    });
+
+    const getAfter = await fetch(`${srv.url}api/settings/notifications`);
+    assert.deepEqual(await getAfter.json(), updated);
+  } finally {
+    await srv.close();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
