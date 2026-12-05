@@ -22,10 +22,7 @@ import {
 } from '../server/prompts.mjs';
 import { createDatabase, normalizeEngineKind } from '../server/db.mjs';
 import { createOrchestrator, parseActionBlocks, parseCreateBotIntent } from '../server/orchestrator.mjs';
-<<<<<<< HEAD
-=======
 import { startServer } from '../main.mjs';
->>>>>>> d1e3d91 (feat(notifications): add live roster indicators, time ordering, sound chimes, and dual web/plugin alerts)
 import {
   buildAcpChildEnv,
   createAcpClient,
@@ -1416,7 +1413,7 @@ test('db.mjs migrates legacy bots lacking last_message_at and orders specialists
       assert.deepEqual(orderedBots, ['chief', 'alpha', 'beta']);
 
       // New message on Beta bumps Beta above Alpha
-      db.addMessage({
+      const betaMsg = db.addMessage({
         threadId: 'beta',
         role: 'bot',
         senderId: 'beta',
@@ -1428,6 +1425,11 @@ test('db.mjs migrates legacy bots lacking last_message_at and orders specialists
       orderedBots = db.listEntities().filter((e) => e.kind !== 'group').map((e) => e.id);
       assert.deepEqual(orderedBots, ['chief', 'beta', 'alpha']);
       assert.equal(db.getEntity('beta').unread, 1);
+
+      db.updateMessage(betaMsg.id, { text: 'Beta edited reply' });
+      const betaAfterEdit = db.getEntity('beta');
+      assert.equal(betaAfterEdit.lastPreview, 'Beta edited reply');
+      assert.equal(betaAfterEdit.lastMessageAt, '2026-12-03T11:00:00.000Z');
     } finally {
       db.close();
     }

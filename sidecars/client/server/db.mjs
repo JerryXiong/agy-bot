@@ -782,6 +782,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
         stmtUpdateThreadPreview.run(
           updated.time || nowHHMM(),
           formatPreview(updated.text),
+          updated.createdAt || new Date().toISOString(),
           updated.threadId
         );
       }

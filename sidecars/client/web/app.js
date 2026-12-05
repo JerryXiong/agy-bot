@@ -101,6 +101,8 @@
     freshReplyThreads: new Map(),
     notifiedMessageIds: new Set(),
     notifiedPermIds: new Set(),
+    pendingReadThreads: new Set(),
+    recheckReadThreads: new Set(),
     mockEngine: false,
     standaloneUrl: null,
     acpProxy: {
@@ -1436,6 +1438,19 @@
     return true;
   }
 
+  function computeDisplayedUnread(entity, { isActivelyViewing = false, pendingRead = false } = {}) {
+    if (!entity || isActivelyViewing || pendingRead) return 0;
+    return Math.max(0, Number(entity.unread) || 0);
+  }
+
+  function getDisplayedUnreadCount(entity) {
+    if (!entity || !entity.id) return 0;
+    return computeDisplayedUnread(entity, {
+      isActivelyViewing: isActivelyViewingThread(entity.id),
+      pendingRead: state.pendingReadThreads.has(entity.id),
+    });
+  }
+
   function unlockAudioContext() {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return null;
@@ -1565,7 +1580,7 @@
   function updateGlobalUnreadIndicators() {
     let totalUnread = 0;
     for (const ent of state.entities) {
-      totalUnread += Number(ent.unread || 0);
+      totalUnread += getDisplayedUnreadCount(ent);
     }
     const anyPendingPerm = state.pendingPermissions.size > 0;
     const anyRunning = state.activeRuns.size > 0;
@@ -1624,6 +1639,10 @@
       });
       if (saved && typeof saved === 'object') {
         state.notificationSettings = saved;
+      }
+      if (document.hidden && !shouldKeepBackgroundSseAlive()) {
+        disconnectSse();
+        stopFallbackPoll();
       }
       updateGlobalUnreadIndicators();
       if (notifSettingsPopoverEl && !notifSettingsPopoverEl.classList.contains('hidden')) {
@@ -1729,16 +1748,35 @@
     }
   });
 
-  async function markThreadRead(id) {
+  async function markThreadRead(id, { render = true, force = false } = {}) {
     const target = getEntity(id);
-    if (!target || !(Number(target.unread) > 0)) return;
+    if (!target || (!force && !(Number(target.unread) > 0))) return;
+    if (state.pendingReadThreads.has(id)) {
+      state.recheckReadThreads.add(id);
+      target.unread = 0;
+      return;
+    }
+    state.pendingReadThreads.add(id);
     target.unread = 0;
-    renderRoster();
-    updateGlobalUnreadIndicators();
+    if (render) {
+      renderRoster();
+      updateGlobalUnreadIndicators();
+    }
     try {
       await apiFetch(`/api/threads/${encodeURIComponent(id)}/read`, { method: 'POST' });
     } catch {
       // Non-fatal
+    } finally {
+      state.pendingReadThreads.delete(id);
+      const needsRecheck = state.recheckReadThreads.delete(id);
+      const latest = getEntity(id);
+      const hasFreshUnread = Boolean(latest && Number(latest.unread) > 0);
+      if (needsRecheck || (hasFreshUnread && isActivelyViewingThread(id))) {
+        markThreadRead(id, { render: false, force: true });
+      } else {
+        syncRosterLiveIndicators();
+        updateGlobalUnreadIndicators();
+      }
     }
   }
 
@@ -1764,7 +1802,7 @@
     messengerShell.classList.remove('roster-open');
 
     if (Number(target.unread) > 0) {
-      markThreadRead(id);
+      markThreadRead(id, { render: false });
     }
 
     renderRoster();
@@ -1832,7 +1870,7 @@
 
   function buildRosterBottomHtml(entity, live, preview) {
     const canDelete = entity.kind !== 'chief' && entity.id !== 'chief';
-    const unread = Number(entity.unread) || 0;
+    const unread = getDisplayedUnreadCount(entity);
     const isFresh = (state.freshReplyThreads.get(entity.id) || 0) > Date.now();
 
     let previewHtml;
@@ -1871,7 +1909,7 @@
       const entity = entityId ? getEntity(entityId) : null;
       if (!entity) return;
       const live = getRosterItemLiveState(entity.id);
-      const unread = Number(entity.unread) || 0;
+      const unread = getDisplayedUnreadCount(entity);
       const isFresh = (state.freshReplyThreads.get(entity.id) || 0) > now;
 
       row.classList.toggle('is-replying', live.mode === 'running');
@@ -1951,7 +1989,7 @@
       }
       items.forEach((entity) => {
         const row = document.createElement('div');
-        const unread = Number(entity.unread) || 0;
+        const unread = getDisplayedUnreadCount(entity);
         const live = getRosterItemLiveState(entity.id);
         const isFresh = (state.freshReplyThreads.get(entity.id) || 0) > now;
         const classes = ['roster-item'];
@@ -2053,6 +2091,7 @@
       renderChatHeader();
     }
     renderRoster();
+    updateGlobalUnreadIndicators();
     if (state.inspectorOpen) renderInspector();
   }
 
@@ -4150,6 +4189,10 @@
 
     if (eventName === 'notification_settings_updated') {
       state.notificationSettings = { ...(state.notificationSettings || {}), ...payload };
+      if (document.hidden && !shouldKeepBackgroundSseAlive()) {
+        disconnectSse();
+        stopFallbackPoll();
+      }
       updateGlobalUnreadIndicators();
       if (notifSettingsPopoverEl && !notifSettingsPopoverEl.classList.contains('hidden')) {
         renderNotifSettingsPopover();
@@ -4196,8 +4239,10 @@
           const oldest = state.notifiedMessageIds.values().next().value;
           if (oldest) state.notifiedMessageIds.delete(oldest);
         }
-        state.freshReplyThreads.set(threadId, Date.now() + 1400);
-        scheduleFreshReplyCleanup();
+        if (!isActivelyViewingThread(threadId)) {
+          state.freshReplyThreads.set(threadId, Date.now() + 1400);
+          scheduleFreshReplyCleanup();
+        }
 
         const sender = msg.senderId ? getEntity(msg.senderId) || entity : entity;
         const senderName =
@@ -4214,7 +4259,7 @@
       }
 
       if (isActivelyViewingThread(threadId) && entity && Number(entity.unread) > 0) {
-        markThreadRead(threadId);
+        markThreadRead(threadId, { render: false });
       }
 
       renderRoster();
@@ -4241,7 +4286,7 @@
       upsertEntity(entity);
 
       if (isActivelyViewingThread(entity.id) && Number(entity.unread) > 0) {
-        markThreadRead(entity.id);
+        markThreadRead(entity.id, { render: false });
       }
 
       renderRoster();
@@ -4423,15 +4468,79 @@
     }
   }
 
+  function evaluateBackgroundSsePolicy({
+    notificationSettings = {},
+    notificationPermission = 'unsupported',
+    hasSidecarToken = false,
+    isEmbeddedFrame = false,
+    isPrimaryAuxPort = false,
+    isCompactViewport = false,
+    isMobileOrTouch = false,
+  } = {}) {
+    if (
+      notificationSettings.enabled === false ||
+      notificationSettings.scope === 'muted' ||
+      notificationSettings.desktop === false
+    ) {
+      return false;
+    }
+    if (notificationPermission !== 'granted') {
+      return false;
+    }
+    if (hasSidecarToken || isEmbeddedFrame || isPrimaryAuxPort || isCompactViewport || isMobileOrTouch) {
+      return false;
+    }
+    return true;
+  }
+
   function shouldKeepBackgroundSseAlive() {
-    const cfg = state.notificationSettings || {};
-    return cfg.enabled !== false && cfg.scope !== 'muted';
+    let isEmbeddedFrame = false;
+    try {
+      isEmbeddedFrame = window.self !== window.top;
+    } catch {
+      isEmbeddedFrame = true;
+    }
+
+    let isPrimaryAuxPort = false;
+    if (state.standaloneUrl) {
+      try {
+        const host = window.location.hostname;
+        const isLoopbackPage = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+        const targetPort = new URL(state.standaloneUrl).port;
+        isPrimaryAuxPort = isLoopbackPage && window.location.port !== targetPort;
+      } catch {
+        isPrimaryAuxPort = false;
+      }
+    }
+
+    const isCompactViewport =
+      (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 720px)').matches) ||
+      (typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= 720);
+
+    const ua = String(window.navigator?.userAgent || '');
+    const isMobileOrTouch =
+      window.navigator?.standalone === true ||
+      /Mobi|Android|iPhone|iPad|iPod/i.test(ua) ||
+      (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+
+    const notificationPermission =
+      typeof window.Notification === 'function' ? window.Notification.permission : 'unsupported';
+
+    return evaluateBackgroundSsePolicy({
+      notificationSettings: state.notificationSettings || {},
+      notificationPermission,
+      hasSidecarToken: Boolean(SIDECAR_TOKEN),
+      isEmbeddedFrame,
+      isPrimaryAuxPort,
+      isCompactViewport,
+      isMobileOrTouch,
+    });
   }
 
   function startFallbackPoll() {
-    if (fallbackPollTimer || (document.hidden && !shouldKeepBackgroundSseAlive()) || state.sseConnected) return;
+    if (fallbackPollTimer || document.hidden || state.sseConnected) return;
     fallbackPollTimer = setInterval(() => {
-      if ((document.hidden && !shouldKeepBackgroundSseAlive()) || state.sseConnected) {
+      if (document.hidden || state.sseConnected) {
         stopFallbackPoll();
         return;
       }
@@ -4446,6 +4555,7 @@
     }
 
     if (!force && eventSource && eventSource.readyState === EventSource.OPEN) {
+      ensureSseWatchdog();
       return;
     }
 
@@ -4491,7 +4601,7 @@
       renderConnectionStatus();
       if (sseSuperseded || (document.hidden && !shouldKeepBackgroundSseAlive())) {
         disconnectSse();
-      } else {
+      } else if (!document.hidden) {
         startFallbackPoll();
       }
     };
@@ -4508,7 +4618,9 @@
       }
       sseSuperseded = true;
       disconnectSse();
-      startFallbackPoll();
+      if (!document.hidden) {
+        startFallbackPoll();
+      }
     });
 
     const eventNames = [
@@ -4678,6 +4790,10 @@
     }
 
     state.bootstrapped = true;
+    const active = getActiveEntity();
+    if (active && Number(active.unread) > 0 && isActivelyViewingThread(active.id)) {
+      markThreadRead(active.id, { render: false });
+    }
     applyStaticChromeTranslations();
     renderConnectionStatus();
     renderRoster();
@@ -4688,11 +4804,6 @@
     renderRunStatusBanner();
     updateGlobalUnreadIndicators();
     ensureElapsedTicker();
-
-    const active = getActiveEntity();
-    if (active && Number(active.unread) > 0 && isActivelyViewingThread(active.id)) {
-      markThreadRead(active.id);
-    }
   }
 
   let snapshotRefreshing = false;
@@ -4731,11 +4842,11 @@
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      stopFallbackPoll();
       if (shouldKeepBackgroundSseAlive()) {
         stopSseWatchdog();
       } else {
         disconnectSse();
-        stopFallbackPoll();
       }
     } else if (state.bootstrapped) {
       refreshSnapshot();
