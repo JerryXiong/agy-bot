@@ -107,6 +107,7 @@ function rowToEntity(row) {
     keywords: row.keywords || '',
     members: safeParseJson(row.members_json, []),
     agyConversationId: row.agy_conversation_id || null,
+    clearedSeq: Number(row.cleared_seq || 0),
     custom: Boolean(row.custom),
     createdAt: row.created_at,
   };
@@ -116,6 +117,8 @@ function rowToMessage(row) {
   if (!row) return null;
   return {
     id: row.id,
+    seq: Number(row.seq || 0),
+    updatedSeq: Number(row.updated_seq || 0),
     threadId: row.thread_id,
     role: row.role,
     senderId: row.sender_id || null,
@@ -124,6 +127,20 @@ function rowToMessage(row) {
     meta: safeParseJson(row.meta_json, null),
     time: row.time || '',
     createdAt: row.created_at,
+  };
+}
+
+function rowToClientToken(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    platform: row.platform || 'unknown',
+    tokenPrefix: row.token_prefix || '',
+    createdAt: row.created_at,
+    lastSeenAt: row.last_seen_at || null,
+    revokedAt: row.revoked_at || null,
+    active: !row.revoked_at,
   };
 }
 
@@ -177,6 +194,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
       keywords TEXT NOT NULL DEFAULT '',
       members_json TEXT NOT NULL DEFAULT '[]',
       agy_conversation_id TEXT,
+      cleared_seq INTEGER NOT NULL DEFAULT 0,
       custom INTEGER NOT NULL DEFAULT 0,
       sort_order INTEGER NOT NULL DEFAULT 100,
       created_at TEXT NOT NULL
@@ -191,7 +209,9 @@ export function createDatabase(dataDir = resolveDataDir()) {
       text TEXT NOT NULL DEFAULT '',
       meta_json TEXT,
       time TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      seq INTEGER NOT NULL DEFAULT 0,
+      updated_seq INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE INDEX IF NOT EXISTS idx_messages_thread_created
@@ -225,6 +245,27 @@ export function createDatabase(dataDir = resolveDataDir()) {
       bot_name TEXT NOT NULL DEFAULT '',
       started_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS client_tokens (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      platform TEXT NOT NULL DEFAULT 'unknown',
+      token_hash TEXT NOT NULL UNIQUE,
+      token_prefix TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      last_seen_at TEXT,
+      revoked_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS pairing_codes (
+      id TEXT PRIMARY KEY,
+      code_hash TEXT NOT NULL UNIQUE,
+      label TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      consumed_at TEXT,
+      consumed_by_token_id TEXT
+    );
   `);
 
   const botCols = db.prepare('PRAGMA table_info(bots)').all();
@@ -242,6 +283,63 @@ export function createDatabase(dataDir = resolveDataDir()) {
       WHERE last_message_at = ''
     `);
   }
+  if (!botCols.some((c) => c.name === 'cleared_seq')) {
+    db.exec('ALTER TABLE bots ADD COLUMN cleared_seq INTEGER NOT NULL DEFAULT 0');
+  }
+
+  const msgCols = db.prepare('PRAGMA table_info(messages)').all();
+  if (!msgCols.some((c) => c.name === 'seq')) {
+    db.exec('ALTER TABLE messages ADD COLUMN seq INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!msgCols.some((c) => c.name === 'updated_seq')) {
+    db.exec('ALTER TABLE messages ADD COLUMN updated_seq INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // Initialize and backfill monotonic global sync sequence (immune to SQLite VACUUM rowid renumbering)
+  const storedSeqRow = db.prepare("SELECT value_json FROM app_settings WHERE key = 'sync_seq'").get();
+  const storedSeqParsed = storedSeqRow ? Number(safeParseJson(storedSeqRow.value_json, 0)) : 0;
+  const maxMsgSeqRow = db
+    .prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq, COALESCE(MAX(updated_seq), 0) AS max_upd FROM messages')
+    .get();
+  const maxClearedRow = db.prepare('SELECT COALESCE(MAX(cleared_seq), 0) AS max_clr FROM bots').get();
+  let currentSyncSeq = Math.max(
+    Number.isFinite(storedSeqParsed) && storedSeqParsed > 0 ? Math.floor(storedSeqParsed) : 0,
+    Number(maxMsgSeqRow?.max_seq || 0),
+    Number(maxMsgSeqRow?.max_upd || 0),
+    Number(maxClearedRow?.max_clr || 0)
+  );
+
+  const unsequencedRows = db.prepare('SELECT id FROM messages WHERE seq = 0 ORDER BY rowid ASC').all();
+  if (unsequencedRows.length > 0) {
+    const stmtBackfill = db.prepare('UPDATE messages SET seq = ?, updated_seq = ? WHERE id = ?');
+    db.exec('BEGIN');
+    try {
+      for (const row of unsequencedRows) {
+        currentSyncSeq += 1;
+        stmtBackfill.run(currentSyncSeq, currentSyncSeq, row.id);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Ensure any row with seq > 0 but updated_seq = 0 is aligned
+  db.exec('UPDATE messages SET updated_seq = seq WHERE seq > 0 AND updated_seq = 0');
+
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_seq
+      ON messages (seq) WHERE seq > 0;
+    CREATE INDEX IF NOT EXISTS idx_messages_thread_seq
+      ON messages (thread_id, seq);
+    CREATE INDEX IF NOT EXISTS idx_messages_updated_seq
+      ON messages (updated_seq);
+    CREATE INDEX IF NOT EXISTS idx_client_tokens_hash
+      ON client_tokens (token_hash);
+    CREATE INDEX IF NOT EXISTS idx_pairing_codes_expires
+      ON pairing_codes (expires_at);
+  `);
 
   // Heal stale auto-generated group role/subtitle counts on startup (preserving custom descriptions).
   const existingGroups = db.prepare("SELECT id, role, subtitle, members_json FROM bots WHERE kind = 'group'").all();
@@ -285,10 +383,14 @@ export function createDatabase(dataDir = resolveDataDir()) {
   const stmtResetConversation = db.prepare('UPDATE bots SET agy_conversation_id = NULL WHERE id = ?');
 
   const stmtInsertMessage = db.prepare(`
-    INSERT INTO messages (id, thread_id, role, sender_id, type, text, meta_json, time, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO messages (id, thread_id, role, sender_id, type, text, meta_json, time, created_at, seq, updated_seq)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const stmtGetMessage = db.prepare('SELECT * FROM messages WHERE id = ?');
+  const stmtGetMessageSeqById = db.prepare('SELECT seq FROM messages WHERE thread_id = ? AND id = ?');
+  const stmtGetThreadSeqStats = db.prepare(
+    'SELECT COUNT(*) AS cnt, MIN(seq) AS min_seq, MAX(seq) AS max_seq FROM messages WHERE thread_id = ?'
+  );
   const stmtUpdateThreadPreview = db.prepare(
     'UPDATE bots SET last_time = ?, last_preview = ?, last_message_at = ? WHERE id = ?'
   );
@@ -310,6 +412,52 @@ export function createDatabase(dataDir = resolveDataDir()) {
       value_json = excluded.value_json,
       updated_at = excluded.updated_at
   `);
+
+  function persistSyncSeq(val) {
+    stmtSetSetting.run('sync_seq', JSON.stringify(val), new Date().toISOString());
+  }
+
+  if (currentSyncSeq > storedSeqParsed) {
+    persistSyncSeq(currentSyncSeq);
+  }
+
+  function nextSyncSeq() {
+    currentSyncSeq += 1;
+    persistSyncSeq(currentSyncSeq);
+    return currentSyncSeq;
+  }
+
+  function getSyncCursor() {
+    return currentSyncSeq;
+  }
+
+  const stmtInsertClientToken = db.prepare(`
+    INSERT INTO client_tokens (id, name, platform, token_hash, token_prefix, created_at, last_seen_at, revoked_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+  `);
+  const stmtGetClientTokenById = db.prepare('SELECT * FROM client_tokens WHERE id = ?');
+  const stmtFindActiveTokenByHash = db.prepare(
+    'SELECT * FROM client_tokens WHERE token_hash = ? AND revoked_at IS NULL'
+  );
+  const stmtListClientTokens = db.prepare(
+    'SELECT * FROM client_tokens ORDER BY (revoked_at IS NOT NULL) ASC, created_at DESC'
+  );
+  const stmtTouchClientToken = db.prepare('UPDATE client_tokens SET last_seen_at = ? WHERE id = ?');
+  const stmtRevokeClientToken = db.prepare(
+    'UPDATE client_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL'
+  );
+
+  const stmtInsertPairingCode = db.prepare(`
+    INSERT INTO pairing_codes (id, code_hash, label, created_at, expires_at, consumed_at, consumed_by_token_id)
+    VALUES (?, ?, ?, ?, ?, NULL, NULL)
+  `);
+  const stmtPrunePairingCodes = db.prepare(
+    'DELETE FROM pairing_codes WHERE expires_at <= ? OR consumed_at IS NOT NULL'
+  );
+  const stmtGetPairingCodeByHash = db.prepare('SELECT * FROM pairing_codes WHERE code_hash = ?');
+  const stmtConsumePairingCode = db.prepare(
+    'UPDATE pairing_codes SET consumed_at = ?, consumed_by_token_id = ? WHERE id = ? AND consumed_at IS NULL'
+  );
 
   function seedIfEmpty() {
     const row = stmtCountBots.get();
@@ -355,6 +503,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
         seedMsgs.forEach((m) => {
           msgOffset += 1;
           const mCreatedAt = new Date(baseTime + msgOffset * 1000).toISOString();
+          const seq = nextSyncSeq();
           stmtInsertMessage.run(
             m.id || `seed_${bot.id}_${msgOffset}`,
             bot.id,
@@ -364,7 +513,9 @@ export function createDatabase(dataDir = resolveDataDir()) {
             m.text || '',
             m.meta ? JSON.stringify(m.meta) : null,
             m.time || bot.lastTime || nowHHMM(),
-            mCreatedAt
+            mCreatedAt,
+            seq,
+            seq
           );
         });
       });
@@ -647,18 +798,174 @@ export function createDatabase(dataDir = resolveDataDir()) {
     }
   }
 
+  function resolveCursorSeq(threadId, rawCursor, label = 'cursor') {
+    const clean = String(rawCursor ?? '').trim();
+    if (!clean) return null;
+    if (/^\d+$/.test(clean)) {
+      const num = Number(clean);
+      if (!Number.isSafeInteger(num) || num <= 0) {
+        const err = new Error(`Invalid ${label} cursor`);
+        err.statusCode = 400;
+        throw err;
+      }
+      return num;
+    }
+    const found = stmtGetMessageSeqById.get(String(threadId), clean);
+    if (!found || !Number(found.seq)) {
+      const err = new Error(`Unknown ${label} cursor for thread`);
+      err.statusCode = 400;
+      throw err;
+    }
+    return Number(found.seq);
+  }
+
+  function getMessagesPage(threadId, opts = {}) {
+    const tid = String(threadId);
+    const hasBefore = opts?.before !== undefined && opts?.before !== null && String(opts.before).trim() !== '';
+    const hasAfter = opts?.after !== undefined && opts?.after !== null && String(opts.after).trim() !== '';
+    if (hasBefore && hasAfter) {
+      const err = new Error('Cannot specify both before and after cursors');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const defaultLimit = hasBefore || hasAfter ? 50 : 200;
+    const rawLimit = opts?.limit !== undefined && opts?.limit !== null && opts?.limit !== '' ? Number(opts.limit) : defaultLimit;
+    if (!Number.isFinite(rawLimit) || rawLimit < 1) {
+      const err = new Error('limit must be a positive integer');
+      err.statusCode = 400;
+      throw err;
+    }
+    const limit = Math.max(1, Math.min(500, Math.floor(rawLimit)));
+
+    const stats = stmtGetThreadSeqStats.get(tid);
+    const latestSeq = Number(stats?.max_seq || 0);
+
+    let rows = [];
+    let hasMoreBefore = false;
+    let hasMoreAfter = false;
+
+    if (hasBefore) {
+      const beforeSeq = resolveCursorSeq(tid, opts.before, 'before');
+      const fetched = db
+        .prepare('SELECT * FROM messages WHERE thread_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?')
+        .all(tid, beforeSeq, limit + 1);
+      hasMoreBefore = fetched.length > limit;
+      rows = (hasMoreBefore ? fetched.slice(0, limit) : fetched).reverse();
+      hasMoreAfter = Boolean(
+        db.prepare('SELECT 1 FROM messages WHERE thread_id = ? AND seq >= ? LIMIT 1').get(tid, beforeSeq)
+      );
+    } else if (hasAfter) {
+      const afterSeq = resolveCursorSeq(tid, opts.after, 'after');
+      const fetched = db
+        .prepare('SELECT * FROM messages WHERE thread_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
+        .all(tid, afterSeq, limit + 1);
+      hasMoreAfter = fetched.length > limit;
+      rows = hasMoreAfter ? fetched.slice(0, limit) : fetched;
+      hasMoreBefore = Boolean(
+        db.prepare('SELECT 1 FROM messages WHERE thread_id = ? AND seq <= ? LIMIT 1').get(tid, afterSeq)
+      );
+    } else {
+      const fetched = db
+        .prepare('SELECT * FROM messages WHERE thread_id = ? ORDER BY seq DESC LIMIT ?')
+        .all(tid, limit + 1);
+      hasMoreBefore = fetched.length > limit;
+      rows = (hasMoreBefore ? fetched.slice(0, limit) : fetched).reverse();
+      hasMoreAfter = false;
+    }
+
+    const messages = rows.map(rowToMessage);
+    return {
+      messages,
+      hasMoreBefore,
+      hasMoreAfter,
+      oldestCursor: messages.length ? String(messages[0].seq) : null,
+      newestCursor: messages.length ? String(messages[messages.length - 1].seq) : null,
+      latestSeq,
+    };
+  }
+
+  function getThreadMeta(threadId, loadedMessages = null) {
+    const tid = String(threadId);
+    const stats = stmtGetThreadSeqStats.get(tid);
+    const totalCount = Number(stats?.cnt || 0);
+    const minSeq = stats?.min_seq != null ? Number(stats.min_seq) : null;
+    const maxSeq = stats?.max_seq != null ? Number(stats.max_seq) : 0;
+
+    if (Array.isArray(loadedMessages)) {
+      const oldestLoadedSeq = loadedMessages.length ? Number(loadedMessages[0].seq || 0) : null;
+      const newestLoadedSeq = loadedMessages.length
+        ? Number(loadedMessages[loadedMessages.length - 1].seq || 0)
+        : null;
+      const hasMoreBefore =
+        loadedMessages.length > 0
+          ? Boolean(minSeq !== null && oldestLoadedSeq !== null && minSeq < oldestLoadedSeq)
+          : totalCount > 0;
+      return {
+        totalCount,
+        hasMoreBefore,
+        oldestCursor: oldestLoadedSeq ? String(oldestLoadedSeq) : null,
+        newestCursor: newestLoadedSeq ? String(newestLoadedSeq) : null,
+        latestSeq: maxSeq,
+      };
+    }
+
+    return {
+      totalCount,
+      hasMoreBefore: totalCount > 0,
+      oldestCursor: minSeq ? String(minSeq) : null,
+      newestCursor: maxSeq ? String(maxSeq) : null,
+      latestSeq: maxSeq,
+    };
+  }
+
+  function getSyncDelta({ since = 0, limit = 200 } = {}) {
+    const rawSince = Number(since || 0);
+    const sinceSeq = Number.isFinite(rawSince) && rawSince > 0 ? Math.floor(rawSince) : 0;
+    const rawLimit = Number(limit || 200);
+    const pageLimit = Math.max(1, Math.min(500, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 200));
+
+    const fetched = db
+      .prepare('SELECT * FROM messages WHERE updated_seq > ? ORDER BY updated_seq ASC LIMIT ?')
+      .all(sinceSeq, pageLimit + 1);
+    const hasMore = fetched.length > pageLimit;
+    const slice = hasMore ? fetched.slice(0, pageLimit) : fetched;
+    const messages = slice.map(rowToMessage);
+
+    const clearedThreads = db
+      .prepare('SELECT id, cleared_seq FROM bots WHERE cleared_seq > ? ORDER BY cleared_seq ASC')
+      .all(sinceSeq)
+      .map((r) => ({
+        threadId: r.id,
+        clearedSeq: Number(r.cleared_seq || 0),
+      }));
+
+    const syncCursor = getSyncCursor();
+    const nextCursor =
+      hasMore && messages.length ? Number(messages[messages.length - 1].updatedSeq || syncCursor) : syncCursor;
+
+    return {
+      syncCursor,
+      nextCursor,
+      hasMore,
+      messages,
+      clearedThreads,
+      entities: listEntities(),
+    };
+  }
+
   function getMessages(threadId, opts = {}) {
     const limit = Math.max(1, Math.min(1000, Number(opts?.limit || 200)));
     const rows = db
       .prepare(
         `
         SELECT * FROM (
-          SELECT rowid AS _rid, * FROM messages
+          SELECT * FROM messages
           WHERE thread_id = ?
-          ORDER BY rowid DESC
+          ORDER BY seq DESC
           LIMIT ?
         )
-        ORDER BY _rid ASC
+        ORDER BY seq ASC
         `
       )
       .all(String(threadId), limit);
@@ -690,6 +997,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
           : JSON.stringify(input.meta);
     const time = input.time || nowHHMM();
     const createdAt = input.createdAt || new Date().toISOString();
+    const seq = nextSyncSeq();
 
     stmtInsertMessage.run(
       id,
@@ -700,7 +1008,9 @@ export function createDatabase(dataDir = resolveDataDir()) {
       text,
       metaJson,
       time,
-      createdAt
+      createdAt,
+      seq,
+      seq
     );
 
     if (input.updatePreview !== false && type !== 'routing_trace' && text.trim()) {
@@ -761,6 +1071,9 @@ export function createDatabase(dataDir = resolveDataDir()) {
     }
 
     if (sets.length > 0) {
+      const updatedSeq = nextSyncSeq();
+      sets.push('updated_seq = ?');
+      values.push(updatedSeq);
       values.push(String(id));
       db.prepare(`UPDATE messages SET ${sets.join(', ')} WHERE id = ?`).run(...values);
     }
@@ -775,7 +1088,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
     ) {
       const latestRow = db
         .prepare(
-          "SELECT id FROM messages WHERE thread_id = ? AND type != 'routing_trace' ORDER BY rowid DESC LIMIT 1"
+          "SELECT id FROM messages WHERE thread_id = ? AND type != 'routing_trace' ORDER BY seq DESC LIMIT 1"
         )
         .get(updated.threadId);
       if (latestRow && latestRow.id === updated.id) {
@@ -805,15 +1118,123 @@ export function createDatabase(dataDir = resolveDataDir()) {
     const tid = String(threadId);
     db.exec('BEGIN');
     try {
+      const clearedSeq = nextSyncSeq();
       stmtDeleteThreadMessages.run(tid);
       stmtResetConversation.run(tid);
-      db.prepare("UPDATE bots SET unread = 0, last_preview = '', last_time = '' WHERE id = ?").run(tid);
+      db.prepare(
+        "UPDATE bots SET unread = 0, last_preview = '', last_time = '', cleared_seq = ? WHERE id = ?"
+      ).run(clearedSeq, tid);
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
     }
     return getEntity(tid);
+  }
+
+  function createClientToken({ name, platform = 'unknown', tokenHash, tokenPrefix = '' }) {
+    const cleanName = String(name || '').trim().slice(0, 80) || 'Paired Device';
+    const cleanPlatform = String(platform || 'unknown').trim().toLowerCase().slice(0, 32) || 'unknown';
+    const id = `tok_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const nowIso = new Date().toISOString();
+    stmtInsertClientToken.run(
+      id,
+      cleanName,
+      cleanPlatform,
+      String(tokenHash),
+      String(tokenPrefix || '').slice(0, 24),
+      nowIso,
+      nowIso
+    );
+    return rowToClientToken(stmtGetClientTokenById.get(id));
+  }
+
+  function findActiveTokenByHash(tokenHash) {
+    if (!tokenHash) return null;
+    return rowToClientToken(stmtFindActiveTokenByHash.get(String(tokenHash)));
+  }
+
+  function listClientTokens() {
+    return stmtListClientTokens.all().map(rowToClientToken);
+  }
+
+  function touchClientToken(id, nowIso = new Date().toISOString()) {
+    if (!id) return;
+    stmtTouchClientToken.run(String(nowIso), String(id));
+  }
+
+  function revokeClientToken(id) {
+    if (!id) return null;
+    const nowIso = new Date().toISOString();
+    const res = stmtRevokeClientToken.run(nowIso, String(id));
+    if (!Number(res?.changes || 0)) return null;
+    return rowToClientToken(stmtGetClientTokenById.get(String(id)));
+  }
+
+  function createPairingCode({ codeHash, label = '', expiresAt }) {
+    const nowIso = new Date().toISOString();
+    stmtPrunePairingCodes.run(nowIso);
+    const id = `pair_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    stmtInsertPairingCode.run(
+      id,
+      String(codeHash),
+      String(label || '').trim().slice(0, 80),
+      nowIso,
+      String(expiresAt)
+    );
+    return { id, label: String(label || '').trim().slice(0, 80), createdAt: nowIso, expiresAt: String(expiresAt) };
+  }
+
+  function exchangePairingCode({
+    codeHash,
+    nowIso = new Date().toISOString(),
+    deviceName = 'Paired Device',
+    platform = 'unknown',
+    tokenHash,
+    tokenPrefix = '',
+  }) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = stmtGetPairingCodeByHash.get(String(codeHash || ''));
+      if (!row) {
+        db.exec('ROLLBACK');
+        return { ok: false, reason: 'invalid' };
+      }
+      if (row.consumed_at) {
+        db.exec('ROLLBACK');
+        return { ok: false, reason: 'consumed' };
+      }
+      if (row.expires_at <= nowIso) {
+        db.exec('ROLLBACK');
+        return { ok: false, reason: 'expired' };
+      }
+
+      const tokenId = `tok_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+      const cleanName = String(deviceName || '').trim().slice(0, 80) || 'Paired Device';
+      const cleanPlatform = String(platform || 'unknown').trim().toLowerCase().slice(0, 32) || 'unknown';
+      stmtInsertClientToken.run(
+        tokenId,
+        cleanName,
+        cleanPlatform,
+        String(tokenHash),
+        String(tokenPrefix || '').slice(0, 24),
+        nowIso,
+        nowIso
+      );
+      const consumed = stmtConsumePairingCode.run(nowIso, tokenId, row.id);
+      if (!Number(consumed?.changes || 0)) {
+        db.exec('ROLLBACK');
+        return { ok: false, reason: 'consumed' };
+      }
+      db.exec('COMMIT');
+      return {
+        ok: true,
+        device: rowToClientToken(stmtGetClientTokenById.get(tokenId)),
+      };
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   function createDispatchRun(run = {}) {
@@ -947,11 +1368,22 @@ export function createDatabase(dataDir = resolveDataDir()) {
     updateBot,
     deleteBot,
     getMessages,
+    getMessagesPage,
+    getThreadMeta,
+    getSyncCursor,
+    getSyncDelta,
     addMessage,
     updateMessage,
     markRead,
     resetBotConversation,
     clearThreadMessages,
+    createClientToken,
+    findActiveTokenByHash,
+    listClientTokens,
+    touchClientToken,
+    revokeClientToken,
+    createPairingCode,
+    exchangePairingCode,
     createDispatchRun,
     updateDispatchRun,
     listDispatchRuns,

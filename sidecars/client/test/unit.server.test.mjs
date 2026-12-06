@@ -38,6 +38,18 @@ import {
   runLocalTurn,
 } from '../server/engine-local.mjs';
 import { createSseHub } from '../server/sse-hub.mjs';
+import { encodeQrMatrix, renderQrSvg } from '../server/qr.mjs';
+import {
+  buildPairingUri,
+  classifyRequest,
+  createRateLimiter,
+  extractAuthCredential,
+  generateClientToken,
+  generatePairingCode,
+  normalizePairingCode,
+  parseTailscaleServeJson,
+  sha256Hex,
+} from '../server/auth.mjs';
 
 async function createTempDir(prefix = 'agy-bot-unit-') {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -2183,5 +2195,380 @@ test('HTTP notification settings endpoints expose defaults, validate scope, and 
   } finally {
     await srv.close();
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('qr.mjs encodes ISO/IEC 18004 matrices across versions (including v>=7 & UTF-8) and renders crisp SVG', () => {
+  const shortQr = encodeQrMatrix('HELLO-AGY', { ecLevel: 'M' });
+  assert.equal(shortQr.version, 1);
+  assert.equal(shortQr.size, 21);
+  // Top-left, top-right, bottom-left finder centers must be dark (1)
+  assert.equal(shortQr.modules[3][3], 1);
+  assert.equal(shortQr.modules[3][shortQr.size - 4], 1);
+  assert.equal(shortQr.modules[shortQr.size - 4][3], 1);
+  // Always-dark module at (size - 8, 8)
+  assert.equal(shortQr.modules[shortQr.size - 8][8], 1);
+  // Timing pattern alternation along row 6
+  assert.equal(shortQr.modules[6][8], 1);
+  assert.equal(shortQr.modules[6][9], 0);
+  assert.equal(shortQr.modules[6][10], 1);
+
+  const pairingUri = buildPairingUri({
+    baseUrl: 'https://demo-node.tail1234.ts.net:8790',
+    code: 'AB3K-9PQ2-MN7X',
+    hostName: '测试主机-Mac',
+  });
+  const pairQr = encodeQrMatrix(pairingUri, { ecLevel: 'M' });
+  assert.ok(pairQr.version >= 4 && pairQr.version <= 8);
+
+  // Force Version >= 7 to exercise Version Info BCH bit placement
+  const longPayload = `agybot://pair?v=1&url=${encodeURIComponent('https://very-long-hostname-example.tail123456.ts.net:8790')}&code=AB3K-9PQ2-MN7X&host=${'A'.repeat(90)}`;
+  const v7Qr = encodeQrMatrix(longPayload, { ecLevel: 'M' });
+  assert.ok(v7Qr.version >= 7);
+  assert.equal(v7Qr.size, 17 + v7Qr.version * 4);
+
+  const svg = renderQrSvg(pairingUri, { margin: 4 });
+  assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 \d+ \d+"/);
+  assert.match(svg, /<rect width="100%" height="100%" fill="#FFFFFF"\/>/);
+  assert.match(svg, /<path d="M\d+ \d+h\d+v1h-\d+z/);
+
+  assert.throws(() => encodeQrMatrix('X'.repeat(500), { ecLevel: 'M' }), /too large/i);
+});
+
+test('auth.mjs classifies host vs remote requests, parses Tailscale Serve JSON, builds URIs, and rate-limits failures', () => {
+  const tok = generateClientToken();
+  assert.match(tok.token, /^agy_tok_[A-Za-z0-9_-]{40,}$/);
+  assert.equal(tok.hash, sha256Hex(tok.token));
+  assert.equal(tok.prefix, tok.token.slice(0, 14));
+
+  const code = generatePairingCode();
+  assert.match(code.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.equal(normalizePairingCode(` ${code.code.toLowerCase()} `), code.normalized);
+  assert.equal(code.hash, sha256Hex(code.normalized));
+
+  const uri = buildPairingUri({
+    baseUrl: 'https://demo.tail1234.ts.net:8790/',
+    code: code.code,
+    hostName: 'Mac Studio',
+  });
+  const parsedUri = new URL(uri);
+  assert.equal(parsedUri.protocol, 'agybot:');
+  assert.equal(parsedUri.searchParams.get('v'), '1');
+  assert.equal(parsedUri.searchParams.get('url'), 'https://demo.tail1234.ts.net:8790');
+  assert.equal(parsedUri.searchParams.get('code'), code.code);
+  assert.equal(parsedUri.searchParams.get('host'), 'Mac Studio');
+
+  // Request classification: direct local vs Tailscale proxied
+  const localInfo = classifyRequest(
+    { headers: { host: '127.0.0.1:8790' }, socket: { remoteAddress: '127.0.0.1' } },
+    []
+  );
+  assert.equal(localInfo.isDirectLocalHost, true);
+  assert.equal(localInfo.isAllowedHost, true);
+
+  const tailscaleInfo = classifyRequest(
+    {
+      headers: {
+        host: 'demo.tail1234.ts.net:8790',
+        'x-forwarded-for': '100.64.0.9',
+        'tailscale-user-login': 'user@example.com',
+      },
+      socket: { remoteAddress: '127.0.0.1' },
+    },
+    []
+  );
+  assert.equal(tailscaleInfo.isDirectLocalHost, false);
+  assert.equal(tailscaleInfo.isAllowedHost, true);
+  assert.equal(tailscaleInfo.isHttps, true);
+
+  const proxiedLoopback = classifyRequest(
+    {
+      headers: { host: '127.0.0.1:8790', 'x-forwarded-for': '203.0.113.5' },
+      socket: { remoteAddress: '127.0.0.1' },
+    },
+    []
+  );
+  assert.equal(proxiedLoopback.isDirectLocalHost, false);
+
+  // Credential extraction priority: Authorization > X-Agy-Bot-Token > Cookie
+  assert.deepEqual(
+    extractAuthCredential({
+      headers: {
+        authorization: 'Bearer agy_tok_header',
+        'x-agy-bot-token': 'agy_tok_custom',
+        cookie: 'agy_bot_session=agy_tok_cookie',
+      },
+    }),
+    { token: 'agy_tok_header', via: 'header' }
+  );
+  assert.deepEqual(
+    extractAuthCredential({
+      headers: {
+        'x-agy-bot-token': 'agy_tok_custom',
+        cookie: 'agy_bot_session=agy_tok_cookie',
+      },
+    }),
+    { token: 'agy_tok_custom', via: 'header' }
+  );
+  assert.deepEqual(
+    extractAuthCredential({ headers: { cookie: 'foo=bar; agy_bot_session=agy_tok_cookie' } }),
+    { token: 'agy_tok_cookie', via: 'cookie' }
+  );
+
+  // Tailscale Serve parser
+  const serveMatches = parseTailscaleServeJson(
+    {
+      Web: {
+        'node-a.tail1234.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:9999' } } },
+        'node-a.tail1234.ts.net:8790': { Handlers: { '/': { Proxy: 'http://127.0.0.1:8790' } } },
+      },
+    },
+    8790
+  );
+  assert.equal(serveMatches.length, 1);
+  assert.equal(serveMatches[0].url, 'https://node-a.tail1234.ts.net:8790');
+  assert.equal(serveMatches[0].exactPortMatch, true);
+
+  const serve443 = parseTailscaleServeJson(
+    { Web: { 'node-b.tail1234.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:8790' } } } } },
+    8790
+  );
+  assert.equal(serve443[0].url, 'https://node-b.tail1234.ts.net');
+
+  // Rate limiter
+  const rl = createRateLimiter({ windowMs: 1000, maxAttempts: 2 });
+  assert.equal(rl.check('ip1', 100).allowed, true);
+  rl.recordFailure('ip1', 100);
+  rl.recordFailure('ip1', 200);
+  const blocked = rl.check('ip1', 300);
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.retryAfterSec >= 1);
+  assert.equal(rl.check('ip1', 1200).allowed, true);
+});
+
+test('db.mjs migrates legacy messages to monotonic seq/updated_seq, paginates cursors, computes sync deltas, and exchanges pairing codes atomically', async () => {
+  const dir = await createTempDir('agy-bot-db-sync-');
+  try {
+    // Seed a legacy v0.2.3 schema without seq / updated_seq / cleared_seq
+    const legacy = new DatabaseSync(path.join(dir, 'agy-bot.db'));
+    legacy.exec(`
+      CREATE TABLE bots (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL DEFAULT 'bot',
+        name TEXT NOT NULL,
+        short TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT '',
+        subtitle TEXT NOT NULL DEFAULT '',
+        color TEXT NOT NULL DEFAULT '#5EB5F7',
+        bg1 TEXT NOT NULL DEFAULT '#1E3A5F',
+        bg2 TEXT NOT NULL DEFAULT '#0F223A',
+        avatar_url TEXT NOT NULL DEFAULT '',
+        pinned INTEGER NOT NULL DEFAULT 0,
+        unread INTEGER NOT NULL DEFAULT 0,
+        last_time TEXT NOT NULL DEFAULT '',
+        last_preview TEXT NOT NULL DEFAULT '',
+        last_message_at TEXT NOT NULL DEFAULT '',
+        engine TEXT NOT NULL DEFAULT 'acp',
+        model TEXT NOT NULL DEFAULT 'gemini-4-hydrogen-high',
+        tone TEXT NOT NULL DEFAULT '',
+        sandbox INTEGER NOT NULL DEFAULT 1,
+        skills_json TEXT NOT NULL DEFAULT '[]',
+        keywords TEXT NOT NULL DEFAULT '',
+        members_json TEXT NOT NULL DEFAULT '[]',
+        agy_conversation_id TEXT,
+        custom INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 100,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        sender_id TEXT,
+        type TEXT NOT NULL DEFAULT 'text',
+        text TEXT NOT NULL DEFAULT '',
+        meta_json TEXT,
+        time TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO bots (id, kind, name, short, pinned, created_at) VALUES
+        ('chief', 'chief', 'Chief', 'CH', 1, '2026-12-01T00:00:00.000Z');
+      INSERT INTO messages (id, thread_id, role, text, time, created_at) VALUES
+        ('leg_1', 'chief', 'user', 'one', '10:00', '2026-12-01T10:00:00.000Z'),
+        ('leg_2', 'chief', 'bot', 'two', '10:01', '2026-12-01T10:01:00.000Z'),
+        ('leg_3', 'chief', 'user', 'three', '10:02', '2026-12-01T10:02:00.000Z');
+    `);
+    legacy.close();
+
+    const db = createDatabase(dir);
+    try {
+      const migrated = db.getMessages('chief');
+      assert.deepEqual(
+        migrated.map((m) => [m.id, m.seq, m.updatedSeq]),
+        [
+          ['leg_1', 1, 1],
+          ['leg_2', 2, 2],
+          ['leg_3', 3, 3],
+        ]
+      );
+
+      const m4 = db.addMessage({ threadId: 'chief', role: 'bot', text: 'four' });
+      const m5 = db.addMessage({ threadId: 'chief', role: 'user', text: 'five' });
+      assert.equal(m4.seq, 4);
+      assert.equal(m5.seq, 5);
+
+      // Page newest 2
+      const p1 = db.getMessagesPage('chief', { limit: 2 });
+      assert.deepEqual(p1.messages.map((m) => m.id), [m4.id, m5.id]);
+      assert.equal(p1.hasMoreBefore, true);
+      assert.equal(p1.hasMoreAfter, false);
+      assert.equal(p1.oldestCursor, '4');
+      assert.equal(p1.newestCursor, '5');
+
+      // Page before cursor (by seq and by message id)
+      const p2 = db.getMessagesPage('chief', { before: p1.oldestCursor, limit: 2 });
+      assert.deepEqual(p2.messages.map((m) => m.id), ['leg_2', 'leg_3']);
+      assert.equal(p2.hasMoreBefore, true);
+      assert.equal(p2.hasMoreAfter, true);
+
+      const pById = db.getMessagesPage('chief', { before: 'leg_2', limit: 5 });
+      assert.deepEqual(pById.messages.map((m) => m.id), ['leg_1']);
+      assert.equal(pById.hasMoreBefore, false);
+
+      // Page after cursor
+      const pAfter = db.getMessagesPage('chief', { after: 'leg_2', limit: 2 });
+      assert.deepEqual(pAfter.messages.map((m) => m.id), ['leg_3', m4.id]);
+      assert.equal(pAfter.hasMoreAfter, true);
+
+      // Invalid combinations reject with 400
+      assert.throws(() => db.getMessagesPage('chief', { before: '2', after: '1' }), (err) => err.statusCode === 400);
+      assert.throws(() => db.getMessagesPage('chief', { before: 'nonexistent_id' }), (err) => err.statusCode === 400);
+
+      // updateMessage advances updatedSeq while keeping seq unchanged!
+      const cursorBeforeEdit = db.getSyncCursor();
+      const edited = db.updateMessage('leg_2', { text: 'two edited' });
+      assert.equal(edited.seq, 2);
+      assert.ok(edited.updatedSeq > cursorBeforeEdit);
+
+      const delta1 = db.getSyncDelta({ since: cursorBeforeEdit, limit: 10 });
+      assert.equal(delta1.hasMore, false);
+      assert.deepEqual(delta1.messages.map((m) => m.id), ['leg_2']);
+      assert.equal(delta1.messages[0].text, 'two edited');
+
+      // clearThreadMessages advances clearedSeq and reports in clearedThreads
+      const cursorBeforeClear = delta1.syncCursor;
+      const clearedEntity = db.clearThreadMessages('chief');
+      assert.ok(clearedEntity.clearedSeq > cursorBeforeClear);
+      const delta2 = db.getSyncDelta({ since: cursorBeforeClear, limit: 10 });
+      assert.deepEqual(delta2.clearedThreads, [{ threadId: 'chief', clearedSeq: clearedEntity.clearedSeq }]);
+
+      // Atomic pairing code exchange: valid once, then consumed; expired rejected
+      const pCode = generatePairingCode();
+      db.createPairingCode({
+        codeHash: pCode.hash,
+        label: 'test',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+      const tok1 = generateClientToken();
+      const ex1 = db.exchangePairingCode({
+        codeHash: pCode.hash,
+        deviceName: 'Test Mac',
+        platform: 'macos',
+        tokenHash: tok1.hash,
+        tokenPrefix: tok1.prefix,
+      });
+      assert.equal(ex1.ok, true);
+      assert.equal(ex1.device.name, 'Test Mac');
+      assert.equal(db.findActiveTokenByHash(tok1.hash).id, ex1.device.id);
+
+      const tok2 = generateClientToken();
+      const ex2 = db.exchangePairingCode({
+        codeHash: pCode.hash,
+        deviceName: 'Replay Mac',
+        platform: 'macos',
+        tokenHash: tok2.hash,
+        tokenPrefix: tok2.prefix,
+      });
+      assert.equal(ex2.ok, false);
+      assert.equal(ex2.reason, 'consumed');
+
+      const expCode = generatePairingCode();
+      db.createPairingCode({
+        codeHash: expCode.hash,
+        expiresAt: new Date(Date.now() - 5_000).toISOString(),
+      });
+      const exExp = db.exchangePairingCode({
+        codeHash: expCode.hash,
+        deviceName: 'Late Device',
+        platform: 'ios',
+        tokenHash: tok2.hash,
+        tokenPrefix: tok2.prefix,
+      });
+      assert.equal(exExp.ok, false);
+      assert.equal(exExp.reason, 'expired');
+    } finally {
+      db.close();
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('sse-hub.mjs assigns monotonic event IDs, replays missed events via Last-Event-ID, signals syncRequired on overflow, and disconnects revoked token clients', () => {
+  const hub = createSseHub({ keepaliveMs: 60_000, maxClientsPerPort: 4, replayBufferSize: 3 });
+
+  const makeMockClient = (headers = {}) => {
+    const req = new EventEmitter();
+    req.socket = Object.assign(new EventEmitter(), {
+      localPort: 8790,
+      destroyed: false,
+      destroy() {
+        this.destroyed = true;
+      },
+    });
+    req.headers = headers;
+    const chunks = [];
+    const res = new EventEmitter();
+    res.socket = req.socket;
+    res.writableEnded = false;
+    res.destroyed = false;
+    res.writeHead = () => {};
+    res.flushHeaders = () => {};
+    res.write = (s) => chunks.push(String(s));
+    res.end = () => { res.writableEnded = true; };
+    return { req, res, chunks };
+  };
+
+  try {
+    const id1 = hub.broadcast('message_added', { n: 1 });
+    const id2 = hub.broadcast('message_added', { n: 2 });
+    const id3 = hub.broadcast('message_added', { n: 3 });
+    assert.deepEqual([id1, id2, id3], [1, 2, 3]);
+
+    // Client reconnecting with Last-Event-ID: 1 replays events 2 and 3
+    const c1 = makeMockClient({ 'last-event-id': '1' });
+    hub.addClient(c1.req, c1.res, { clientId: 'dev-1', tokenId: 'tok-a' });
+    const joined1 = c1.chunks.join('');
+    assert.match(joined1, /"replayed":2,"syncRequired":false/);
+    assert.match(joined1, /id: 2\nevent: message_added/);
+    assert.match(joined1, /id: 3\nevent: message_added/);
+
+    // Overflow buffer (capacity 3): broadcast 4 & 5 -> oldest buffered is now 3
+    hub.broadcast('message_added', { n: 4 });
+    hub.broadcast('message_added', { n: 5 });
+
+    const c2 = makeMockClient({ 'last-event-id': '1' });
+    hub.addClient(c2.req, c2.res, { clientId: 'dev-2', tokenId: 'tok-b' });
+    assert.match(c2.chunks.join(''), /"replayed":0,"syncRequired":true/);
+
+    // Revoking tok-a sends auth_revoked and disconnects c1 only
+    const kicked = hub.disconnectByTokenId('tok-a');
+    assert.equal(kicked, 1);
+    assert.match(c1.chunks.join(''), /event: auth_revoked/);
+    assert.equal(c1.res.writableEnded, true);
+    assert.equal(c2.res.writableEnded, false);
+    assert.equal(hub.clientCount(), 1);
+  } finally {
+    hub.closeAll();
   }
 });

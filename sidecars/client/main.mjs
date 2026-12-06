@@ -40,11 +40,36 @@ import {
 } from './server/engine-local.mjs';
 import { createSseHub } from './server/sse-hub.mjs';
 import { createOrchestrator, nowHHMM } from './server/orchestrator.mjs';
+import { renderQrSvg } from './server/qr.mjs';
+import {
+  PROTOCOL_VERSION,
+  SERVER_CAPABILITIES,
+  DEFAULT_PAIRING_TTL_SECONDS,
+  MIN_PAIRING_TTL_SECONDS,
+  MAX_PAIRING_TTL_SECONDS,
+  VALID_AUTH_MODES,
+  normalizeAuthMode,
+  sha256Hex,
+  generateClientToken,
+  generatePairingCode,
+  normalizePairingCode,
+  normalizeBaseUrl,
+  buildPairingUri,
+  parseAllowedHosts,
+  isAllowedOrigin,
+  classifyRequest,
+  extractAuthCredential,
+  formatSessionCookie,
+  formatClearSessionCookie,
+  createRateLimiter,
+  detectPairingInfo,
+} from './server/auth.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const WEB_DIR = path.join(__dirname, 'web');
 const ASSETS_DIR = path.resolve(__dirname, '..', '..', 'assets');
+const PLUGIN_MANIFEST_PATH = path.resolve(__dirname, '..', '..', 'plugin.json');
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const VALID_NOTIFICATION_SCOPES = new Set(['background_or_other', 'always', 'muted']);
@@ -70,56 +95,17 @@ function normalizeNotificationSettings(raw) {
         : Boolean(src.notifyOnPermission),
   };
 }
-const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
-const TAILSCALE_HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.ts\.net(:\d+)?$/i;
 
-function isLoopbackRemoteAddress(remoteAddress) {
-  const addr = String(remoteAddress || '').trim();
-  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
-}
-
-function parseAllowedHosts(raw) {
-  return String(raw || '')
-    .split(',')
-    .map((item) => item.trim().toLowerCase())
-    .filter(Boolean);
-}
-
-function matchesAllowedHostEntry(hostHeader, entry) {
-  const lowerHost = hostHeader.toLowerCase();
-  const hostnameOnly = lowerHost.startsWith('[')
-    ? lowerHost.replace(/\]:\d+$/, ']')
-    : lowerHost.replace(/:\d+$/, '');
-  if (entry.startsWith('*.')) {
-    const suffix = entry.slice(1);
-    return hostnameOnly.endsWith(suffix) && hostnameOnly.length > suffix.length;
-  }
-  return lowerHost === entry || hostnameOnly === entry;
-}
-
-function isAllowedHost(hostHeader, remoteAddress, allowedHosts) {
-  const cleanHost = String(hostHeader || '').trim();
-  if (!cleanHost) return false;
-  if (LOOPBACK_HOST_RE.test(cleanHost)) return true;
-  if (!isLoopbackRemoteAddress(remoteAddress)) return false;
-  if (TAILSCALE_HOST_RE.test(cleanHost)) return true;
-  return Array.isArray(allowedHosts) && allowedHosts.some((entry) => matchesAllowedHostEntry(cleanHost, entry));
-}
-
-function isAllowedOrigin(originHeader, hostHeader) {
-  const rawOrigin = String(originHeader || '').trim();
-  if (!rawOrigin) return true;
-  if (rawOrigin === 'null') return false;
-  try {
-    const originHost = new URL(rawOrigin).host.toLowerCase();
-    const cleanHost = String(hostHeader || '').trim().toLowerCase();
-    if (!originHost || !cleanHost) return false;
-    if (originHost === cleanHost) return true;
-    return LOOPBACK_HOST_RE.test(originHost) && LOOPBACK_HOST_RE.test(cleanHost);
-  } catch {
-    return false;
-  }
-}
+const MIME_DEFAULT_EXT = new Map([
+  ['image/png', '.png'],
+  ['image/jpeg', '.jpg'],
+  ['image/webp', '.webp'],
+  ['image/gif', '.gif'],
+  ['text/plain', '.txt'],
+  ['text/markdown', '.md'],
+  ['application/json', '.json'],
+  ['application/pdf', '.pdf'],
+]);
 
 const ALLOWED_IMAGE_MIME = new Map([
   ['.png', 'image/png'],
@@ -239,14 +225,37 @@ const BOT_PALETTES = [
   { color: '#2DD4BF', bg1: '#123A36', bg2: '#09201E' },
 ];
 
-function sendJson(res, statusCode, payload) {
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'Content-Length': Buffer.byteLength(body),
+    ...extraHeaders,
   });
   res.end(body);
+}
+
+function readRawBody(req, maxBytes = MAX_UPLOAD_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        const err = new Error('Request payload too large');
+        err.statusCode = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', (err) => reject(err));
+  });
 }
 
 function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
@@ -343,6 +352,17 @@ export async function startServer(opts = {}) {
   const AVATARS_DIR = path.join(dataDir, 'avatars');
   const UPLOADS_DIR = path.join(dataDir, 'uploads');
 
+  let appVersion = '0.2.3';
+  try {
+    const manifestRaw = await fs.readFile(PLUGIN_MANIFEST_PATH, 'utf8');
+    const parsedManifest = JSON.parse(manifestRaw);
+    if (parsedManifest?.version) {
+      appVersion = String(parsedManifest.version).trim();
+    }
+  } catch {
+    // fallback version
+  }
+
   async function deleteAvatarFileIfManaged(avatarUrl) {
     const raw = String(avatarUrl || '').trim();
     if (!raw.startsWith('/api/avatars/')) return;
@@ -390,9 +410,36 @@ export async function startServer(opts = {}) {
   const db = createDatabase(dataDir);
   const sseHub = createSseHub({
     maxClientsPerPort: opts.maxSseClientsPerPort ?? 2,
+    replayBufferSize: opts.sseReplayBufferSize,
   });
+  const pairingRateLimiter = createRateLimiter({
+    windowMs: opts.pairingRateWindowMs ?? 60_000,
+    maxAttempts: opts.pairingRateMaxAttempts ?? 10,
+  });
+  const tokenLastTouchMap = new Map();
+  const TOKEN_TOUCH_THROTTLE_MS = 60_000;
   const recentClientMessages = new Map();
   const CLIENT_MSG_TTL_MS = 60_000;
+
+  function touchTokenThrottled(tokenId) {
+    if (!tokenId) return;
+    const now = Date.now();
+    const prev = tokenLastTouchMap.get(tokenId) || 0;
+    if (now - prev >= TOKEN_TOUCH_THROTTLE_MS) {
+      tokenLastTouchMap.set(tokenId, now);
+      try {
+        db.touchClientToken(tokenId, new Date(now).toISOString());
+      } catch {
+        // best effort
+      }
+    }
+  }
+
+  function getAuthSettings() {
+    const stored = db.getSetting('auth_settings', null);
+    const mode = normalizeAuthMode(stored?.mode);
+    return { mode };
+  }
 
   function pruneRecentClientMessages(now = Date.now()) {
     for (const [k, entry] of recentClientMessages.entries()) {
@@ -467,6 +514,27 @@ export async function startServer(opts = {}) {
     return null;
   }
 
+  function isHostOnlyApiRoute(pathname) {
+    return (
+      pathname === '/api/settings/auth' ||
+      pathname === '/api/pairing/info' ||
+      pathname === '/api/pairing/codes' ||
+      pathname === '/api/auth/tokens' ||
+      /^\/api\/auth\/tokens\/[^/]+$/.test(pathname)
+    );
+  }
+
+  function isPublicRemoteApiRoute(method, pathname) {
+    if (method === 'GET' && (pathname === '/api/health' || pathname === '/api/auth/status')) return true;
+    if (
+      method === 'POST' &&
+      (pathname === '/api/pairing/exchange' || pathname === '/api/auth/session' || pathname === '/api/auth/logout')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   async function handleRequest(req, res) {
     if (closed) {
       sendJson(res, 503, { error: 'Server is shutting down' });
@@ -475,15 +543,85 @@ export async function startServer(opts = {}) {
     const method = (req.method || 'GET').toUpperCase();
     const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
     const pathname = parsedUrl.pathname;
+    const reqInfo = classifyRequest(req, allowedHosts);
+    const authSettings = getAuthSettings();
+    const authMode = authSettings.mode;
+    const cred = extractAuthCredential(req);
 
-    if (pathname.startsWith('/api/') && method !== 'GET' && method !== 'HEAD') {
-      const hostHeader = String(req.headers.host || '');
-      if (!isAllowedHost(hostHeader, req.socket?.remoteAddress, allowedHosts)) {
-        sendJson(res, 403, { error: 'Forbidden non-loopback Host header' });
+    let authContext = { authenticated: false, via: null, device: null };
+    let staleCookie = false;
+
+    if (pathname.startsWith('/api/')) {
+      if (!reqInfo.isAllowedHost) {
+        sendJson(res, 403, { error: 'Forbidden non-loopback Host header', code: 'FORBIDDEN_HOST' });
         return;
       }
-      if (!isAllowedOrigin(req.headers.origin, hostHeader)) {
-        sendJson(res, 403, { error: 'Forbidden cross-origin request' });
+
+      if (cred.via === 'header') {
+        if (cred.malformed || !cred.token) {
+          sendJson(
+            res,
+            401,
+            { error: 'Invalid Authorization header', code: 'INVALID_TOKEN' },
+            { 'WWW-Authenticate': 'Bearer realm="agy-bot"' }
+          );
+          return;
+        }
+        const matched = db.findActiveTokenByHash(sha256Hex(cred.token));
+        if (!matched) {
+          sendJson(
+            res,
+            401,
+            { error: 'Invalid or revoked token', code: 'INVALID_TOKEN' },
+            { 'WWW-Authenticate': 'Bearer realm="agy-bot"' }
+          );
+          return;
+        }
+        authContext = { authenticated: true, via: 'header', device: matched };
+        touchTokenThrottled(matched.id);
+      } else if (cred.via === 'cookie') {
+        const matched = db.findActiveTokenByHash(sha256Hex(cred.token));
+        if (matched) {
+          authContext = { authenticated: true, via: 'cookie', device: matched };
+          touchTokenThrottled(matched.id);
+        } else {
+          staleCookie = true;
+        }
+      }
+
+      if (method !== 'GET' && method !== 'HEAD') {
+        if (authContext.via === 'header') {
+          if (req.headers.origin && !isAllowedOrigin(req.headers.origin, reqInfo.hostHeader)) {
+            sendJson(res, 403, { error: 'Forbidden cross-origin request', code: 'FORBIDDEN_ORIGIN' });
+            return;
+          }
+        } else if (!isAllowedOrigin(req.headers.origin, reqInfo.hostHeader)) {
+          sendJson(res, 403, { error: 'Forbidden cross-origin request', code: 'FORBIDDEN_ORIGIN' });
+          return;
+        }
+      }
+
+      if (isHostOnlyApiRoute(pathname)) {
+        if (!reqInfo.isDirectLocalHost) {
+          sendJson(res, 403, { error: 'Host-local access required', code: 'HOST_ONLY' });
+          return;
+        }
+      } else if (
+        !reqInfo.isDirectLocalHost &&
+        authMode === 'remote_required' &&
+        !authContext.authenticated &&
+        !isPublicRemoteApiRoute(method, pathname)
+      ) {
+        const extraHeaders = { 'WWW-Authenticate': 'Bearer realm="agy-bot"' };
+        if (staleCookie) {
+          extraHeaders['Set-Cookie'] = formatClearSessionCookie({ secure: reqInfo.isHttps });
+        }
+        sendJson(
+          res,
+          401,
+          { error: 'Authentication required', code: 'AUTH_REQUIRED', authMode },
+          extraHeaders
+        );
         return;
       }
     }
@@ -612,11 +750,35 @@ export async function startServer(opts = {}) {
 
       // GET /api/health
       if (method === 'GET' && pathname === '/api/health') {
+        const authRequired = !reqInfo.isDirectLocalHost && authMode === 'remote_required';
+        if (authRequired && !authContext.authenticated) {
+          sendJson(res, 200, {
+            ok: true,
+            version: appVersion,
+            protocolVersion: PROTOCOL_VERSION,
+            serverInstanceId: sseHub.getServerInstanceId(),
+            authMode,
+            authRequired: true,
+            authenticated: false,
+            isLocalHost: false,
+            capabilities: SERVER_CAPABILITIES,
+          });
+          return;
+        }
+
         const cloudEngine = resolveCloudEngineKind();
         const localCfg = getLocalLlmConfig();
         const acpProxy = await resolveEffectiveAcpProxy(getAcpProxyConfig());
         sendJson(res, 200, {
           ok: true,
+          version: appVersion,
+          protocolVersion: PROTOCOL_VERSION,
+          serverInstanceId: sseHub.getServerInstanceId(),
+          capabilities: SERVER_CAPABILITIES,
+          authMode,
+          authRequired,
+          authenticated: authContext.authenticated,
+          isLocalHost: reqInfo.isDirectLocalHost,
           pid: process.pid,
           startedAt,
           cloudEngine,
@@ -636,6 +798,308 @@ export async function startServer(opts = {}) {
           activeRunsCount: orchestrator.getActiveRuns().length,
           pendingPermissionsCount: orchestrator.getPendingPermissions().length,
         });
+        return;
+      }
+
+      // GET /api/auth/status
+      if (method === 'GET' && pathname === '/api/auth/status') {
+        const extraHeaders = staleCookie
+          ? { 'Set-Cookie': formatClearSessionCookie({ secure: reqInfo.isHttps }) }
+          : {};
+        sendJson(
+          res,
+          200,
+          {
+            authMode,
+            authRequired: !reqInfo.isDirectLocalHost && authMode === 'remote_required',
+            isLocalHost: reqInfo.isDirectLocalHost,
+            authenticated: authContext.authenticated,
+            via: authContext.via,
+            device: authContext.device,
+          },
+          extraHeaders
+        );
+        return;
+      }
+
+      // GET /api/settings/auth & PATCH /api/settings/auth (Host-only)
+      if (pathname === '/api/settings/auth') {
+        if (method === 'GET') {
+          sendJson(res, 200, getAuthSettings());
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          const modeRaw = String(body?.mode || '').trim().toLowerCase();
+          if (!VALID_AUTH_MODES.has(modeRaw)) {
+            sendJson(res, 400, { error: "mode must be 'remote_optional' or 'remote_required'" });
+            return;
+          }
+          const next = { mode: modeRaw };
+          db.setSetting('auth_settings', next);
+          sseHub.broadcast('auth_settings_updated', next);
+          sendJson(res, 200, next);
+          return;
+        }
+      }
+
+      // GET /api/pairing/info (Host-only)
+      if (method === 'GET' && pathname === '/api/pairing/info') {
+        const targetPort = secondaryPort || primaryPort || 8790;
+        const info = await detectPairingInfo({
+          targetPort,
+          standaloneUrl: getStandaloneUrl(),
+          execFileImpl: opts.execFileImpl,
+        });
+        sendJson(res, 200, {
+          ...info,
+          authMode,
+          protocolVersion: PROTOCOL_VERSION,
+          version: appVersion,
+        });
+        return;
+      }
+
+      // POST /api/pairing/codes (Host-only)
+      if (method === 'POST' && pathname === '/api/pairing/codes') {
+        const body = await readJsonBody(req);
+        const targetPort = secondaryPort || primaryPort || 8790;
+        let baseUrl = normalizeBaseUrl(body?.url);
+        let hostName = String(body?.hostName || '').trim().slice(0, 64);
+
+        if (!baseUrl || !hostName) {
+          const detected = await detectPairingInfo({
+            targetPort,
+            standaloneUrl: getStandaloneUrl(),
+            execFileImpl: opts.execFileImpl,
+          });
+          if (!baseUrl) baseUrl = detected.recommendedUrl;
+          if (!hostName) hostName = detected.hostName;
+        }
+        if (!baseUrl) {
+          sendJson(res, 400, { error: 'Valid http:// or https:// pairing URL is required' });
+          return;
+        }
+
+        const rawTtl = Number(body?.ttlSeconds);
+        const ttlSeconds = Number.isFinite(rawTtl)
+          ? Math.max(MIN_PAIRING_TTL_SECONDS, Math.min(MAX_PAIRING_TTL_SECONDS, Math.floor(rawTtl)))
+          : DEFAULT_PAIRING_TTL_SECONDS;
+        const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
+        const generated = generatePairingCode();
+        const created = db.createPairingCode({
+          codeHash: generated.hash,
+          label: String(body?.label || '').trim().slice(0, 80),
+          expiresAt,
+        });
+        const uri = buildPairingUri({ baseUrl, code: generated.code, hostName });
+        const qrSvg = renderQrSvg(uri, { ecLevel: 'M', margin: 4 });
+
+        sendJson(res, 201, {
+          ok: true,
+          id: created.id,
+          code: generated.code,
+          uri,
+          qrSvg,
+          url: baseUrl,
+          hostName,
+          expiresAt,
+          ttlSeconds,
+        });
+        return;
+      }
+
+      // POST /api/pairing/exchange (Remote-accessible, rate-limited)
+      if (method === 'POST' && pathname === '/api/pairing/exchange') {
+        const limitCheck = pairingRateLimiter.check(reqInfo.clientIpKey);
+        if (!limitCheck.allowed) {
+          sendJson(
+            res,
+            429,
+            { error: 'Too many pairing attempts. Please try again later.', code: 'RATE_LIMITED' },
+            { 'Retry-After': String(limitCheck.retryAfterSec) }
+          );
+          return;
+        }
+
+        const body = await readJsonBody(req);
+        const normalized = normalizePairingCode(body?.code);
+        if (normalized.length < 8) {
+          pairingRateLimiter.recordFailure(reqInfo.clientIpKey);
+          sendJson(res, 400, { error: 'Invalid pairing code format', code: 'INVALID_CODE' });
+          return;
+        }
+
+        const issued = generateClientToken();
+        const deviceName = String(body?.deviceName || body?.name || 'Paired Device').trim().slice(0, 80) || 'Paired Device';
+        const platform = String(body?.platform || 'unknown').trim().toLowerCase().slice(0, 32) || 'unknown';
+        const exchanged = db.exchangePairingCode({
+          codeHash: sha256Hex(normalized),
+          deviceName,
+          platform,
+          tokenHash: issued.hash,
+          tokenPrefix: issued.prefix,
+        });
+
+        if (!exchanged.ok) {
+          pairingRateLimiter.recordFailure(reqInfo.clientIpKey);
+          const status = exchanged.reason === 'expired' ? 410 : exchanged.reason === 'consumed' ? 409 : 401;
+          const code =
+            exchanged.reason === 'expired'
+              ? 'CODE_EXPIRED'
+              : exchanged.reason === 'consumed'
+                ? 'CODE_CONSUMED'
+                : 'INVALID_CODE';
+          sendJson(res, status, { error: `Pairing code is ${exchanged.reason}`, code });
+          return;
+        }
+
+        pairingRateLimiter.reset(reqInfo.clientIpKey);
+        sseHub.broadcast('auth_tokens_updated', { reason: 'paired', deviceId: exchanged.device.id });
+        sendJson(res, 201, {
+          ok: true,
+          token: issued.token,
+          device: exchanged.device,
+          server: {
+            version: appVersion,
+            protocolVersion: PROTOCOL_VERSION,
+            serverInstanceId: sseHub.getServerInstanceId(),
+            capabilities: SERVER_CAPABILITIES,
+          },
+        });
+        return;
+      }
+
+      // POST /api/auth/session (Web/PWA cookie unlock via token or one-time pairing code)
+      if (method === 'POST' && pathname === '/api/auth/session') {
+        const limitCheck = pairingRateLimiter.check(reqInfo.clientIpKey);
+        if (!limitCheck.allowed) {
+          sendJson(
+            res,
+            429,
+            { error: 'Too many authentication attempts. Please try again later.', code: 'RATE_LIMITED' },
+            { 'Retry-After': String(limitCheck.retryAfterSec) }
+          );
+          return;
+        }
+
+        const body = await readJsonBody(req);
+        const rawCode = String(body?.code || '').trim();
+        const rawToken = String(body?.token || '').trim();
+
+        let sessionToken = '';
+        let device = null;
+
+        if (rawCode) {
+          const normalized = normalizePairingCode(rawCode);
+          if (normalized.length < 8) {
+            pairingRateLimiter.recordFailure(reqInfo.clientIpKey);
+            sendJson(res, 400, { error: 'Invalid pairing code format', code: 'INVALID_CODE' });
+            return;
+          }
+          const issued = generateClientToken();
+          const deviceName = String(body?.deviceName || 'Web / PWA Browser').trim().slice(0, 80) || 'Web / PWA Browser';
+          const platform = String(body?.platform || 'web').trim().toLowerCase().slice(0, 32) || 'web';
+          const exchanged = db.exchangePairingCode({
+            codeHash: sha256Hex(normalized),
+            deviceName,
+            platform,
+            tokenHash: issued.hash,
+            tokenPrefix: issued.prefix,
+          });
+          if (!exchanged.ok) {
+            pairingRateLimiter.recordFailure(reqInfo.clientIpKey);
+            const status = exchanged.reason === 'expired' ? 410 : exchanged.reason === 'consumed' ? 409 : 401;
+            sendJson(res, status, {
+              error: `Pairing code is ${exchanged.reason}`,
+              code: exchanged.reason === 'expired' ? 'CODE_EXPIRED' : exchanged.reason === 'consumed' ? 'CODE_CONSUMED' : 'INVALID_CODE',
+            });
+            return;
+          }
+          sessionToken = issued.token;
+          device = exchanged.device;
+          sseHub.broadcast('auth_tokens_updated', { reason: 'paired', deviceId: device.id });
+        } else if (rawToken) {
+          const matched = db.findActiveTokenByHash(sha256Hex(rawToken));
+          if (!matched) {
+            pairingRateLimiter.recordFailure(reqInfo.clientIpKey);
+            sendJson(res, 401, { error: 'Invalid or revoked token', code: 'INVALID_TOKEN' });
+            return;
+          }
+          sessionToken = rawToken;
+          device = matched;
+          touchTokenThrottled(matched.id);
+        } else {
+          sendJson(res, 400, { error: 'Either code or token is required' });
+          return;
+        }
+
+        pairingRateLimiter.reset(reqInfo.clientIpKey);
+        sendJson(
+          res,
+          200,
+          { ok: true, device, authMode },
+          { 'Set-Cookie': formatSessionCookie(sessionToken, { secure: reqInfo.isHttps }) }
+        );
+        return;
+      }
+
+      // POST /api/auth/logout
+      if (method === 'POST' && pathname === '/api/auth/logout') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        if (body?.revoke === true && authContext.authenticated && authContext.via === 'cookie' && authContext.device?.id) {
+          db.revokeClientToken(authContext.device.id);
+          sseHub.disconnectByTokenId(authContext.device.id);
+          sseHub.broadcast('auth_tokens_updated', { reason: 'revoked', deviceId: authContext.device.id });
+        }
+        sendJson(
+          res,
+          200,
+          { ok: true },
+          { 'Set-Cookie': formatClearSessionCookie({ secure: reqInfo.isHttps }) }
+        );
+        return;
+      }
+
+      // GET /api/auth/tokens & POST /api/auth/tokens (Host-only)
+      if (pathname === '/api/auth/tokens') {
+        if (method === 'GET') {
+          sendJson(res, 200, { tokens: db.listClientTokens() });
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const name = String(body?.name || '').trim().slice(0, 80);
+          if (!name) {
+            sendJson(res, 400, { error: 'Token name is required' });
+            return;
+          }
+          const platform = String(body?.platform || 'cli').trim().toLowerCase().slice(0, 32) || 'cli';
+          const issued = generateClientToken();
+          const device = db.createClientToken({
+            name,
+            platform,
+            tokenHash: issued.hash,
+            tokenPrefix: issued.prefix,
+          });
+          sseHub.broadcast('auth_tokens_updated', { reason: 'created', deviceId: device.id });
+          sendJson(res, 201, { ok: true, token: issued.token, device });
+          return;
+        }
+      }
+
+      // DELETE /api/auth/tokens/:id (Host-only)
+      const tokenDeleteMatch = pathname.match(/^\/api\/auth\/tokens\/([^/]+)$/);
+      if (method === 'DELETE' && tokenDeleteMatch) {
+        const tokenId = decodeParam(tokenDeleteMatch[1]);
+        const revoked = db.revokeClientToken(tokenId);
+        if (!revoked) {
+          sendJson(res, 404, { error: 'Token not found or already revoked' });
+          return;
+        }
+        const disconnectedSse = sseHub.disconnectByTokenId(revoked.id);
+        sseHub.broadcast('auth_tokens_updated', { reason: 'revoked', deviceId: revoked.id });
+        sendJson(res, 200, { ok: true, device: revoked, disconnectedSse });
         return;
       }
 
@@ -819,18 +1283,44 @@ export async function startServer(opts = {}) {
 
       // GET /api/bootstrap
       if (method === 'GET' && pathname === '/api/bootstrap') {
+        const rawMsgLimit = parsedUrl.searchParams.get('messagesLimit');
+        let messagesLimit = 200;
+        if (rawMsgLimit !== null && rawMsgLimit !== '') {
+          const parsedLimit = Number(rawMsgLimit);
+          if (!Number.isFinite(parsedLimit) || parsedLimit < 0) {
+            sendJson(res, 400, { error: 'messagesLimit must be a non-negative integer' });
+            return;
+          }
+          messagesLimit = Math.min(500, Math.floor(parsedLimit));
+        }
+
         const entities = db.listEntities();
         const messagesByThread = {};
+        const threadMeta = {};
         for (const entity of entities) {
-          messagesByThread[entity.id] = db.getMessages(entity.id);
+          const list = messagesLimit === 0 ? [] : db.getMessages(entity.id, { limit: messagesLimit });
+          messagesByThread[entity.id] = list;
+          threadMeta[entity.id] = db.getThreadMeta(entity.id, list);
         }
         const localCfg = getLocalLlmConfig();
         const localLlm = await listLocalModels({ config: localCfg });
         const acpProxy = await resolveEffectiveAcpProxy(getAcpProxyConfig());
         const cloudEngine = resolveCloudEngineKind();
         sendJson(res, 200, {
+          version: appVersion,
+          protocolVersion: PROTOCOL_VERSION,
+          serverInstanceId: sseHub.getServerInstanceId(),
+          syncCursor: db.getSyncCursor(),
           entities,
           messagesByThread,
+          threadMeta,
+          auth: {
+            mode: authMode,
+            isLocalHost: reqInfo.isDirectLocalHost,
+            authenticated: authContext.authenticated,
+            via: authContext.via,
+            device: authContext.device,
+          },
           cloudEngine,
           acpAvailable: isAcpAvailable(),
           acpBin: resolveAcpBinary() || null,
@@ -851,9 +1341,44 @@ export async function startServer(opts = {}) {
         return;
       }
 
+      // GET /api/sync?since=<int>&limit=<1..500>
+      if (method === 'GET' && pathname === '/api/sync') {
+        const rawSince = parsedUrl.searchParams.get('since');
+        let since = 0;
+        if (rawSince !== null && rawSince !== '') {
+          const parsedSince = Number(rawSince);
+          if (!Number.isFinite(parsedSince) || parsedSince < 0) {
+            sendJson(res, 400, { error: 'since must be a non-negative integer' });
+            return;
+          }
+          since = Math.floor(parsedSince);
+        }
+        const rawLimit = parsedUrl.searchParams.get('limit');
+        let limit = 200;
+        if (rawLimit !== null && rawLimit !== '') {
+          const parsedLimit = Number(rawLimit);
+          if (!Number.isFinite(parsedLimit) || parsedLimit < 1) {
+            sendJson(res, 400, { error: 'limit must be a positive integer' });
+            return;
+          }
+          limit = Math.min(500, Math.floor(parsedLimit));
+        }
+
+        const delta = db.getSyncDelta({ since, limit });
+        sendJson(res, 200, {
+          serverInstanceId: sseHub.getServerInstanceId(),
+          latestEventId: sseHub.getLatestEventId(),
+          ...delta,
+          activeRuns: orchestrator.getActiveRuns(),
+          pendingPermissions: orchestrator.getPendingPermissions(),
+        });
+        return;
+      }
+
       // GET /api/events (SSE)
       if (method === 'GET' && pathname === '/api/events') {
         const clientId = String(parsedUrl.searchParams.get('clientId') || '').trim().slice(0, 64);
+        const lastEventId = parsedUrl.searchParams.get('lastEventId') ?? req.headers['last-event-id'];
         const isStandaloneSocket =
           (secondaryPort > 0 && req.socket?.localPort === secondaryPort) ||
           (secondaryPort === 0 && envSidecarPort === null);
@@ -863,7 +1388,12 @@ export async function startServer(opts = {}) {
             : isStandaloneSocket
               ? 8
               : 2;
-        sseHub.addClient(req, res, { clientId, maxClients });
+        sseHub.addClient(req, res, {
+          clientId,
+          maxClients,
+          lastEventId,
+          tokenId: authContext.device?.id || null,
+        });
         return;
       }
 
@@ -1186,26 +1716,47 @@ export async function startServer(opts = {}) {
         }
       }
 
-      // POST /api/uploads
+      // POST /api/uploads (supports both JSON base64/dataUrl and raw binary body)
       if (method === 'POST' && pathname === '/api/uploads') {
-        const body = await readJsonBody(req, 12 * 1024 * 1024);
-        const rawName = String(body?.name || 'file').trim();
-        let mimeType = String(body?.mimeType || '').trim().toLowerCase();
-        let base64Payload = String(body?.dataBase64 || '').trim();
-        if (!base64Payload && body?.dataUrl) {
-          const dm = String(body.dataUrl).trim().match(/^data:([^;]+);base64,([A-Za-z0-9+/=\s]+)$/);
-          if (dm) {
-            mimeType = mimeType || dm[1].toLowerCase();
-            base64Payload = dm[2];
+        const contentType = String(req.headers['content-type'] || '')
+          .toLowerCase()
+          .split(';')[0]
+          .trim();
+        const isJsonUpload = !contentType || contentType === 'application/json';
+
+        let rawName = 'file';
+        let mimeType = '';
+        let buf = null;
+
+        if (isJsonUpload) {
+          const body = await readJsonBody(req, 12 * 1024 * 1024);
+          rawName = String(body?.name || 'file').trim();
+          mimeType = String(body?.mimeType || '').trim().toLowerCase();
+          let base64Payload = String(body?.dataBase64 || '').trim();
+          if (!base64Payload && body?.dataUrl) {
+            const dm = String(body.dataUrl).trim().match(/^data:([^;]+);base64,([A-Za-z0-9+/=\s]+)$/);
+            if (dm) {
+              mimeType = mimeType || dm[1].toLowerCase();
+              base64Payload = dm[2];
+            }
           }
+          if (!base64Payload) {
+            sendJson(res, 400, { error: 'Attachment payload is required' });
+            return;
+          }
+          const cleanBase64 = base64Payload.replace(/\s+/g, '');
+          buf = Buffer.from(cleanBase64, 'base64');
+        } else {
+          mimeType = contentType;
+          const queryName = String(parsedUrl.searchParams.get('name') || '').trim();
+          const headerNameRaw = String(req.headers['x-filename'] || '').trim();
+          const headerName = headerNameRaw ? decodeParam(headerNameRaw) : '';
+          const fallbackExt = MIME_DEFAULT_EXT.get(mimeType) || '';
+          rawName = queryName || headerName || `file${fallbackExt}`;
+          buf = await readRawBody(req, MAX_UPLOAD_BYTES);
         }
-        if (!base64Payload) {
-          sendJson(res, 400, { error: 'Attachment payload is required' });
-          return;
-        }
-        const cleanBase64 = base64Payload.replace(/\s+/g, '');
-        const buf = Buffer.from(cleanBase64, 'base64');
-        if (!buf.length || buf.length > MAX_UPLOAD_BYTES) {
+
+        if (!buf || !buf.length || buf.length > MAX_UPLOAD_BYTES) {
           sendJson(res, 400, { error: 'Attachment must be between 1 byte and 8MB' });
           return;
         }
@@ -1267,8 +1818,11 @@ export async function startServer(opts = {}) {
         }
 
         if (method === 'GET') {
-          const messages = db.getMessages(threadId);
-          sendJson(res, 200, { threadId, messages });
+          const before = parsedUrl.searchParams.get('before');
+          const after = parsedUrl.searchParams.get('after');
+          const limit = parsedUrl.searchParams.get('limit');
+          const page = db.getMessagesPage(threadId, { before, after, limit });
+          sendJson(res, 200, { threadId, ...page });
           return;
         }
 

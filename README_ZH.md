@@ -1,6 +1,6 @@
 # Agy Bot
 
-[English](./README.md) | **简体中文** | [官方路线图](./ROADMAP_ZH.md) | [贡献指南](./CONTRIBUTING.md)
+[English](./README.md) | **简体中文** | [客户端协议](./docs/API_ZH.md) | [官方路线图](./ROADMAP_ZH.md) | [贡献指南](./CONTRIBUTING.md)
 
 专为 **Antigravity** 打造的 Telegram 风格多智能体 IM 工作台插件。云端直接走官方 **ACP 协议（`agy acp --stdio`）**，本地可按角色混搭任意 **OpenAI 兼容本地模型**（`oMLX`、`LM Studio`、`Ollama` 或自定义端点）。
 

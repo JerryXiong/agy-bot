@@ -125,6 +125,13 @@ test('web/index.html, web/app.js, and web/styles.css share consistent IDs and CS
     'msg-image-card',
     'routing-trace-box',
     'creation-card',
+    'load-older-btn',
+    'pairing-card',
+    'pairing-qr-box',
+    'pairing-code-pill',
+    'pairing-device-row',
+    'qr-lightbox-card',
+    'auth-gate-overlay',
   ];
   for (const cls of requiredClasses) {
     assert.ok(cssClasses.has(cls), `Required CSS class .${cls} missing from styles.css`);
@@ -149,6 +156,10 @@ test('web/index.html, web/app.js, and web/styles.css share consistent IDs and CS
   assert.ok(appJs.includes('pendingReadThreads'));
   assert.ok(appJs.includes('evaluateBackgroundSsePolicy'));
   assert.ok(appJs.includes('computeDisplayedUnread'));
+  assert.ok(appJs.includes('/api/pairing/codes'));
+  assert.ok(appJs.includes('/api/auth/session'));
+  assert.ok(appJs.includes('auth_revoked'));
+  assert.ok(appJs.includes('loadOlderMessages'));
 });
 
 test('web/app.js background SSE policy and focused-thread unread suppression enforce review invariants', async () => {
@@ -234,7 +245,7 @@ test('web/app.js background SSE policy and focused-thread unread suppression enf
 });
 
 test('plugin manifests and codebase contain zero hardcoded secrets or personal traces', async () => {
-  const [pluginRaw, sidecarRaw, mpRaw, engineLocalRaw, appJsRaw, indexHtmlRaw, i18nJsRaw, readmeRaw, readmeZhRaw] =
+  const [pluginRaw, sidecarRaw, mpRaw, engineLocalRaw, appJsRaw, indexHtmlRaw, i18nJsRaw, readmeRaw, readmeZhRaw, apiDocRaw, apiDocZhRaw] =
     await Promise.all([
       fs.readFile(path.join(REPO_ROOT, 'plugin.json'), 'utf8'),
       fs.readFile(path.join(CLIENT_DIR, 'sidecar.json'), 'utf8'),
@@ -245,6 +256,8 @@ test('plugin manifests and codebase contain zero hardcoded secrets or personal t
       fs.readFile(path.join(WEB_DIR, 'i18n.js'), 'utf8'),
       fs.readFile(path.join(REPO_ROOT, 'README.md'), 'utf8'),
       fs.readFile(path.join(REPO_ROOT, 'README_ZH.md'), 'utf8'),
+      fs.readFile(path.join(REPO_ROOT, 'docs', 'API.md'), 'utf8'),
+      fs.readFile(path.join(REPO_ROOT, 'docs', 'API_ZH.md'), 'utf8'),
     ]);
 
   const plugin = JSON.parse(pluginRaw);
@@ -263,6 +276,6 @@ test('plugin manifests and codebase contain zero hardcoded secrets or personal t
   const codeCombined = `${engineLocalRaw}\n${appJsRaw}\n${indexHtmlRaw}\n${i18nJsRaw}`;
   assert.doesNotMatch(codeCombined, /web-search-brave/i);
 
-  const personalPortAndEnv = `${engineLocalRaw}\n${appJsRaw}\n${readmeRaw}\n${readmeZhRaw}`;
+  const personalPortAndEnv = `${engineLocalRaw}\n${appJsRaw}\n${readmeRaw}\n${readmeZhRaw}\n${apiDocRaw}\n${apiDocZhRaw}`;
   assert.doesNotMatch(personalPortAndEnv, /8012|OMLX_API_KEY|OMLX_URL/);
 });

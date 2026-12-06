@@ -3393,3 +3393,289 @@ a {
     animation: none !important;
   }
 }
+
+/* Message History Cursor Pagination */
+.load-older-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 10px;
+}
+
+.load-older-btn {
+  padding: 5px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  cursor: pointer;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.load-older-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.load-older-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+/* Host Client Pairing & Devices Section (Inspector Drawer) */
+.pairing-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pairing-url-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.pairing-url-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.pairing-qr-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.pairing-qr-box {
+  width: 176px;
+  height: 176px;
+  padding: 8px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  cursor: zoom-in;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.15s ease;
+}
+
+.pairing-qr-box:hover {
+  transform: scale(1.02);
+}
+
+.pairing-qr-box svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.pairing-code-pill {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 5px 12px;
+  border-radius: 8px;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  text-align: center;
+  user-select: all;
+}
+
+.pairing-countdown {
+  font-size: 11.5px;
+  color: var(--accent);
+  font-family: var(--font-mono);
+}
+
+.pairing-countdown.expired {
+  color: var(--red);
+}
+
+.pairing-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+}
+
+.pairing-token-once {
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--amber-border);
+  background: var(--amber-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pairing-token-once code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  word-break: break-all;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-sidebar);
+  color: var(--text-primary);
+  user-select: all;
+}
+
+.pairing-script-form {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.pairing-script-form input {
+  flex: 1;
+  min-width: 0;
+}
+
+.pairing-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pairing-device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.pairing-device-row.is-revoked {
+  opacity: 0.55;
+}
+
+.pairing-device-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pairing-device-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pairing-device-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pairing-platform-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.pairing-device-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+/* QR Lightbox */
+.qr-lightbox-card {
+  max-width: 360px;
+  align-items: center;
+  text-align: center;
+}
+
+.qr-lightbox-card .modal-head {
+  width: 100%;
+}
+
+.qr-lightbox-svg {
+  width: 248px;
+  height: 248px;
+  padding: 10px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  margin: 8px auto;
+}
+
+.qr-lightbox-svg svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.qr-lightbox-url {
+  word-break: break-all;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+/* Remote Auth Unlock Gate */
+.auth-gate-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(8, 13, 21, 0.84);
+  backdrop-filter: blur(8px);
+}
+
+.auth-gate-overlay.hidden {
+  display: none;
+}
+
+.auth-gate-card {
+  width: min(400px, 100%);
+}
+
+.auth-gate-brand {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.auth-gate-brand h2 {
+  margin: 0 0 2px;
+  font-size: 16px;
+}
+
+.auth-gate-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auth-gate-error {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--red);
+  background: var(--red-soft);
+  border: 1px solid var(--red-border);
+}

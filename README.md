@@ -1,6 +1,6 @@
 # Agy Bot
 
-**English** | [简体中文](./README_ZH.md) | [Roadmap](./ROADMAP.md) | [Contributing](./CONTRIBUTING.md)
+**English** | [简体中文](./README_ZH.md) | [API Protocol](./docs/API.md) | [Roadmap](./ROADMAP.md) | [Contributing](./CONTRIBUTING.md)
 
 A Telegram-style multi-agent IM workbench inside **Antigravity**, powered by **Official Antigravity ACP (`agy acp --stdio`)** and **local OpenAI-compatible LLMs** (`oMLX`, `LM Studio`, `Ollama`, or custom endpoints).
 

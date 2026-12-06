@@ -323,6 +323,66 @@
       </div>
     </div>
 
+    <!-- Pairing QR Lightbox Modal -->
+    <div id="qr-lightbox-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qr-lightbox-title">
+      <div class="modal-card qr-lightbox-card">
+        <div class="modal-head">
+          <h2 id="qr-lightbox-title">Scan to Pair Client</h2>
+          <button type="button" id="qr-lightbox-close" class="icon-btn" aria-label="Close">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none">
+              <path d="M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+        <div id="qr-lightbox-svg" class="qr-lightbox-svg"></div>
+        <div id="qr-lightbox-code" class="pairing-code-pill"></div>
+        <div id="qr-lightbox-url" class="drawer-text qr-lightbox-url"></div>
+        <div class="modal-actions">
+          <button type="button" id="qr-lightbox-copy-code" class="btn-ghost">Copy Code</button>
+          <button type="button" id="qr-lightbox-copy-uri" class="btn-solid">Copy Pairing URI</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Remote Access Unlock Gate Overlay -->
+    <div id="auth-gate-overlay" class="auth-gate-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="auth-gate-title">
+      <div class="modal-card auth-gate-card">
+        <div class="auth-gate-brand">
+          <img src="./logo.svg" alt="" width="28" height="28" />
+          <div>
+            <h2 id="auth-gate-title">Unlock Agy Bot</h2>
+            <p id="auth-gate-subtitle" class="drawer-text">Remote access requires pairing on the host Mac.</p>
+          </div>
+        </div>
+        <div class="modal-tabs" role="tablist">
+          <button type="button" id="auth-gate-tab-code" class="modal-tab-btn active" role="tab" aria-selected="true">Pairing Code</button>
+          <button type="button" id="auth-gate-tab-token" class="modal-tab-btn" role="tab" aria-selected="false">Access Token</button>
+        </div>
+        <form id="auth-gate-form" class="modal-form">
+          <div id="auth-gate-code-fields" class="auth-gate-fields">
+            <label class="form-field">
+              <span id="lbl-auth-gate-code">One-Time Pairing Code</span>
+              <input type="text" id="auth-gate-code-input" placeholder="XXXX-XXXX-XXXX" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" />
+            </label>
+            <label class="form-field">
+              <span id="lbl-auth-gate-device">Device Name (optional)</span>
+              <input type="text" id="auth-gate-device-input" placeholder="e.g. iPhone Safari PWA" />
+            </label>
+          </div>
+          <div id="auth-gate-token-fields" class="auth-gate-fields hidden">
+            <label class="form-field">
+              <span id="lbl-auth-gate-token">Client Access Token</span>
+              <input type="password" id="auth-gate-token-input" placeholder="agy_tok_..." autocomplete="off" spellcheck="false" />
+            </label>
+          </div>
+          <div id="auth-gate-error" class="auth-gate-error hidden" role="alert"></div>
+          <div class="modal-actions">
+            <button type="submit" id="auth-gate-submit" class="btn-solid">Unlock</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
     <!-- Subtle Toast -->
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   </div>
