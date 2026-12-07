@@ -25,12 +25,14 @@ import {
   resolveAcpBinary,
   getAcpAvailableModels,
   getAcpConnectionState,
+  getAcpSessionContextUsage,
   closeAcpClient,
   normalizeAcpProxyConfig,
   resolveEffectiveAcpProxy,
   setAcpProxyConfigGetter,
   validateProxyUrl,
 } from './server/engine-acp.mjs';
+import { computeEntityContextUsage } from './server/context-usage.mjs';
 import {
   LOCAL_LLM_PRESETS,
   resolveLocalConfig,
@@ -1294,16 +1296,32 @@ export async function startServer(opts = {}) {
           messagesLimit = Math.min(500, Math.floor(parsedLimit));
         }
 
-        const entities = db.listEntities();
+        const rawEntities = db.listEntities();
         const messagesByThread = {};
         const threadMeta = {};
-        for (const entity of entities) {
+        for (const entity of rawEntities) {
           const list = messagesLimit === 0 ? [] : db.getMessages(entity.id, { limit: messagesLimit });
           messagesByThread[entity.id] = list;
           threadMeta[entity.id] = db.getThreadMeta(entity.id, list);
         }
         const localCfg = getLocalLlmConfig();
         const localLlm = await listLocalModels({ config: localCfg });
+        const localModelsList = Array.isArray(localLlm?.models) ? localLlm.models : [];
+        const entities = rawEntities.map((entity) => {
+          const list = messagesByThread[entity.id] || [];
+          const lastMsgUsage = [...list]
+            .reverse()
+            .find((m) => m?.meta?.reasoning?.usage)?.meta?.reasoning?.usage || null;
+          return {
+            ...entity,
+            contextUsage: computeEntityContextUsage(entity, {
+              liveAcpUsage: getAcpSessionContextUsage(entity.agyConversationId),
+              localModels: localModelsList,
+              lastMessageUsage: lastMsgUsage,
+              recentMessages: list,
+            }),
+          };
+        });
         const acpProxy = await resolveEffectiveAcpProxy(getAcpProxyConfig());
         const cloudEngine = resolveCloudEngineKind();
         sendJson(res, 200, {
@@ -1326,6 +1344,7 @@ export async function startServer(opts = {}) {
           acpBin: resolveAcpBinary() || null,
           acpModels: getAcpAvailableModels(),
           acpProxy,
+          acpConnection: getAcpConnectionState(),
           localWebSearchAvailable: isLocalWebSearchAvailable(),
           localSettings: serializeLocalSettings(localCfg),
           localLlm,
@@ -1365,10 +1384,27 @@ export async function startServer(opts = {}) {
         }
 
         const delta = db.getSyncDelta({ since, limit });
+        const enrichedEntities = (delta.entities || []).map((entity) => {
+          const recentMsgs = entity.engine === 'local' && entity.kind !== 'group'
+            ? db.getMessages(entity.id, { limit: 20 })
+            : [];
+          const lastMsgUsage = recentMsgs.length
+            ? ([...recentMsgs].reverse().find((m) => m?.meta?.reasoning?.usage)?.meta?.reasoning?.usage || null)
+            : null;
+          return {
+            ...entity,
+            contextUsage: computeEntityContextUsage(entity, {
+              liveAcpUsage: getAcpSessionContextUsage(entity.agyConversationId),
+              lastMessageUsage: lastMsgUsage,
+              recentMessages: recentMsgs,
+            }),
+          };
+        });
         sendJson(res, 200, {
           serverInstanceId: sseHub.getServerInstanceId(),
           latestEventId: sseHub.getLatestEventId(),
           ...delta,
+          entities: enrichedEntities,
           activeRuns: orchestrator.getActiveRuns(),
           pendingPermissions: orchestrator.getPendingPermissions(),
         });
@@ -1535,9 +1571,127 @@ export async function startServer(opts = {}) {
           sendJson(res, 404, { error: 'Bot not found' });
           return;
         }
-        const updated = db.resetBotConversation(botId) || db.getEntity(botId);
+        const updatedRaw = db.resetBotConversation(botId) || db.getEntity(botId);
+        const updated = {
+          ...updatedRaw,
+          contextUsage: computeEntityContextUsage(updatedRaw, {
+            liveAcpUsage: getAcpSessionContextUsage(updatedRaw?.agyConversationId),
+          }),
+        };
         sseHub.broadcast('entity_updated', { entity: updated });
         sendJson(res, 200, { ok: true, bot: updated, entity: updated });
+        return;
+      }
+
+      // GET /api/bots/:id/sessions & POST /api/bots/:id/sessions (new blank session + archive previous)
+      const sessionsListMatch = pathname.match(/^\/api\/bots\/([^/]+)\/sessions$/);
+      if (sessionsListMatch) {
+        const botId = decodeParam(sessionsListMatch[1]);
+        const existing = db.getEntity(botId);
+        if (!existing) {
+          sendJson(res, 404, { error: 'Bot not found' });
+          return;
+        }
+        if (method === 'GET') {
+          const sessions = db.listBotSessions(botId).map((s) => {
+            const liveCtx = s.isActive
+              ? computeEntityContextUsage(existing, {
+                  liveAcpUsage: getAcpSessionContextUsage(existing.agyConversationId),
+                })
+              : null;
+            return {
+              ...s,
+              contextUsed: liveCtx?.used ?? s.contextUsed,
+              contextWindow: liveCtx?.windowSize ?? s.contextWindow,
+            };
+          });
+          sendJson(res, 200, { ok: true, botId, sessions });
+          return;
+        }
+        if (method === 'POST') {
+          for (const active of orchestrator.getActiveRuns()) {
+            if (active.threadId === botId) {
+              orchestrator.cancelRun(active.runId);
+            }
+          }
+          const prevCtx = computeEntityContextUsage(existing, {
+            liveAcpUsage: getAcpSessionContextUsage(existing.agyConversationId),
+          });
+          const created = db.createNewBotSession(botId, {
+            contextUsed: prevCtx?.used || 0,
+            contextWindow: prevCtx?.windowSize || 0,
+          });
+          const updatedEntity = {
+            ...created.entity,
+            contextUsage: computeEntityContextUsage(created.entity),
+          };
+          sseHub.broadcast('thread_cleared', { threadId: botId, entity: updatedEntity });
+          sseHub.broadcast('entity_updated', { entity: updatedEntity });
+          sendJson(res, 201, {
+            ok: true,
+            session: created.session,
+            previousSession: created.previousSession,
+            entity: updatedEntity,
+            reusedEmpty: Boolean(created.reusedEmpty),
+          });
+          return;
+        }
+      }
+
+      // POST /api/bots/:id/sessions/:sessionId/activate
+      const activateSessionMatch = pathname.match(/^\/api\/bots\/([^/]+)\/sessions\/([^/]+)\/activate$/);
+      if (method === 'POST' && activateSessionMatch) {
+        const botId = decodeParam(activateSessionMatch[1]);
+        const sessionId = decodeParam(activateSessionMatch[2]);
+        const existing = db.getEntity(botId);
+        if (!existing) {
+          sendJson(res, 404, { error: 'Bot not found' });
+          return;
+        }
+        for (const active of orchestrator.getActiveRuns()) {
+          if (active.threadId === botId) {
+            orchestrator.cancelRun(active.runId);
+          }
+        }
+        const curCtx = computeEntityContextUsage(existing, {
+          liveAcpUsage: getAcpSessionContextUsage(existing.agyConversationId),
+        });
+        const switched = db.activateBotSession(botId, sessionId, {
+          currentContextUsed: curCtx?.used || 0,
+          currentContextWindow: curCtx?.windowSize || 0,
+        });
+        if (!switched) {
+          sendJson(res, 404, { error: 'Session not found' });
+          return;
+        }
+        const updatedEntity = {
+          ...switched.entity,
+          contextUsage: computeEntityContextUsage(switched.entity, {
+            liveAcpUsage: getAcpSessionContextUsage(switched.entity.agyConversationId),
+          }),
+        };
+        sseHub.broadcast('entity_updated', { entity: updatedEntity });
+        sendJson(res, 200, {
+          ok: true,
+          session: switched.session,
+          entity: updatedEntity,
+          messages: switched.messages,
+        });
+        return;
+      }
+
+      // DELETE /api/bots/:id/sessions/:sessionId
+      const deleteSessionMatch = pathname.match(/^\/api\/bots\/([^/]+)\/sessions\/([^/]+)$/);
+      if (method === 'DELETE' && deleteSessionMatch) {
+        const botId = decodeParam(deleteSessionMatch[1]);
+        const sessionId = decodeParam(deleteSessionMatch[2]);
+        const resDel = db.deleteBotSession(botId, sessionId);
+        if (!resDel.deleted) {
+          const status = resDel.reason === 'cannot_delete_active' ? 400 : 404;
+          sendJson(res, status, { error: resDel.reason === 'cannot_delete_active' ? 'Cannot delete active session' : 'Session not found' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, deleted: true, sessionId });
         return;
       }
 
@@ -1893,9 +2047,11 @@ export async function startServer(opts = {}) {
             }
           }
 
+          const sendMode = body.mode === 'interrupt' ? 'interrupt' : 'queue';
           const result = orchestrator.handleUserMessage(threadId, text, {
             lang: body.lang,
             attachments: validatedAttachments,
+            mode: sendMode,
           });
           const status = result?.cleared ? 200 : 202;
           if (dedupKey) {
@@ -1957,6 +2113,15 @@ export async function startServer(opts = {}) {
       if (method === 'POST' && cancelMatch) {
         const runId = decodeParam(cancelMatch[1]);
         const result = orchestrator.cancelRun(runId);
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      // POST /api/runs/:id/promote — interrupt active turn and run this queued item immediately
+      const promoteMatch = pathname.match(/^\/api\/runs\/([^/]+)\/promote$/);
+      if (method === 'POST' && promoteMatch) {
+        const runId = decodeParam(promoteMatch[1]);
+        const result = orchestrator.promoteRun(runId);
         sendJson(res, 200, { ok: true, ...result });
         return;
       }

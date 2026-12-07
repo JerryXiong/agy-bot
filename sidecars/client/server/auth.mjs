@@ -22,13 +22,16 @@ export const SERVER_CAPABILITIES = Object.freeze([
   'incremental_sync',
   'sse_replay',
   'binary_uploads',
+  'interrupt_send',
+  'bot_sessions',
+  'context_usage',
 ]);
 
 export const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
 export const TAILSCALE_HOST_RE =
   /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.ts\.net(:\d+)?$/i;
 
-// Crockford-style unambiguous 32-char alphabet (excludes 0/O/1/I/L)
+// Unambiguous 30-char alphabet (excludes 0/O/1/I/L/U)
 const PAIRING_ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
 
 export function normalizeAuthMode(raw) {
@@ -57,10 +60,9 @@ export function normalizePairingCode(raw) {
 }
 
 export function generatePairingCode() {
-  const bytes = crypto.randomBytes(12);
   let raw = '';
   for (let i = 0; i < 12; i += 1) {
-    raw += PAIRING_ALPHABET[bytes[i] & 31];
+    raw += PAIRING_ALPHABET[crypto.randomInt(0, PAIRING_ALPHABET.length)];
   }
   const formatted = `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
   return {

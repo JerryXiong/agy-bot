@@ -338,11 +338,12 @@ async function streamOneLocalRound({
     model,
     messages,
     stream: true,
+    stream_options: { include_usage: true },
     temperature: 0.7,
     ...(Array.isArray(tools) && tools.length > 0 ? { tools, tool_choice: 'auto' } : {}),
   };
 
-  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+  let res = await fetch(`${baseUrl}/v1/chat/completions`, {
     method: 'POST',
     headers: buildLocalHeaders(config, {
       'Content-Type': 'application/json',
@@ -352,6 +353,25 @@ async function streamOneLocalRound({
   });
 
   onActivity?.();
+
+  if (res.status === 400) {
+    const errBody = await res.text().catch(() => '');
+    if (/stream_options/i.test(errBody)) {
+      const fallbackBody = { ...body };
+      delete fallbackBody.stream_options;
+      res = await fetch(`${baseUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: buildLocalHeaders(config, {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify(fallbackBody),
+        signal,
+      });
+      onActivity?.();
+    } else {
+      throw new Error(`Local LLM HTTP ${res.status}: ${errBody.slice(0, 240) || res.statusText}`);
+    }
+  }
 
   if (!res.ok) {
     const errBody = await res.text().catch(() => '');
@@ -364,6 +384,7 @@ async function streamOneLocalRound({
   let partialText = '';
   let partialThinking = '';
   let actualModel = model;
+  let roundUsage = null;
   const toolCallMap = new Map();
 
   const mergeToolCallDeltas = (deltas) => {
@@ -404,6 +425,32 @@ async function streamOneLocalRound({
 
     if (chunk?.model) {
       actualModel = String(chunk.model);
+    }
+
+    if (chunk?.usage && typeof chunk.usage === 'object') {
+      const inputTokens = Math.max(0, Number(chunk.usage.prompt_tokens ?? chunk.usage.input_tokens ?? 0));
+      const outputTokens = Math.max(0, Number(chunk.usage.completion_tokens ?? chunk.usage.output_tokens ?? 0));
+      const cacheReadTokens = Math.max(
+        0,
+        Number(
+          chunk.usage.prompt_tokens_details?.cached_tokens
+            ?? chunk.usage.cached_tokens
+            ?? chunk.usage.cache_read_tokens
+            ?? 0
+        )
+      );
+      const totalTokens = Math.max(
+        inputTokens + outputTokens,
+        Number(chunk.usage.total_tokens ?? 0)
+      );
+      if (inputTokens > 0 || outputTokens > 0 || totalTokens > 0) {
+        roundUsage = {
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
+          totalTokens,
+        };
+      }
     }
 
     const choice = chunk?.choices?.[0];
@@ -470,6 +517,7 @@ async function streamOneLocalRound({
     rawContent: partialText,
     toolCalls,
     model: actualModel,
+    usage: roundUsage,
   };
 }
 
@@ -579,6 +627,7 @@ export async function runLocalTurn({
     const allThinkingParts = [];
     let completedToolCount = 0;
     let actualModel = requestedModel;
+    let latestUsage = null;
 
     const makeChunkProgressHandler = (stepNum) => ({ text, thinking, model }) => {
       actualModel = model || actualModel;
@@ -622,6 +671,9 @@ export async function runLocalTurn({
       });
 
       actualModel = roundRes.model || actualModel;
+      if (roundRes.usage) {
+        latestUsage = roundRes.usage;
+      }
       if (roundRes.thinking) {
         allThinkingParts.push(roundRes.thinking);
       }
@@ -654,6 +706,9 @@ export async function runLocalTurn({
             onChunkProgress: makeChunkProgressHandler(round + 2),
           });
           actualModel = retryRes.model || actualModel;
+          if (retryRes.usage) {
+            latestUsage = retryRes.usage;
+          }
           if (retryRes.thinking) {
             allThinkingParts.push(retryRes.thinking);
           }
@@ -679,6 +734,7 @@ export async function runLocalTurn({
           toolCalls: allToolCalls,
           completedToolCount,
           model: actualModel,
+          usage: latestUsage,
         };
       }
 

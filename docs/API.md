@@ -32,7 +32,10 @@ Always reachable (even when `remote_required` is enabled and the client is not y
     "cursor_pagination",
     "incremental_sync",
     "sse_replay",
-    "binary_uploads"
+    "binary_uploads",
+    "interrupt_send",
+    "bot_sessions",
+    "context_usage"
   ],
   "authMode": "remote_optional",
   "authRequired": false,
@@ -124,7 +127,7 @@ curl -X POST "https://my-mac.tail1234.ts.net:8790/api/pairing/exchange" \
     "version": "0.3.1",
     "protocolVersion": 1,
     "serverInstanceId": "9c6c8a4b-6f2d-4c5c-96f9-26a19be31a12",
-    "capabilities": ["token_auth", "pairing_qr", "cursor_pagination", "incremental_sync", "sse_replay", "binary_uploads"]
+    "capabilities": ["token_auth", "pairing_qr", "cursor_pagination", "incremental_sync", "sse_replay", "binary_uploads", "interrupt_send", "bot_sessions", "context_usage"]
   }
 }
 ```
@@ -291,7 +294,7 @@ Native clients with local SQLite / SwiftData caches should follow this zero-gap 
 | `GET` | `/api/bootstrap?messagesLimit=50` | Initial workspace snapshot (`entities`, `messagesByThread`, `threadMeta`, `syncCursor`, `serverInstanceId`, `auth`, `activeRuns`, `pendingPermissions`, settings). `messagesLimit` accepts `0..500` (default `200`). |
 | `GET` | `/api/sync?since=0&limit=200` | Global incremental delta since `updatedSeq > since`. Returns `{ serverInstanceId, latestEventId, syncCursor, nextCursor, hasMore, messages, clearedThreads, entities, activeRuns, pendingPermissions }`. |
 | `GET` | `/api/threads/:id/messages` | Cursor-paginated history. Query params: `before` (`seq` or message `id`), `after` (`seq` or message `id`), `limit` (`1..500`, default `50` with cursor / `200` without). `before` and `after` are mutually exclusive. Returns `{ threadId, messages, hasMoreBefore, hasMoreAfter, oldestCursor, newestCursor, latestSeq }`. |
-| `POST` | `/api/threads/:id/messages` | Sends a user message `{ text, attachments?, clientMsgId?, lang? }` (`clientMsgId` provides 60s idempotency deduplication). Returns `202` (or `200` for `/reset` / `/clear` slash commands). |
+| `POST` | `/api/threads/:id/messages` | Sends a user message `{ text, attachments?, clientMsgId?, lang?, mode? }`. `mode` defaults to `"queue"`; pass `"interrupt"` to cancel the active turn in this thread and execute immediately ahead of queued items. `clientMsgId` provides 60s idempotency deduplication. Returns `202` (or `200` for `/reset` / `/clear` slash commands). |
 | `POST` | `/api/threads/:id/read` | Clears `unread` counter to `0` and broadcasts `entity_updated`. |
 | `POST` | `/api/threads/:id/clear` | Cancels active runs in thread, deletes thread messages, resets ACP session, advances `clearedSeq`, and broadcasts `thread_cleared`. |
 | `POST` | `/api/threads/chief/ingest` | CC/forwards `{ fromBotId?, text }` into Chief's thread. |
@@ -305,6 +308,10 @@ Native clients with local SQLite / SwiftData caches should follow this zero-gap 
 | `PATCH` | `/api/bots/:id` | Updates bot/group fields (`name`, `role`, `tone`, `engine`, `model`, `keywords`, `sandbox`, `subtitle`, `skills`, `pinned`, `members`, `color`, `bg1`, `bg2`). Changing `model`/`engine`/`role`/`tone`/`sandbox` automatically resets bound ACP session (`sessionReset: true`). |
 | `DELETE` | `/api/bots/:id` | Deletes a specialist or group (Chief cannot be deleted). |
 | `POST` | `/api/bots/:id/reset` | Resets a bot's bound `agyConversationId`. |
+| `GET` | `/api/bots/:id/sessions` | Lists active and archived sessions for a bot (title, messageCount, contextUsed, contextWindow, agyConversationId). |
+| `POST` | `/api/bots/:id/sessions` | Archives the current active session and opens a fresh blank session (`agyConversationId = null`, context reset to `0`). |
+| `POST` | `/api/bots/:id/sessions/:sessionId/activate` | Switches the bot's active view & `agyConversationId` back to an archived session and returns its messages. |
+| `DELETE` | `/api/bots/:id/sessions/:sessionId` | Deletes an archived (non-active) session and its messages. |
 | `POST` / `DELETE` | `/api/bots/:id/avatar` | Uploads (`{ dataUrl }` PNG/JPG/WebP/GIF <= 1MB) or clears custom avatar. |
 | `GET` | `/api/avatars/:filename` | Serves stored avatar image with immutable caching. |
 
@@ -316,6 +323,7 @@ Native clients with local SQLite / SwiftData caches should follow this zero-gap 
 | `GET` | `/api/media?path=<absPath>` | Serves allowed image extensions (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.svg`, `.avif`) within safe host roots. |
 | `POST` | `/api/permissions/:id` | Resolves an interactive ACP tool approval: `{ optionId }` or `{ cancelled: true }`. |
 | `POST` | `/api/runs/:id/cancel` | Cancels an active or queued run. |
+| `POST` | `/api/runs/:id/promote` | Interrupts the currently executing turn in the same thread and moves this queued run to the front of the queue to execute immediately. |
 
 ### Global Settings
 

@@ -1,0 +1,765 @@
+import Foundation
+
+public enum MessageSendMode: String, Codable, Sendable, Equatable {
+    case queue
+    case interrupt
+}
+
+public struct ActiveRun: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var id: String { runId }
+    public let runId: String
+    public var threadId: String
+    public var botId: String?
+    public var botName: String?
+    public var userMessageId: String?
+    public var promptPreview: String?
+    public var status: String
+    public var label: String?
+    public var toolCalls: [ToolCallSummary]
+    public var thinking: String
+    public var steps: [ReasoningStep]
+    public var partialText: String
+    public var model: String?
+    public var startedAt: Double?
+    public var active: Bool
+
+    public init(
+        runId: String,
+        threadId: String,
+        botId: String? = nil,
+        botName: String? = nil,
+        userMessageId: String? = nil,
+        promptPreview: String? = nil,
+        status: String = "thinking",
+        label: String? = nil,
+        toolCalls: [ToolCallSummary] = [],
+        thinking: String = "",
+        steps: [ReasoningStep] = [],
+        partialText: String = "",
+        model: String? = nil,
+        startedAt: Double? = nil,
+        active: Bool = true
+    ) {
+        self.runId = runId
+        self.threadId = threadId
+        self.botId = botId
+        self.botName = botName
+        self.userMessageId = userMessageId
+        self.promptPreview = promptPreview
+        self.status = status
+        self.label = label
+        self.toolCalls = toolCalls
+        self.thinking = thinking
+        self.steps = steps
+        self.partialText = partialText
+        self.model = model
+        self.startedAt = startedAt
+        self.active = active
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case runId, id, threadId, botId, botName, userMessageId, promptPreview, status, label
+        case toolCalls, thinking, steps, partialText, model, startedAt, active
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        runId = (try? c.decode(String.self, forKey: .runId))
+            ?? (try? c.decode(String.self, forKey: .id))
+            ?? UUID().uuidString
+        threadId = (try? c.decode(String.self, forKey: .threadId)) ?? ""
+        botId = try? c.decodeIfPresent(String.self, forKey: .botId)
+        botName = try? c.decodeIfPresent(String.self, forKey: .botName)
+        userMessageId = try? c.decodeIfPresent(String.self, forKey: .userMessageId)
+        promptPreview = try? c.decodeIfPresent(String.self, forKey: .promptPreview)
+        status = (try? c.decode(String.self, forKey: .status)) ?? "thinking"
+        label = try? c.decodeIfPresent(String.self, forKey: .label)
+        toolCalls = (try? c.decode([ToolCallSummary].self, forKey: .toolCalls)) ?? []
+        thinking = (try? c.decode(String.self, forKey: .thinking)) ?? ""
+        steps = (try? c.decode([ReasoningStep].self, forKey: .steps)) ?? []
+        partialText = (try? c.decode(String.self, forKey: .partialText)) ?? ""
+        model = try? c.decodeIfPresent(String.self, forKey: .model)
+        startedAt = try? c.decodeIfPresent(Double.self, forKey: .startedAt)
+        let st = status.lowercased()
+        let terminal = st == "done" || st == "error" || st == "cancelled"
+        active = (try? c.decode(Bool.self, forKey: .active)) ?? !terminal
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(runId, forKey: .runId)
+        try c.encode(threadId, forKey: .threadId)
+        try c.encodeIfPresent(botId, forKey: .botId)
+        try c.encodeIfPresent(botName, forKey: .botName)
+        try c.encodeIfPresent(userMessageId, forKey: .userMessageId)
+        try c.encodeIfPresent(promptPreview, forKey: .promptPreview)
+        try c.encode(status, forKey: .status)
+        try c.encodeIfPresent(label, forKey: .label)
+        try c.encode(toolCalls, forKey: .toolCalls)
+        try c.encode(thinking, forKey: .thinking)
+        try c.encode(steps, forKey: .steps)
+        try c.encode(partialText, forKey: .partialText)
+        try c.encodeIfPresent(model, forKey: .model)
+        try c.encodeIfPresent(startedAt, forKey: .startedAt)
+        try c.encode(active, forKey: .active)
+    }
+
+    public var isQueued: Bool {
+        status.lowercased() == "queued"
+    }
+
+    public var isTerminal: Bool {
+        let st = status.lowercased()
+        return !active || st == "done" || st == "error" || st == "cancelled"
+    }
+}
+
+public struct PermissionOption: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var id: String { optionId }
+    public let optionId: String
+    public var name: String
+    public var kind: String?
+
+    public init(optionId: String, name: String, kind: String? = nil) {
+        self.optionId = optionId
+        self.name = name
+        self.kind = kind
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case optionId, id, name, label, kind
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        optionId = (try? c.decode(String.self, forKey: .optionId))
+            ?? (try? c.decode(String.self, forKey: .id))
+            ?? "allow_once"
+        name = (try? c.decode(String.self, forKey: .name))
+            ?? (try? c.decode(String.self, forKey: .label))
+            ?? optionId
+        kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(optionId, forKey: .optionId)
+        try c.encode(name, forKey: .name)
+        try c.encodeIfPresent(kind, forKey: .kind)
+    }
+
+    public var isDestructiveOrReject: Bool {
+        let k = (kind ?? optionId).lowercased()
+        return k.contains("reject") || k.contains("deny") || k.contains("cancel")
+    }
+}
+
+public struct PermissionToolCall: Codable, Sendable, Equatable, Hashable {
+    public var title: String?
+    public var name: String?
+    public var kind: String?
+    public var rawInputText: String?
+
+    public init(title: String? = nil, name: String? = nil, kind: String? = nil, rawInputText: String? = nil) {
+        self.title = title
+        self.name = name
+        self.kind = kind
+        self.rawInputText = rawInputText
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case title, name, kind, rawInput
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = try? c.decodeIfPresent(String.self, forKey: .title)
+        name = try? c.decodeIfPresent(String.self, forKey: .name)
+        kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+        if let rawVal = try? c.decodeIfPresent(AnyJSONValue.self, forKey: .rawInput) {
+            rawInputText = rawVal.prettyString
+        } else {
+            rawInputText = nil
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(name, forKey: .name)
+        try c.encodeIfPresent(kind, forKey: .kind)
+        try c.encodeIfPresent(rawInputText, forKey: .rawInput)
+    }
+}
+
+public struct PendingPermission: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public let id: String
+    public var runId: String?
+    public var threadId: String
+    public var botId: String?
+    public var botName: String?
+    public var title: String?
+    public var kind: String?
+    public var toolCall: PermissionToolCall?
+    public var options: [PermissionOption]
+    public var createdAt: Double?
+
+    public init(
+        id: String,
+        runId: String? = nil,
+        threadId: String,
+        botId: String? = nil,
+        botName: String? = nil,
+        title: String? = nil,
+        kind: String? = nil,
+        toolCall: PermissionToolCall? = nil,
+        options: [PermissionOption] = [],
+        createdAt: Double? = nil
+    ) {
+        self.id = id
+        self.runId = runId
+        self.threadId = threadId
+        self.botId = botId
+        self.botName = botName
+        self.title = title
+        self.kind = kind
+        self.toolCall = toolCall
+        self.options = options
+        self.createdAt = createdAt
+    }
+
+    public var displayTitle: String {
+        let t = (toolCall?.title ?? toolCall?.name ?? title ?? "Tool Permission")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? "Tool Permission" : t
+    }
+
+    public var displayKind: String {
+        toolCall?.kind ?? kind ?? "tool"
+    }
+}
+
+public enum AnyJSONValue: Codable, Sendable, Equatable, Hashable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case object([String: AnyJSONValue])
+    case array([AnyJSONValue])
+    case null
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let b = try? container.decode(Bool.self) {
+            self = .bool(b)
+        } else if let n = try? container.decode(Double.self) {
+            self = .number(n)
+        } else if let s = try? container.decode(String.self) {
+            self = .string(s)
+        } else if let arr = try? container.decode([AnyJSONValue].self) {
+            self = .array(arr)
+        } else if let obj = try? container.decode([String: AnyJSONValue].self) {
+            self = .object(obj)
+        } else {
+            self = .null
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .string(let s): try container.encode(s)
+        case .number(let n): try container.encode(n)
+        case .bool(let b): try container.encode(b)
+        case .object(let o): try container.encode(o)
+        case .array(let a): try container.encode(a)
+        case .null: try container.encodeNil()
+        }
+    }
+
+    public var prettyString: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(self), let str = String(data: data, encoding: .utf8) {
+            return str
+        }
+        return ""
+    }
+}
+
+public struct PairedDevice: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public let id: String
+    public var name: String
+    public var platform: String
+    public var tokenPrefix: String
+    public var createdAt: String
+    public var lastSeenAt: String?
+    public var revokedAt: String?
+    public var active: Bool
+}
+
+public struct AuthContextPayload: Codable, Sendable, Equatable {
+    public var mode: String
+    public var isLocalHost: Bool
+    public var authenticated: Bool
+    public var via: String?
+    public var device: PairedDevice?
+}
+
+public enum SidecarOrigin: String, Sendable, Equatable {
+    case unknown
+    case externalPlugin
+    case managedBuiltIn
+    case remote
+}
+
+public struct ContextUsageInfo: Codable, Sendable, Equatable, Hashable {
+    public var used: Int
+    public var windowSize: Int
+    public var percent: Double
+    public var inputTokens: Int
+    public var cacheReadTokens: Int
+    public var outputTokens: Int
+    public var source: String
+
+    public init(
+        used: Int = 0,
+        windowSize: Int = 1_000_000,
+        percent: Double = 0,
+        inputTokens: Int = 0,
+        cacheReadTokens: Int = 0,
+        outputTokens: Int = 0,
+        source: String = "fresh"
+    ) {
+        self.used = used
+        self.windowSize = windowSize
+        self.percent = percent
+        self.inputTokens = inputTokens
+        self.cacheReadTokens = cacheReadTokens
+        self.outputTokens = outputTokens
+        self.source = source
+    }
+
+    public var fraction: Double {
+        guard windowSize > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(used) / Double(windowSize)))
+    }
+
+    public static func formatTokens(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.1fM", Double(count) / 1_000_000.0)
+        }
+        if count >= 10_000 {
+            return String(format: "%.0fK", Double(count) / 1_000.0)
+        }
+        if count >= 1_000 {
+            return String(format: "%.1fK", Double(count) / 1_000.0)
+        }
+        return "\(count)"
+    }
+}
+
+public struct AcpConnectionState: Codable, Sendable, Equatable, Hashable {
+    public var connected: Bool
+    public var pid: Int?
+    public var respawnCount: Int?
+    public var lastExitReason: String?
+    public var lastExitAt: String?
+    public var loadedSessionsCount: Int?
+
+    public init(
+        connected: Bool = false,
+        pid: Int? = nil,
+        respawnCount: Int? = nil,
+        lastExitReason: String? = nil,
+        lastExitAt: String? = nil,
+        loadedSessionsCount: Int? = nil
+    ) {
+        self.connected = connected
+        self.pid = pid
+        self.respawnCount = respawnCount
+        self.lastExitReason = lastExitReason
+        self.lastExitAt = lastExitAt
+        self.loadedSessionsCount = loadedSessionsCount
+    }
+}
+
+public struct AcpProxyState: Codable, Sendable, Equatable, Hashable {
+    public var mode: String?
+    public var effectiveUrl: String?
+    public var source: String?
+    public var reachable: Bool?
+}
+
+public struct BotSession: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public let id: String
+    public var botId: String
+    public var title: String
+    public var agyConversationId: String?
+    public var isActive: Bool
+    public var messageCount: Int
+    public var lastPreview: String
+    public var contextUsed: Int
+    public var contextWindow: Int
+    public var createdAt: String
+    public var updatedAt: String
+    /// Local-only snapshot used when talking to legacy v0.2.3 hosts lacking server-side bot_sessions.
+    public var archivedMessages: [ChatMessage]?
+
+    public init(
+        id: String,
+        botId: String,
+        title: String = "",
+        agyConversationId: String? = nil,
+        isActive: Bool = false,
+        messageCount: Int = 0,
+        lastPreview: String = "",
+        contextUsed: Int = 0,
+        contextWindow: Int = 0,
+        createdAt: String = "",
+        updatedAt: String = "",
+        archivedMessages: [ChatMessage]? = nil
+    ) {
+        self.id = id
+        self.botId = botId
+        self.title = title
+        self.agyConversationId = agyConversationId
+        self.isActive = isActive
+        self.messageCount = messageCount
+        self.lastPreview = lastPreview
+        self.contextUsed = contextUsed
+        self.contextWindow = contextWindow
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.archivedMessages = archivedMessages
+    }
+}
+
+public struct BotSessionsResponse: Codable, Sendable, Equatable {
+    public var ok: Bool?
+    public var botId: String?
+    public var sessions: [BotSession]
+}
+
+public struct CreateSessionResponse: Codable, Sendable, Equatable {
+    public var ok: Bool?
+    public var session: BotSession?
+    public var previousSession: BotSession?
+    public var entity: Entity?
+    public var reusedEmpty: Bool?
+}
+
+public struct ActivateSessionResponse: Codable, Sendable, Equatable {
+    public var ok: Bool?
+    public var session: BotSession?
+    public var entity: Entity?
+    public var messages: [ChatMessage]?
+}
+
+public struct HealthResponse: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var version: String?
+    public var protocolVersion: Int?
+    public var serverInstanceId: String?
+    public var capabilities: [String]?
+    public var authMode: String?
+    public var authRequired: Bool?
+    public var authenticated: Bool?
+    public var isLocalHost: Bool?
+    public var pid: Int?
+    public var cloudEngine: String?
+    public var acpAvailable: Bool?
+    public var acpBin: String?
+    public var acpProxy: AcpProxyState?
+    public var acpConnection: AcpConnectionState?
+    public var sseClients: Int?
+    public var mockEngine: Bool?
+    public var activeRunsCount: Int?
+    public var pendingPermissionsCount: Int?
+}
+
+public struct ThreadMeta: Codable, Sendable, Equatable {
+    public var totalCount: Int
+    public var hasMoreBefore: Bool
+    public var oldestCursor: String?
+    public var newestCursor: String?
+    public var latestSeq: Int
+
+    public init(
+        totalCount: Int = 0,
+        hasMoreBefore: Bool = false,
+        oldestCursor: String? = nil,
+        newestCursor: String? = nil,
+        latestSeq: Int = 0
+    ) {
+        self.totalCount = totalCount
+        self.hasMoreBefore = hasMoreBefore
+        self.oldestCursor = oldestCursor
+        self.newestCursor = newestCursor
+        self.latestSeq = latestSeq
+    }
+}
+
+public struct LocalModelItem: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public let id: String
+    public var label: String?
+    public var modelType: String?
+    public var maxModelLen: Int?
+
+    public init(id: String, label: String? = nil, modelType: String? = nil, maxModelLen: Int? = nil) {
+        self.id = id
+        self.label = label
+        self.modelType = modelType
+        self.maxModelLen = maxModelLen
+    }
+
+    public var displayName: String {
+        let l = (label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return l.isEmpty ? id : l
+    }
+}
+
+public struct AcpModelInfo: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var id: String { modelId }
+    public let modelId: String
+    public var name: String
+
+    public init(modelId: String, name: String? = nil) {
+        self.modelId = modelId
+        self.name = (name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? name! : modelId
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case modelId, id, name, label
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if let single = try? decoder.singleValueContainer(), let raw = try? single.decode(String.self) {
+            self.modelId = raw
+            self.name = AcpModelCatalog.displayLabel(for: raw)
+            return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let mid = (try? c.decode(String.self, forKey: .modelId))
+            ?? (try? c.decode(String.self, forKey: .id))
+            ?? ""
+        self.modelId = mid
+        let rawName = (try? c.decode(String.self, forKey: .name))
+            ?? (try? c.decode(String.self, forKey: .label))
+            ?? ""
+        self.name = rawName.isEmpty ? AcpModelCatalog.displayLabel(for: mid) : rawName
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(modelId, forKey: .modelId)
+        try c.encode(name, forKey: .name)
+    }
+}
+
+public struct LocalLlmPayload: Codable, Sendable, Equatable {
+    public var ok: Bool?
+    public var models: [LocalModelItem]?
+}
+
+public struct BootstrapResponse: Codable, Sendable, Equatable {
+    public var version: String?
+    public var protocolVersion: Int?
+    public var serverInstanceId: String?
+    public var syncCursor: Int?
+    public var entities: [Entity]
+    public var messagesByThread: [String: [ChatMessage]]
+    public var threadMeta: [String: ThreadMeta]?
+    public var auth: AuthContextPayload?
+    public var cloudEngine: String?
+    public var acpAvailable: Bool?
+    public var acpModels: [AcpModelInfo]?
+    public var localLlm: LocalLlmPayload?
+    public var mockEngine: Bool?
+    public var activeRuns: [ActiveRun]?
+    public var pendingPermissions: [PendingPermission]?
+
+    public init(
+        version: String? = nil,
+        protocolVersion: Int? = nil,
+        serverInstanceId: String? = nil,
+        syncCursor: Int? = nil,
+        entities: [Entity],
+        messagesByThread: [String: [ChatMessage]],
+        threadMeta: [String: ThreadMeta]? = nil,
+        auth: AuthContextPayload? = nil,
+        cloudEngine: String? = nil,
+        acpAvailable: Bool? = nil,
+        acpModels: [AcpModelInfo]? = nil,
+        localLlm: LocalLlmPayload? = nil,
+        mockEngine: Bool? = nil,
+        activeRuns: [ActiveRun]? = nil,
+        pendingPermissions: [PendingPermission]? = nil
+    ) {
+        self.version = version
+        self.protocolVersion = protocolVersion
+        self.serverInstanceId = serverInstanceId
+        self.syncCursor = syncCursor
+        self.entities = entities
+        self.messagesByThread = messagesByThread
+        self.threadMeta = threadMeta
+        self.auth = auth
+        self.cloudEngine = cloudEngine
+        self.acpAvailable = acpAvailable
+        self.acpModels = acpModels
+        self.localLlm = localLlm
+        self.mockEngine = mockEngine
+        self.activeRuns = activeRuns
+        self.pendingPermissions = pendingPermissions
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case version, protocolVersion, serverInstanceId, syncCursor
+        case entities, messagesByThread, threadMeta, auth
+        case cloudEngine, acpAvailable, acpModels, localLlm, mockEngine
+        case activeRuns, pendingPermissions
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try? c.decodeIfPresent(String.self, forKey: .version)
+        protocolVersion = try? c.decodeIfPresent(Int.self, forKey: .protocolVersion)
+        serverInstanceId = try? c.decodeIfPresent(String.self, forKey: .serverInstanceId)
+        syncCursor = try? c.decodeIfPresent(Int.self, forKey: .syncCursor)
+        entities = try c.decode([Entity].self, forKey: .entities)
+        messagesByThread = (try? c.decode([String: [ChatMessage]].self, forKey: .messagesByThread)) ?? [:]
+        threadMeta = try? c.decodeIfPresent([String: ThreadMeta].self, forKey: .threadMeta)
+        auth = try? c.decodeIfPresent(AuthContextPayload.self, forKey: .auth)
+        cloudEngine = try? c.decodeIfPresent(String.self, forKey: .cloudEngine)
+        acpAvailable = try? c.decodeIfPresent(Bool.self, forKey: .acpAvailable)
+        acpModels = try? c.decodeIfPresent([AcpModelInfo].self, forKey: .acpModels)
+        localLlm = try? c.decodeIfPresent(LocalLlmPayload.self, forKey: .localLlm)
+        mockEngine = try? c.decodeIfPresent(Bool.self, forKey: .mockEngine)
+        activeRuns = try? c.decodeIfPresent([ActiveRun].self, forKey: .activeRuns)
+        pendingPermissions = try? c.decodeIfPresent([PendingPermission].self, forKey: .pendingPermissions)
+    }
+}
+
+public struct ClearedThreadDelta: Codable, Sendable, Equatable {
+    public var threadId: String
+    public var clearedSeq: Int
+}
+
+public struct SyncResponse: Codable, Sendable, Equatable {
+    public var serverInstanceId: String
+    public var latestEventId: Int
+    public var syncCursor: Int
+    public var nextCursor: Int
+    public var hasMore: Bool
+    public var messages: [ChatMessage]
+    public var clearedThreads: [ClearedThreadDelta]
+    public var entities: [Entity]
+    public var activeRuns: [ActiveRun]
+    public var pendingPermissions: [PendingPermission]
+}
+
+public struct MessagesPageResponse: Codable, Sendable, Equatable {
+    public var threadId: String
+    public var messages: [ChatMessage]
+    public var hasMoreBefore: Bool
+    public var hasMoreAfter: Bool
+    public var oldestCursor: String?
+    public var newestCursor: String?
+    public var latestSeq: Int
+}
+
+public struct PairingServerMeta: Codable, Sendable, Equatable {
+    public var version: String?
+    public var protocolVersion: Int?
+    public var serverInstanceId: String?
+    public var capabilities: [String]?
+}
+
+public struct PairingExchangeResponse: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var token: String
+    public var device: PairedDevice
+    public var server: PairingServerMeta?
+}
+
+public struct UploadResponse: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var attachment: AttachmentItem
+}
+
+public struct SendMessageResponse: Codable, Sendable, Equatable {
+    public var cleared: Bool?
+    public var runId: String?
+    public var status: String?
+    public var mode: String?
+    public var threadId: String?
+    public var userMessage: ChatMessage?
+    public var entity: Entity?
+}
+
+public struct BotMutationResponse: Codable, Sendable, Equatable {
+    public var bot: Entity?
+    public var entity: Entity?
+    public var group: Entity?
+    public var sessionReset: Bool?
+
+    public var resolvedEntity: Entity? { entity ?? bot ?? group }
+}
+
+public struct AcpModelGroup: Sendable, Identifiable, Equatable {
+    public let id: String
+    public let label: String
+    public let options: [AcpModelOption]
+}
+
+public struct AcpModelOption: Sendable, Identifiable, Equatable {
+    public var id: String { value }
+    public let value: String
+    public let label: String
+}
+
+public enum AcpModelCatalog {
+    public static let groups: [AcpModelGroup] = [
+        AcpModelGroup(id: "orch", label: "Orchestrator", options: [
+            .init(value: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)"),
+            .init(value: "gemini-pro-orchestrator", label: "Orchestrator (Default)"),
+        ]),
+        AcpModelGroup(id: "neon", label: "Gemini 4 Neon", options: [
+            .init(value: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)"),
+            .init(value: "gemini-4-neon-high", label: "Gemini 4 Neon (High)"),
+            .init(value: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)"),
+        ]),
+        AcpModelGroup(id: "carbon", label: "Gemini 4 Carbon", options: [
+            .init(value: "gemini-4-carbon-xhigh", label: "Gemini 4 Carbon (XHigh)"),
+            .init(value: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)"),
+            .init(value: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)"),
+        ]),
+        AcpModelGroup(id: "hydrogen", label: "Gemini 4 Hydrogen", options: [
+            .init(value: "gemini-4-hydrogen-tiered-xhigh", label: "Gemini 4 Hydrogen Tiered (XHigh)"),
+            .init(value: "gemini-4-hydrogen-tiered-high", label: "Gemini 4 Hydrogen Tiered (High)"),
+            .init(value: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)"),
+            .init(value: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)"),
+        ]),
+        AcpModelGroup(id: "claude", label: "Claude (Official ACP)", options: [
+            .init(value: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)"),
+            .init(value: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)"),
+            .init(value: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)"),
+            .init(value: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)"),
+        ]),
+        AcpModelGroup(id: "aliases", label: "Tier Aliases", options: [
+            .init(value: "pro", label: "Pro (Auto)"),
+            .init(value: "flash", label: "Flash (Auto)"),
+            .init(value: "flash_lite", label: "Flash Lite (Fast)"),
+        ]),
+    ]
+
+    public static func displayLabel(for modelId: String) -> String {
+        for group in groups {
+            if let match = group.options.first(where: { $0.value == modelId }) {
+                return match.label
+            }
+        }
+        return modelId.isEmpty ? "Default" : modelId
+    }
+}

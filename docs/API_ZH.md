@@ -9,7 +9,7 @@
 ## 1. 传输基线与能力协商
 
 - **回环优先**：Sidecar 默认仅绑定 `127.0.0.1`（独立大窗默认端口 `8790`），远程访问统一经由 Tailscale Serve HTTPS（`https://<node>.ts.net:8790`）或通过 `AGY_BOT_ALLOWED_HOSTS` 放行的私有反代接入。
-- **能力探测（`GET /api/health`）**：返回 `version`、`protocolVersion`（当前为 `1`）、`serverInstanceId`、`authMode`、`authRequired`、`authenticated` 以及 `capabilities`（`token_auth`, `pairing_qr`, `cursor_pagination`, `incremental_sync`, `sse_replay`, `binary_uploads`）。
+- **能力探测（`GET /api/health`）**：返回 `version`、`protocolVersion`（当前为 `1`）、`serverInstanceId`、`authMode`、`authRequired`、`authenticated` 以及 `capabilities`（`token_auth`, `pairing_qr`, `cursor_pagination`, `incremental_sync`, `sse_replay`, `binary_uploads`, `interrupt_send`, `bot_sessions`, `context_usage`）。
   - 在 `remote_required` 模式下，未认证的远程请求调用 `/api/health` 仅返回脱敏后的协议与认证元数据，不暴露宿主机本机路径或代理配置。
 
 ---
@@ -83,10 +83,12 @@ curl -X POST "https://my-mac.tail1234.ts.net:8790/api/pairing/exchange" \
 | 启动快照 | `GET /api/bootstrap?messagesLimit=50` | 获取会话列表、`threadMeta`、`syncCursor`、进行中任务与权限弹窗 |
 | 全局增量 | `GET /api/sync?since=<int>&limit=200` | 获取 `updatedSeq > since` 的新增/更新消息、`clearedThreads` 与最新实体 |
 | 游标分页 | `GET /api/threads/:id/messages?before=&after=&limit=` | 按游标向前或向后分页读取单会话历史消息 |
-| 发消息 | `POST /api/threads/:id/messages` | 发送文本/附件，支持 `clientMsgId`（60 秒幂等去重） |
+| 发消息 | `POST /api/threads/:id/messages` | 发送文本/附件，支持 `clientMsgId`（60 秒幂等去重）与 `mode`（`"queue"` 默认排队 / `"interrupt"` 打断当前轮并插队立刻执行） |
 | 附件上传 | `POST /api/uploads` | 支持 JSON base64 与**原生二进制直传**（最大 8MB，`?name=` 或 `X-Filename`） |
 | 图片预览 | `GET /api/media?path=<absPath>` / `GET /api/avatars/:file` | 读取图片附件与自定义头像（原生端直接携带认证头） |
-| 权限与中断 | `POST /api/permissions/:id` / `POST /api/runs/:id/cancel` | 审批/拒绝 ACP 工具权限，或停止运行中/排队中的任务 |
+| 权限与中断 | `POST /api/permissions/:id` / `POST /api/runs/:id/cancel` / `POST /api/runs/:id/promote` | 审批/拒绝 ACP 工具权限、停止运行/排队任务，或将排队中消息提权并打断当前轮立即执行 |
+| 多会话归档 | `GET/POST /api/bots/:id/sessions` / `POST .../activate` / `DELETE .../:sessionId` | 归档当前会话并开启空白新 Session、查看历史会话、切回旧会话（支持 ACP `session/resume` 恢复）与删除归档 |
+| 上下文占用 | `entity.contextUsage` | 自动汇总 ACP `usage_update` 与宿主机 `transcript.jsonl` 末步真实上下文窗口占比（`used` / `windowSize` / `percent` / `cacheReadTokens`） |
 | 实时流 | `GET /api/events` | SSE 事件流，支持 `id:` 编号、`Last-Event-ID` 补发与 `auth_revoked` 通知 |
 
 ---

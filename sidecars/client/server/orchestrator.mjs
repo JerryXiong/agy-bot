@@ -19,8 +19,9 @@ import {
   buildGroupSystemPrompt,
   writeBotPromptFile,
 } from './prompts.mjs';
-import { isAcpAvailable, runAcpTurn, closeAcpClient } from './engine-acp.mjs';
+import { isAcpAvailable, runAcpTurn, closeAcpClient, getAcpSessionContextUsage } from './engine-acp.mjs';
 import { runLocalTurn, resolveLocalConfig } from './engine-local.mjs';
+import { computeEntityContextUsage } from './context-usage.mjs';
 
 const BOT_PALETTES = [
   { color: '#10B981', bg1: '#133A2E', bg2: '#0A211A' },
@@ -350,18 +351,60 @@ export function createOrchestrator({
   const resolvedDataDir = dataDir || resolveDataDir();
   const activeRuns = new Map();
   const pendingPermissions = new Map();
+  /** @type {Map<string, { running: Promise<void> | null, queue: Array<{ runId: string, fn: () => Promise<void> }> }>} */
   const threadQueues = new Map();
   let isShuttingDown = false;
 
-  function enqueueThreadRun(threadId, taskFn) {
-    const prev = threadQueues.get(threadId) || Promise.resolve();
-    const next = prev.then(taskFn, taskFn);
-    threadQueues.set(threadId, next.catch(() => {}));
-    return next;
+  function getOrCreateThreadQueue(threadId) {
+    let state = threadQueues.get(threadId);
+    if (!state) {
+      state = { running: null, queue: [] };
+      threadQueues.set(threadId, state);
+    }
+    return state;
+  }
+
+  function pumpThreadQueue(threadId) {
+    const state = threadQueues.get(threadId);
+    if (!state || state.running) return state?.running || Promise.resolve();
+    const nextItem = state.queue.shift();
+    if (!nextItem) {
+      threadQueues.delete(threadId);
+      return Promise.resolve();
+    }
+    state.running = Promise.resolve()
+      .then(() => nextItem.fn())
+      .catch(() => {})
+      .finally(() => {
+        state.running = null;
+        if (state.queue.length > 0) {
+          pumpThreadQueue(threadId);
+        } else {
+          threadQueues.delete(threadId);
+        }
+      });
+    return state.running;
+  }
+
+  function enqueueThreadRun(threadId, runId, taskFn, { front = false } = {}) {
+    const state = getOrCreateThreadQueue(threadId);
+    const entry = { runId, fn: taskFn };
+    if (front) {
+      state.queue.unshift(entry);
+    } else {
+      state.queue.push(entry);
+    }
+    return pumpThreadQueue(threadId);
   }
 
   function getTurnHistory(threadId, run, limit) {
     const all = db.getMessages(threadId);
+    const queuedUserMsgIds = new Set();
+    for (const active of activeRuns.values()) {
+      if (active.threadId === threadId && active.status === 'queued' && active.userMessageId) {
+        queuedUserMsgIds.add(active.userMessageId);
+      }
+    }
     if (run?.userMessageId) {
       const anchorIdx = all.findIndex((m) => m.id === run.userMessageId);
       if (anchorIdx !== -1) {
@@ -369,19 +412,15 @@ export function createOrchestrator({
         for (let i = 0; i < all.length; i += 1) {
           if (i === anchorIdx) continue;
           const msg = all[i];
+          if (queuedUserMsgIds.has(msg.id)) continue;
           if (i > anchorIdx && msg.role === 'user') continue;
           causal.push(msg);
         }
         return causal.slice(-limit);
       }
     }
-    const excludedIds = new Set();
+    const excludedIds = new Set(queuedUserMsgIds);
     if (run?.userMessageId) excludedIds.add(run.userMessageId);
-    for (const active of activeRuns.values()) {
-      if (active.threadId === threadId && active.status === 'queued' && active.userMessageId) {
-        excludedIds.add(active.userMessageId);
-      }
-    }
     if (excludedIds.size > 0) {
       return all.filter((m) => !excludedIds.has(m.id)).slice(-limit);
     }
@@ -489,6 +528,8 @@ export function createOrchestrator({
       threadId: run.threadId,
       botId: nextBotId,
       botName: nextBotName,
+      userMessageId: run.userMessageId || null,
+      promptPreview: run.promptPreview || '',
       status,
       label: nextLabel,
       toolCalls: nextToolCalls,
@@ -505,7 +546,24 @@ export function createOrchestrator({
   function broadcastEntity(entityId) {
     const entity = db.getEntity(entityId);
     if (entity) {
-      sseHub.broadcast('entity_updated', { entity });
+      let lastMessageUsage = null;
+      let recentMessages = [];
+      if (entity.engine === 'local' && entity.kind !== 'group') {
+        recentMessages = db.getMessages(entityId, { limit: 20 });
+        lastMessageUsage = [...recentMessages]
+          .reverse()
+          .find((m) => m?.meta?.reasoning?.usage)?.meta?.reasoning?.usage || null;
+      }
+      const enriched = {
+        ...entity,
+        contextUsage: computeEntityContextUsage(entity, {
+          liveAcpUsage: getAcpSessionContextUsage(entity.agyConversationId),
+          lastMessageUsage,
+          recentMessages,
+        }),
+      };
+      sseHub.broadcast('entity_updated', { entity: enriched });
+      return enriched;
     }
     return entity;
   }
@@ -690,7 +748,7 @@ export function createOrchestrator({
         steps: Array.isArray(res?.steps) ? res.steps : [],
         toolCalls: Array.isArray(res?.toolCalls) ? res.toolCalls : [],
         completedToolCount: Number(res?.completedToolCount || 0),
-        usage: null,
+        usage: res?.usage || null,
         conversationId: null,
         model: res?.model || bot.model,
       };
@@ -1564,9 +1622,22 @@ export function createOrchestrator({
       }
     );
 
-    const alreadyBusy = Array.from(activeRuns.values()).some((r) => r.threadId === threadId);
+    const sendMode = opts?.mode === 'interrupt' ? 'interrupt' : 'queue';
+    if (sendMode === 'interrupt') {
+      for (const existing of Array.from(activeRuns.values())) {
+        if (existing.threadId === threadId && existing.status !== 'queued') {
+          cancelRun(existing.runId);
+        }
+      }
+    }
+
+    const threadQueueState = threadQueues.get(threadId);
+    const alreadyBusy =
+      Boolean(threadQueueState?.running)
+      || Array.from(activeRuns.values()).some((r) => r.threadId === threadId);
     const runId = `run_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
     const abortController = new AbortController();
+    const runPromptPreview = cleanText ? previewText(cleanText, 140) : previewText(attSummary, 140);
     const run = {
       runId,
       abortController,
@@ -1574,9 +1645,10 @@ export function createOrchestrator({
       botId: entity.kind === 'group' ? 'chief' : entity.id,
       botName: entity.name,
       userMessageId: userMessage?.id || null,
+      promptPreview: runPromptPreview,
       attachments,
-      status: alreadyBusy ? 'queued' : 'running',
-      label: alreadyBusy
+      status: alreadyBusy && sendMode !== 'interrupt' ? 'queued' : 'running',
+      label: alreadyBusy && sendMode !== 'interrupt'
         ? isZh
           ? '排队等待上一轮完成...'
           : 'Queued behind current turn...'
@@ -1596,7 +1668,7 @@ export function createOrchestrator({
     });
     broadcastRunStatus(run, { status: run.status, label: run.label });
 
-    enqueueThreadRun(threadId, async () => {
+    enqueueThreadRun(threadId, runId, async () => {
       if (abortController.signal.aborted || isShuttingDown) {
         finalizeRun(run, {
           status: 'cancelled',
@@ -1692,9 +1764,9 @@ export function createOrchestrator({
           broadcast: false,
         });
       }
-    });
+    }, { front: sendMode === 'interrupt' });
 
-    return { runId, status: run.status, userMessage };
+    return { runId, status: run.status, mode: sendMode, userMessage };
   }
 
   function ingestToChief({ fromBotId, text }) {
@@ -1737,6 +1809,10 @@ export function createOrchestrator({
       return { cancelled: false, runId };
     }
     const isZh = getActiveLang() === 'zh';
+    const queueState = threadQueues.get(run.threadId);
+    if (queueState) {
+      queueState.queue = queueState.queue.filter((item) => item.runId !== runId);
+    }
     run.abortController.abort();
     finalizeRun(run, {
       status: 'cancelled',
@@ -1747,12 +1823,37 @@ export function createOrchestrator({
     return { cancelled: true, runId };
   }
 
+  function promoteRun(runId) {
+    const target = activeRuns.get(runId);
+    if (!target) {
+      return { promoted: false, runId };
+    }
+    const queueState = threadQueues.get(target.threadId);
+    if (queueState) {
+      const idx = queueState.queue.findIndex((item) => item.runId === runId);
+      if (idx > 0) {
+        const [entry] = queueState.queue.splice(idx, 1);
+        queueState.queue.unshift(entry);
+      }
+    }
+    const interruptedRunIds = [];
+    for (const existing of Array.from(activeRuns.values())) {
+      if (existing.threadId === target.threadId && existing.runId !== runId && existing.status !== 'queued') {
+        cancelRun(existing.runId);
+        interruptedRunIds.push(existing.runId);
+      }
+    }
+    return { promoted: true, runId, interruptedRunIds };
+  }
+
   function getActiveRuns() {
     return Array.from(activeRuns.values()).map((r) => ({
       runId: r.runId,
       threadId: r.threadId,
       botId: r.botId,
       botName: r.botName,
+      userMessageId: r.userMessageId || null,
+      promptPreview: r.promptPreview || '',
       status: r.status,
       label: r.label,
       toolCalls: r.toolCalls || [],
@@ -1781,7 +1882,9 @@ export function createOrchestrator({
       perm.finish({ cancelled: true });
     }
     await closeAcpClient();
-    const pendingQueues = Array.from(threadQueues.values());
+    const pendingQueues = Array.from(threadQueues.values())
+      .map((s) => s.running)
+      .filter(Boolean);
     if (pendingQueues.length > 0) {
       let drainTimer = null;
       await Promise.race([
@@ -1801,6 +1904,7 @@ export function createOrchestrator({
     clearThread,
     ingestToChief,
     cancelRun,
+    promoteRun,
     getActiveRuns,
     resolvePermission,
     getPendingPermissions,

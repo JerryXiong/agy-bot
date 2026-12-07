@@ -1,0 +1,454 @@
+import XCTest
+import Foundation
+@testable import AgyBotCore
+
+final class AgyBotCoreTests: XCTestCase {
+
+    // MARK: - Pairing URI Parser
+
+    func testPairingURIParserValidAndErrors() throws {
+        let uri = "agybot://pair?v=1&url=https%3A%2F%2Fmy-mac.tail1234.ts.net%3A8790%2F&code=AB3K-9PQ2-MN7X&host=Mac-Studio"
+        let parsed = try PairingURIParser.parse(uri)
+        XCTAssertEqual(parsed.version, 1)
+        XCTAssertEqual(parsed.baseURL, "https://my-mac.tail1234.ts.net:8790")
+        XCTAssertEqual(parsed.code, "AB3K-9PQ2-MN7X")
+        XCTAssertEqual(parsed.hostName, "Mac-Studio")
+
+        XCTAssertThrowsError(try PairingURIParser.parse("https://example.com/pair")) { err in
+            XCTAssertEqual(err as? PairingURIError, .invalidScheme)
+        }
+        XCTAssertThrowsError(try PairingURIParser.parse("agybot://pair?v=99&url=http://127.0.0.1:8790&code=AB3K-9PQ2-MN7X")) { err in
+            XCTAssertEqual(err as? PairingURIError, .unsupportedVersion(99))
+        }
+        XCTAssertThrowsError(try PairingURIParser.parse("agybot://pair?v=1&url=ftp://bad&code=AB3K-9PQ2-MN7X")) { err in
+            XCTAssertEqual(err as? PairingURIError, .missingOrInvalidURL)
+        }
+        XCTAssertThrowsError(try PairingURIParser.parse("agybot://pair?v=1&url=http://127.0.0.1:8790&code=123")) { err in
+            XCTAssertEqual(err as? PairingURIError, .missingCode)
+        }
+    }
+
+    // MARK: - L10n Parity
+
+    func testLocalizationParityAllKeysCovered() {
+        for key in L10nKey.allCases {
+            XCTAssertNotNil(L10n.en[key], "Missing EN string for \(key.rawValue)")
+            XCTAssertNotNil(L10n.zh[key], "Missing ZH string for \(key.rawValue)")
+            XCTAssertFalse((L10n.en[key] ?? "").isEmpty, "Empty EN string for \(key.rawValue)")
+            XCTAssertFalse((L10n.zh[key] ?? "").isEmpty, "Empty ZH string for \(key.rawValue)")
+        }
+    }
+
+    func testBootstrapDecodesLiveObjectAcpModelsAndLocalModels() throws {
+        let json = """
+        {
+          "entities": [
+            {
+              "id": "chief",
+              "kind": "chief",
+              "name": "Chief",
+              "short": "CE",
+              "pinned": true,
+              "unread": 0,
+              "engine": "acp",
+              "model": "gemini-4-neon-high",
+              "sandbox": true,
+              "skills": [],
+              "members": [],
+              "custom": false,
+              "createdAt": "2026-12-06T00:00:00.000Z"
+            }
+          ],
+          "messagesByThread": {
+            "chief": []
+          },
+          "acpAvailable": true,
+          "acpModels": [
+            { "modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)" },
+            "flash"
+          ],
+          "localLlm": {
+            "ok": true,
+            "models": [
+              { "id": "demo-local-vlm", "modelType": "vlm", "maxModelLen": 1048576 }
+            ]
+          }
+        }
+        """
+        let decoded = try JSONDecoder().decode(BootstrapResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.entities.count, 1)
+        XCTAssertEqual(decoded.acpModels?.count, 2)
+        XCTAssertEqual(decoded.acpModels?[0].modelId, "gemini-4-neon-high")
+        XCTAssertEqual(decoded.acpModels?[0].name, "Gemini 4 Neon (High)")
+        XCTAssertEqual(decoded.acpModels?[1].modelId, "flash")
+        XCTAssertEqual(decoded.localLlm?.models?.first?.id, "demo-local-vlm")
+        XCTAssertEqual(decoded.localLlm?.models?.first?.modelType, "vlm")
+    }
+
+    // MARK: - Slash Commands & Font Size Levels
+
+    func testSlashCommandCatalogMatchingAndAliases() {
+        let botIdle = SlashCommandCatalog.matching(query: "/", entityKind: .bot, hasActiveRun: false)
+        XCTAssertEqual(botIdle.map(\.trigger), ["/new", "/reset"])
+
+        let botRunning = SlashCommandCatalog.matching(query: "/", entityKind: .bot, hasActiveRun: true)
+        XCTAssertEqual(botRunning.map(\.trigger), ["/new", "/reset", "/stop"])
+
+        let groupIdle = SlashCommandCatalog.matching(query: "/", entityKind: .group, hasActiveRun: false)
+        XCTAssertEqual(groupIdle.map(\.trigger), ["/reset"])
+
+        let filtered = SlashCommandCatalog.matching(query: "/re", entityKind: .chief, hasActiveRun: false)
+        XCTAssertEqual(filtered.map(\.trigger), ["/reset"])
+
+        XCTAssertEqual(SlashCommandCatalog.exactMatch(for: "/new")?.action, .newSession)
+        XCTAssertEqual(SlashCommandCatalog.exactMatch(for: "  /new session ")?.action, .newSession)
+        XCTAssertEqual(SlashCommandCatalog.exactMatch(for: "/new-session")?.action, .newSession)
+        XCTAssertEqual(SlashCommandCatalog.exactMatch(for: "/reset")?.action, .resetThread)
+        XCTAssertEqual(SlashCommandCatalog.exactMatch(for: "/clear")?.action, .resetThread)
+        XCTAssertEqual(SlashCommandCatalog.exactMatch(for: "/stop")?.action, .stopRun)
+        XCTAssertNil(SlashCommandCatalog.exactMatch(for: "/unknown"))
+    }
+
+    func testFontSizeLevelSteppingAndScaling() {
+        XCTAssertEqual(FontSizeLevel.compact.stepped(by: -1), .compact)
+        XCTAssertEqual(FontSizeLevel.compact.stepped(by: 1), .standard)
+        XCTAssertEqual(FontSizeLevel.standard.stepped(by: 1), .comfortable)
+        XCTAssertEqual(FontSizeLevel.comfortable.stepped(by: 1), .large)
+        XCTAssertEqual(FontSizeLevel.large.stepped(by: 1), .large)
+        XCTAssertGreaterThan(FontSizeLevel.large.bodySize, FontSizeLevel.standard.bodySize)
+        XCTAssertLessThan(FontSizeLevel.compact.codeSize, FontSizeLevel.standard.codeSize)
+    }
+
+    @MainActor
+    func testHostProtocolCompatibilityRejectsLegacyAndAcceptsV032() throws {
+        let legacyJson = #"{"ok":true,"version":"0.2.3","acpAvailable":true}"#
+        let legacyHealth = try JSONDecoder().decode(HealthResponse.self, from: Data(legacyJson.utf8))
+        XCTAssertFalse(AppStore.isCompatibleHost(legacyHealth))
+
+        let partialJson = #"{"ok":true,"version":"0.3.1","protocolVersion":1,"capabilities":["binary_uploads","cursor_sync"]}"#
+        let partialHealth = try JSONDecoder().decode(HealthResponse.self, from: Data(partialJson.utf8))
+        XCTAssertFalse(AppStore.isCompatibleHost(partialHealth))
+
+        let fullJson = #"{"ok":true,"version":"0.3.2","protocolVersion":1,"capabilities":["binary_uploads","bot_sessions","interrupt_send","context_usage"]}"#
+        let fullHealth = try JSONDecoder().decode(HealthResponse.self, from: Data(fullJson.utf8))
+        XCTAssertTrue(AppStore.isCompatibleHost(fullHealth))
+        XCTAssertEqual(ContextUsageInfo.formatTokens(191_652), "192K")
+        XCTAssertEqual(ContextUsageInfo.formatTokens(1_000_000), "1.0M")
+    }
+
+    // MARK: - Markdown Block Parser & Syntax Highlighter
+
+    func testMarkdownParserHandlesGFMTableCodeBlocksAndCaching() {
+        let md = """
+        # Architecture Overview
+
+        Here is a **bold** summary with `inlineCode` and a [link](https://example.com).
+
+        | Column A | Column B |
+        | :--- | ---: |
+        | Alpha | 42 |
+        | Beta | 99 |
+
+        ```swift
+        // Sample Swift code
+        struct Demo {
+            let count = 123
+            let label = "hello"
+        }
+        ```
+
+        - [x] Done task
+        - [ ] Pending task
+
+        Image path: `/Users/demo/output/chart.png`
+        """
+
+        let cache = MarkdownBlockCache(capacity: 16)
+        let blocks = cache.blocks(for: md)
+        let cachedBlocks = cache.blocks(for: md)
+        XCTAssertEqual(blocks, cachedBlocks)
+        XCTAssertTrue(blocks.contains(where: { if case .heading(1, _) = $0.kind { return true }; return false }))
+        XCTAssertTrue(blocks.contains(where: {
+            if case .table(let headers, let aligns, let rows) = $0.kind {
+                return headers.count == 2 && aligns == [.leading, .trailing] && rows.count == 2
+            }
+            return false
+        }))
+        XCTAssertTrue(blocks.contains(where: {
+            if case .codeBlock(let lang, _, let tokens) = $0.kind {
+                return lang == "swift"
+                    && tokens.contains(where: { $0.kind == .keyword && $0.text == "struct" })
+                    && tokens.contains(where: { $0.kind == .comment })
+                    && tokens.contains(where: { $0.kind == .string && $0.text == "\"hello\"" })
+                    && tokens.contains(where: { $0.kind == .number && $0.text == "123" })
+            }
+            return false
+        }))
+
+        let extracted = MarkdownBlockParser.extractLocalImagePaths(from: md)
+        XCTAssertEqual(extracted, ["/Users/demo/output/chart.png"])
+    }
+
+    // MARK: - SSE Frame Parser
+
+    func testSSEFrameParserDecodesMultilineAndTypedEvents() {
+        var parser = SSEFrameParser()
+        XCTAssertNil(parser.feedLine("id: 7"))
+        XCTAssertNil(parser.feedLine("event: ready"))
+        XCTAssertNil(parser.feedLine("data: {\"ok\":true,\"serverInstanceId\":\"inst-1\",\"latestEventId\":7,\"replayed\":2,\"syncRequired\":false}"))
+        let readyFrame = parser.feedLine("")
+        XCTAssertEqual(readyFrame?.id, 7)
+        if case .ready(let payload) = SSEFrameParser.decodeEvent(from: readyFrame!) {
+            XCTAssertEqual(payload.serverInstanceId, "inst-1")
+            XCTAssertEqual(payload.replayed, 2)
+            XCTAssertEqual(payload.syncRequired, false)
+        } else {
+            XCTFail("Expected .ready event")
+        }
+
+        XCTAssertNil(parser.feedLine("event: auth_revoked"))
+        XCTAssertNil(parser.feedLine("data: {\"reason\":\"token_revoked\"}"))
+        let revokedFrame = parser.feedLine("")
+        XCTAssertEqual(SSEFrameParser.decodeEvent(from: revokedFrame!), .authRevoked)
+    }
+
+    // MARK: - GRDB LocalCacheStore
+
+    func testLocalCacheStoreBootstrapSyncDeltaAndClear() async throws {
+        let store = try LocalCacheStore(inMemory: true)
+        let chief = Entity(id: "chief", kind: .chief, name: "Chief", pinned: true, lastMessageAt: "2026-12-06T01:00:00Z")
+        let m1 = ChatMessage(id: "m1", seq: 1, updatedSeq: 1, threadId: "chief", role: "bot", senderId: "chief", text: "Hello", time: "10:00")
+        let m2 = ChatMessage(id: "m2", seq: 2, updatedSeq: 2, threadId: "chief", role: "user", text: "Draft question", time: "10:01")
+
+        let boot = BootstrapResponse(
+            version: "0.3.1",
+            protocolVersion: 1,
+            serverInstanceId: "inst-abc",
+            syncCursor: 2,
+            entities: [chief],
+            messagesByThread: ["chief": [m1, m2]],
+            threadMeta: ["chief": ThreadMeta(totalCount: 2, hasMoreBefore: false, oldestCursor: "1", newestCursor: "2", latestSeq: 2)],
+            auth: nil,
+            cloudEngine: "acp",
+            acpAvailable: true,
+            acpModels: nil,
+            localLlm: nil,
+            mockEngine: true,
+            activeRuns: [],
+            pendingPermissions: []
+        )
+        try await store.saveBootstrap(boot)
+
+        let snap1 = try await store.loadSnapshot()
+        XCTAssertEqual(snap1.syncCursor, 2)
+        XCTAssertEqual(snap1.serverInstanceId, "inst-abc")
+        XCTAssertEqual(snap1.entities.map(\.id), ["chief"])
+        XCTAssertEqual(snap1.messagesByThread["chief"]?.map(\.text), ["Hello", "Draft question"])
+
+        // Apply incremental sync delta: edit m2 + add m3
+        let m2Updated = ChatMessage(id: "m2", seq: 2, updatedSeq: 4, threadId: "chief", role: "user", text: "Edited question", time: "10:01")
+        let m3 = ChatMessage(id: "m3", seq: 3, updatedSeq: 3, threadId: "chief", role: "bot", senderId: "chief", text: "Answer", time: "10:02")
+        let delta = SyncResponse(
+            serverInstanceId: "inst-abc",
+            latestEventId: 10,
+            syncCursor: 4,
+            nextCursor: 4,
+            hasMore: false,
+            messages: [m3, m2Updated],
+            clearedThreads: [],
+            entities: [chief],
+            activeRuns: [],
+            pendingPermissions: []
+        )
+        try await store.applySyncDelta(delta)
+
+        let snap2 = try await store.loadSnapshot()
+        XCTAssertEqual(snap2.syncCursor, 4)
+        XCTAssertEqual(snap2.lastEventId, 10)
+        XCTAssertEqual(snap2.messagesByThread["chief"]?.map(\.text), ["Hello", "Edited question", "Answer"])
+
+        // Clear thread via clearedThreads delta
+        let clearDelta = SyncResponse(
+            serverInstanceId: "inst-abc",
+            latestEventId: 11,
+            syncCursor: 5,
+            nextCursor: 5,
+            hasMore: false,
+            messages: [],
+            clearedThreads: [ClearedThreadDelta(threadId: "chief", clearedSeq: 5)],
+            entities: [chief],
+            activeRuns: [],
+            pendingPermissions: []
+        )
+        try await store.applySyncDelta(clearDelta)
+        let snap3 = try await store.loadSnapshot()
+        XCTAssertEqual(snap3.messagesByThread["chief"]?.count, 0)
+    }
+
+    // MARK: - Live E2E Against Real Node v0.3.1 Sidecar
+
+    func testLiveSidecarEndToEndProtocol() async throws {
+        // Locate sidecars/client/main.mjs relative to this test file
+        let thisFile = URL(fileURLWithPath: #filePath)
+        let repoRoot = thisFile
+            .deletingLastPathComponent() // AgyBotCoreTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // apple
+            .deletingLastPathComponent() // clients
+            .deletingLastPathComponent() // agy-bot
+        let mainMjs = repoRoot.appendingPathComponent("sidecars/client/main.mjs")
+        guard FileManager.default.fileExists(atPath: mainMjs.path) else {
+            throw XCTSkip("Sidecar main.mjs not found at \(mainMjs.path)")
+        }
+
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agy-swift-e2e-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let port = Int.random(in: 24000...29999)
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        proc.arguments = ["node", mainMjs.path]
+        var env = ProcessInfo.processInfo.environment
+        env["AGY_BOT_STANDALONE_PORT"] = String(port)
+        env["AGY_BOT_DATA_DIR"] = tmpDir.path
+        env["AGY_BOT_MOCK_ENGINE"] = "1"
+        env.removeValue(forKey: "ANTIGRAVITY_SIDECAR_WEB_PORT")
+        proc.environment = env
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
+        try proc.run()
+        defer {
+            if proc.isRunning { proc.terminate() }
+            proc.waitUntilExit()
+        }
+
+        let baseURL = URL(string: "http://127.0.0.1:\(port)")!
+        let hostClient = AgyBotAPIClient(baseURL: baseURL)
+
+        // Wait up to 5s for Node sidecar to listen
+        var healthy: HealthResponse?
+        for _ in 0..<50 {
+            if let h = try? await hostClient.health(timeout: 1), h.ok {
+                healthy = h
+                break
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let health = try XCTUnwrap(healthy, "Sidecar failed to start on port \(port)")
+        XCTAssertEqual(health.protocolVersion, 1)
+        XCTAssertTrue((health.capabilities ?? []).contains("binary_uploads"))
+        XCTAssertTrue((health.capabilities ?? []).contains("interrupt_send"))
+        XCTAssertTrue((health.capabilities ?? []).contains("bot_sessions"))
+        XCTAssertTrue((health.capabilities ?? []).contains("context_usage"))
+
+        // 1. Mint a pairing code from host loopback, parse agybot://pair URI, exchange for Bearer token
+        var pairReq = URLRequest(url: baseURL.appendingPathComponent("api/pairing/codes"))
+        pairReq.httpMethod = "POST"
+        pairReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        pairReq.httpBody = Data("{}".utf8)
+        let (pairData, _) = try await URLSession.shared.data(for: pairReq)
+        struct PairCodeRes: Decodable { let code: String; let uri: String }
+        let pairRes = try JSONDecoder().decode(PairCodeRes.self, from: pairData)
+        let parsedURI = try PairingURIParser.parse(pairRes.uri)
+        XCTAssertEqual(parsedURI.code, pairRes.code)
+
+        let exchanged = try await hostClient.exchangePairingCode(
+            code: parsedURI.code,
+            deviceName: "Swift E2E Mac",
+            platform: "macos"
+        )
+        XCTAssertTrue(exchanged.token.hasPrefix("agy_tok_"))
+        XCTAssertEqual(exchanged.device.name, "Swift E2E Mac")
+
+        // 2. Authenticated native client bootstrap, binary upload, media download, send & SSE stream
+        let authedClient = AgyBotAPIClient(baseURL: baseURL, token: exchanged.token)
+        let boot = try await authedClient.bootstrap(messagesLimit: 20)
+        XCTAssertEqual(boot.auth?.authenticated, true)
+        XCTAssertTrue(boot.entities.contains(where: { $0.id == "chief" }))
+        let initialCursor = boot.syncCursor ?? 0
+
+        // Upload real PNG binary
+        let pngBytes = Data([
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89,
+        ])
+        let att = try await authedClient.uploadBinary(data: pngBytes, filename: "e2e-shot.png", mimeType: "image/png")
+        XCTAssertEqual(att.kind, "image")
+        XCTAssertEqual(att.size, pngBytes.count)
+
+        let downloadedMedia = try await authedClient.fetchMediaData(absPath: att.path)
+        XCTAssertEqual(downloadedMedia, pngBytes)
+
+        // Open native URLSession.bytes SSE stream & send a message
+        let sse = SSEClient()
+        let stream = sse.stream(baseURL: baseURL, token: exchanged.token, clientId: "swift-e2e")
+        let sseWaitTask = Task<Bool, Never> {
+            var sawReady = false
+            var sawBotReply = false
+            for await pkt in stream {
+                switch pkt.event {
+                case .ready:
+                    sawReady = true
+                case .messageAdded(let tid, let msg):
+                    if tid == "chief" && !msg.isUser && msg.seq > 1 {
+                        sawBotReply = true
+                        return sawReady && sawBotReply
+                    }
+                default:
+                    break
+                }
+            }
+            return false
+        }
+
+        try await Task.sleep(nanoseconds: 150_000_000)
+        let sent = try await authedClient.sendMessage(
+            threadId: "chief",
+            text: "Hello from SwiftUI E2E",
+            attachments: [att],
+            mode: .interrupt
+        )
+        XCTAssertNotNil(sent.userMessage)
+        XCTAssertEqual(sent.mode, "interrupt")
+
+        let receivedLive = await withTaskGroup(of: Bool.self) { group in
+            group.addTask { await sseWaitTask.value }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        sseWaitTask.cancel()
+        XCTAssertTrue(receivedLive, "SSEClient should receive ready + live bot reply over URLSession.bytes")
+
+        // Incremental /api/sync picks up new messages cleanly
+        let sync = try await authedClient.sync(since: initialCursor, limit: 50)
+        XCTAssertGreaterThan(sync.syncCursor, initialCursor)
+        XCTAssertTrue(sync.messages.contains(where: { $0.text.contains("Hello from SwiftUI E2E") }))
+
+        // Multi-session archive, new blank canvas, and restore
+        let newSessRes = try await authedClient.createNewBotSession(botId: "chief")
+        XCTAssertEqual(newSessRes.reusedEmpty, false)
+        let sessionsList = try await authedClient.listBotSessions(botId: "chief")
+        XCTAssertGreaterThanOrEqual(sessionsList.count, 2)
+        if let archived = sessionsList.first(where: { !$0.isActive }) {
+            let restored = try await authedClient.activateBotSession(botId: "chief", sessionId: archived.id)
+            XCTAssertTrue((restored.messages ?? []).contains(where: { $0.text.contains("Hello from SwiftUI E2E") }))
+        }
+
+        // Bot create / update / delete lifecycle
+        let created = try await authedClient.createBot(BotCreateRequest(name: "SwiftQA", role: "QA Specialist"))
+        let botId = try XCTUnwrap(created.resolvedEntity?.id)
+        let updated = try await authedClient.updateBot(id: botId, patch: BotUpdatePatch(role: "Lead QA"))
+        XCTAssertEqual(updated.resolvedEntity?.role, "Lead QA")
+        try await authedClient.deleteBot(id: botId)
+    }
+}

@@ -266,6 +266,18 @@ export function createDatabase(dataDir = resolveDataDir()) {
       consumed_at TEXT,
       consumed_by_token_id TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS bot_sessions (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      agy_conversation_id TEXT,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      context_used INTEGER NOT NULL DEFAULT 0,
+      context_window INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 
   const botCols = db.prepare('PRAGMA table_info(bots)').all();
@@ -293,6 +305,9 @@ export function createDatabase(dataDir = resolveDataDir()) {
   }
   if (!msgCols.some((c) => c.name === 'updated_seq')) {
     db.exec('ALTER TABLE messages ADD COLUMN updated_seq INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!msgCols.some((c) => c.name === 'session_id')) {
+    db.exec('ALTER TABLE messages ADD COLUMN session_id TEXT');
   }
 
   // Initialize and backfill monotonic global sync sequence (immune to SQLite VACUUM rowid renumbering)
@@ -333,8 +348,12 @@ export function createDatabase(dataDir = resolveDataDir()) {
       ON messages (seq) WHERE seq > 0;
     CREATE INDEX IF NOT EXISTS idx_messages_thread_seq
       ON messages (thread_id, seq);
+    CREATE INDEX IF NOT EXISTS idx_messages_thread_session_seq
+      ON messages (thread_id, session_id, seq);
     CREATE INDEX IF NOT EXISTS idx_messages_updated_seq
       ON messages (updated_seq);
+    CREATE INDEX IF NOT EXISTS idx_bot_sessions_bot
+      ON bot_sessions (bot_id, is_active DESC, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_client_tokens_hash
       ON client_tokens (token_hash);
     CREATE INDEX IF NOT EXISTS idx_pairing_codes_expires
@@ -378,18 +397,19 @@ export function createDatabase(dataDir = resolveDataDir()) {
     )
   `);
   const stmtDeleteBot = db.prepare('DELETE FROM bots WHERE id = ?');
+  const stmtDeleteBotSessions = db.prepare('DELETE FROM bot_sessions WHERE bot_id = ?');
   const stmtDeleteThreadMessages = db.prepare('DELETE FROM messages WHERE thread_id = ?');
   const stmtMarkRead = db.prepare('UPDATE bots SET unread = 0 WHERE id = ?');
   const stmtResetConversation = db.prepare('UPDATE bots SET agy_conversation_id = NULL WHERE id = ?');
 
   const stmtInsertMessage = db.prepare(`
-    INSERT INTO messages (id, thread_id, role, sender_id, type, text, meta_json, time, created_at, seq, updated_seq)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO messages (id, thread_id, role, sender_id, type, text, meta_json, time, created_at, seq, updated_seq, session_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const stmtGetMessage = db.prepare('SELECT * FROM messages WHERE id = ?');
   const stmtGetMessageSeqById = db.prepare('SELECT seq FROM messages WHERE thread_id = ? AND id = ?');
   const stmtGetThreadSeqStats = db.prepare(
-    'SELECT COUNT(*) AS cnt, MIN(seq) AS min_seq, MAX(seq) AS max_seq FROM messages WHERE thread_id = ?'
+    'SELECT COUNT(*) AS cnt, MIN(seq) AS min_seq, MAX(seq) AS max_seq FROM messages WHERE thread_id = ? AND session_id = ?'
   );
   const stmtUpdateThreadPreview = db.prepare(
     'UPDATE bots SET last_time = ?, last_preview = ?, last_message_at = ? WHERE id = ?'
@@ -515,7 +535,8 @@ export function createDatabase(dataDir = resolveDataDir()) {
             m.time || bot.lastTime || nowHHMM(),
             mCreatedAt,
             seq,
-            seq
+            seq,
+            null
           );
         });
       });
@@ -537,6 +558,38 @@ export function createDatabase(dataDir = resolveDataDir()) {
   }
 
   seedIfEmpty();
+
+  function ensureActiveSession(threadId) {
+    const tid = String(threadId);
+    let row = db
+      .prepare('SELECT * FROM bot_sessions WHERE bot_id = ? AND is_active = 1 LIMIT 1')
+      .get(tid);
+    if (!row) {
+      const botRow = stmtGetEntity.get(tid);
+      const nowIso = new Date().toISOString();
+      const sessId = `sess_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+      const firstUser = db
+        .prepare("SELECT text FROM messages WHERE thread_id = ? AND session_id IS NULL AND role = 'user' ORDER BY seq ASC LIMIT 1")
+        .get(tid);
+      const title = firstUser?.text ? formatPreview(firstUser.text, 64) : '';
+      const createdAt = botRow?.created_at || nowIso;
+      const updatedAt = botRow?.last_message_at || nowIso;
+      db.prepare(`
+        INSERT INTO bot_sessions (id, bot_id, title, agy_conversation_id, is_active, context_used, context_window, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 1, 0, 0, ?, ?)
+      `).run(sessId, tid, title, botRow?.agy_conversation_id || null, createdAt, updatedAt);
+      db.prepare('UPDATE messages SET session_id = ? WHERE thread_id = ? AND session_id IS NULL').run(sessId, tid);
+      row = db.prepare('SELECT * FROM bot_sessions WHERE id = ?').get(sessId);
+    } else {
+      db.prepare('UPDATE messages SET session_id = ? WHERE thread_id = ? AND session_id IS NULL').run(row.id, tid);
+    }
+    return row;
+  }
+
+  // Ensure every existing bot/group has an active session owning legacy messages
+  for (const row of db.prepare('SELECT id FROM bots').all()) {
+    ensureActiveSession(row.id);
+  }
 
   function getSetting(key, fallback = null) {
     if (!key) return fallback;
@@ -758,6 +811,16 @@ export function createDatabase(dataDir = resolveDataDir()) {
 
     values.push(String(id));
     db.prepare(`UPDATE bots SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+    if (Object.prototype.hasOwnProperty.call(patch, 'agyConversationId')) {
+      const activeSess = ensureActiveSession(id);
+      if (activeSess) {
+        db.prepare('UPDATE bot_sessions SET agy_conversation_id = ?, updated_at = ? WHERE id = ?').run(
+          patch.agyConversationId ? String(patch.agyConversationId) : null,
+          new Date().toISOString(),
+          activeSess.id
+        );
+      }
+    }
     return getEntity(id);
   }
 
@@ -768,6 +831,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
     db.exec('BEGIN');
     try {
       stmtDeleteThreadMessages.run(existing.id);
+      stmtDeleteBotSessions.run(existing.id);
       const res = stmtDeleteBot.run(existing.id);
 
       if (existing.kind !== 'group') {
@@ -838,7 +902,11 @@ export function createDatabase(dataDir = resolveDataDir()) {
     }
     const limit = Math.max(1, Math.min(500, Math.floor(rawLimit)));
 
-    const stats = stmtGetThreadSeqStats.get(tid);
+    const activeSession = opts?.sessionId
+      ? { id: String(opts.sessionId) }
+      : ensureActiveSession(tid);
+    const sid = activeSession.id;
+    const stats = stmtGetThreadSeqStats.get(tid, sid);
     const latestSeq = Number(stats?.max_seq || 0);
 
     let rows = [];
@@ -848,27 +916,27 @@ export function createDatabase(dataDir = resolveDataDir()) {
     if (hasBefore) {
       const beforeSeq = resolveCursorSeq(tid, opts.before, 'before');
       const fetched = db
-        .prepare('SELECT * FROM messages WHERE thread_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?')
-        .all(tid, beforeSeq, limit + 1);
+        .prepare('SELECT * FROM messages WHERE thread_id = ? AND session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?')
+        .all(tid, sid, beforeSeq, limit + 1);
       hasMoreBefore = fetched.length > limit;
       rows = (hasMoreBefore ? fetched.slice(0, limit) : fetched).reverse();
       hasMoreAfter = Boolean(
-        db.prepare('SELECT 1 FROM messages WHERE thread_id = ? AND seq >= ? LIMIT 1').get(tid, beforeSeq)
+        db.prepare('SELECT 1 FROM messages WHERE thread_id = ? AND session_id = ? AND seq >= ? LIMIT 1').get(tid, sid, beforeSeq)
       );
     } else if (hasAfter) {
       const afterSeq = resolveCursorSeq(tid, opts.after, 'after');
       const fetched = db
-        .prepare('SELECT * FROM messages WHERE thread_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
-        .all(tid, afterSeq, limit + 1);
+        .prepare('SELECT * FROM messages WHERE thread_id = ? AND session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
+        .all(tid, sid, afterSeq, limit + 1);
       hasMoreAfter = fetched.length > limit;
       rows = hasMoreAfter ? fetched.slice(0, limit) : fetched;
       hasMoreBefore = Boolean(
-        db.prepare('SELECT 1 FROM messages WHERE thread_id = ? AND seq <= ? LIMIT 1').get(tid, afterSeq)
+        db.prepare('SELECT 1 FROM messages WHERE thread_id = ? AND session_id = ? AND seq <= ? LIMIT 1').get(tid, sid, afterSeq)
       );
     } else {
       const fetched = db
-        .prepare('SELECT * FROM messages WHERE thread_id = ? ORDER BY seq DESC LIMIT ?')
-        .all(tid, limit + 1);
+        .prepare('SELECT * FROM messages WHERE thread_id = ? AND session_id = ? ORDER BY seq DESC LIMIT ?')
+        .all(tid, sid, limit + 1);
       hasMoreBefore = fetched.length > limit;
       rows = (hasMoreBefore ? fetched.slice(0, limit) : fetched).reverse();
       hasMoreAfter = false;
@@ -887,7 +955,8 @@ export function createDatabase(dataDir = resolveDataDir()) {
 
   function getThreadMeta(threadId, loadedMessages = null) {
     const tid = String(threadId);
-    const stats = stmtGetThreadSeqStats.get(tid);
+    const activeSession = ensureActiveSession(tid);
+    const stats = stmtGetThreadSeqStats.get(tid, activeSession.id);
     const totalCount = Number(stats?.cnt || 0);
     const minSeq = stats?.min_seq != null ? Number(stats.min_seq) : null;
     const maxSeq = stats?.max_seq != null ? Number(stats.max_seq) : 0;
@@ -926,7 +995,14 @@ export function createDatabase(dataDir = resolveDataDir()) {
     const pageLimit = Math.max(1, Math.min(500, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 200));
 
     const fetched = db
-      .prepare('SELECT * FROM messages WHERE updated_seq > ? ORDER BY updated_seq ASC LIMIT ?')
+      .prepare(`
+        SELECT m.* FROM messages m
+        LEFT JOIN bot_sessions s ON s.id = m.session_id
+        WHERE m.updated_seq > ?
+          AND (m.session_id IS NULL OR s.is_active = 1)
+        ORDER BY m.updated_seq ASC
+        LIMIT ?
+      `)
       .all(sinceSeq, pageLimit + 1);
     const hasMore = fetched.length > pageLimit;
     const slice = hasMore ? fetched.slice(0, pageLimit) : fetched;
@@ -955,20 +1031,22 @@ export function createDatabase(dataDir = resolveDataDir()) {
   }
 
   function getMessages(threadId, opts = {}) {
+    const tid = String(threadId);
     const limit = Math.max(1, Math.min(1000, Number(opts?.limit || 200)));
+    const sid = opts?.sessionId ? String(opts.sessionId) : ensureActiveSession(tid).id;
     const rows = db
       .prepare(
         `
         SELECT * FROM (
           SELECT * FROM messages
-          WHERE thread_id = ?
+          WHERE thread_id = ? AND session_id = ?
           ORDER BY seq DESC
           LIMIT ?
         )
         ORDER BY seq ASC
         `
       )
-      .all(String(threadId), limit);
+      .all(tid, sid, limit);
     return rows.map(rowToMessage);
   }
 
@@ -998,6 +1076,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
     const time = input.time || nowHHMM();
     const createdAt = input.createdAt || new Date().toISOString();
     const seq = nextSyncSeq();
+    const activeSess = input.sessionId ? { id: String(input.sessionId), title: '' } : ensureActiveSession(input.threadId);
 
     stmtInsertMessage.run(
       id,
@@ -1010,8 +1089,21 @@ export function createDatabase(dataDir = resolveDataDir()) {
       time,
       createdAt,
       seq,
-      seq
+      seq,
+      activeSess.id
     );
+
+    if (activeSess?.id) {
+      if (role === 'user' && text.trim() && !activeSess.title) {
+        db.prepare('UPDATE bot_sessions SET title = ?, updated_at = ? WHERE id = ?').run(
+          formatPreview(text, 64),
+          createdAt,
+          activeSess.id
+        );
+      } else {
+        db.prepare('UPDATE bot_sessions SET updated_at = ? WHERE id = ?').run(createdAt, activeSess.id);
+      }
+    }
 
     if (input.updatePreview !== false && type !== 'routing_trace' && text.trim()) {
       let preview = formatPreview(text);
@@ -1111,16 +1203,28 @@ export function createDatabase(dataDir = resolveDataDir()) {
 
   function resetBotConversation(id) {
     stmtResetConversation.run(String(id));
+    const activeSess = ensureActiveSession(id);
+    if (activeSess) {
+      db.prepare('UPDATE bot_sessions SET agy_conversation_id = NULL, context_used = 0, updated_at = ? WHERE id = ?').run(
+        new Date().toISOString(),
+        activeSess.id
+      );
+    }
     return getEntity(id);
   }
 
   function clearThreadMessages(threadId) {
     const tid = String(threadId);
+    const activeSess = ensureActiveSession(tid);
     db.exec('BEGIN');
     try {
       const clearedSeq = nextSyncSeq();
-      stmtDeleteThreadMessages.run(tid);
+      db.prepare('DELETE FROM messages WHERE thread_id = ? AND session_id = ?').run(tid, activeSess.id);
       stmtResetConversation.run(tid);
+      db.prepare("UPDATE bot_sessions SET agy_conversation_id = NULL, title = '', context_used = 0, updated_at = ? WHERE id = ?").run(
+        new Date().toISOString(),
+        activeSess.id
+      );
       db.prepare(
         "UPDATE bots SET unread = 0, last_preview = '', last_time = '', cleared_seq = ? WHERE id = ?"
       ).run(clearedSeq, tid);
@@ -1130,6 +1234,193 @@ export function createDatabase(dataDir = resolveDataDir()) {
       throw err;
     }
     return getEntity(tid);
+  }
+
+  function rowToBotSession(row) {
+    if (!row) return null;
+    const stats = db
+      .prepare('SELECT COUNT(*) AS cnt FROM messages WHERE thread_id = ? AND session_id = ?')
+      .get(row.bot_id, row.id);
+    const lastMsg = db
+      .prepare("SELECT text, time FROM messages WHERE thread_id = ? AND session_id = ? AND type != 'routing_trace' ORDER BY seq DESC LIMIT 1")
+      .get(row.bot_id, row.id);
+    return {
+      id: row.id,
+      botId: row.bot_id,
+      title: row.title || (lastMsg?.text ? formatPreview(lastMsg.text, 48) : ''),
+      agyConversationId: row.agy_conversation_id || null,
+      isActive: Boolean(row.is_active),
+      messageCount: Number(stats?.cnt || 0),
+      lastPreview: lastMsg?.text ? formatPreview(lastMsg.text, 64) : '',
+      contextUsed: Number(row.context_used || 0),
+      contextWindow: Number(row.context_window || 0),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  function listBotSessions(botId) {
+    const tid = String(botId);
+    ensureActiveSession(tid);
+    const rows = db
+      .prepare('SELECT * FROM bot_sessions WHERE bot_id = ? ORDER BY is_active DESC, updated_at DESC')
+      .all(tid);
+    return rows
+      .map(rowToBotSession)
+      .filter((s) => s && (s.isActive || s.messageCount > 0));
+  }
+
+  function createNewBotSession(botId, { contextUsed = 0, contextWindow = 0 } = {}) {
+    const tid = String(botId);
+    const existingBot = getEntity(tid);
+    if (!existingBot) return null;
+
+    const current = ensureActiveSession(tid);
+    const currentCount = Number(
+      db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE thread_id = ? AND session_id = ?').get(tid, current.id)?.cnt || 0
+    );
+    const nowIso = new Date().toISOString();
+
+    if (currentCount === 0) {
+      db.prepare('UPDATE bot_sessions SET agy_conversation_id = NULL, context_used = 0, updated_at = ? WHERE id = ?').run(
+        nowIso,
+        current.id
+      );
+      stmtResetConversation.run(tid);
+      return {
+        session: rowToBotSession(db.prepare('SELECT * FROM bot_sessions WHERE id = ?').get(current.id)),
+        previousSession: null,
+        entity: getEntity(tid),
+        reusedEmpty: true,
+      };
+    }
+
+    const newSessId = `sess_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const firstUser = db
+      .prepare("SELECT text FROM messages WHERE thread_id = ? AND session_id = ? AND role = 'user' ORDER BY seq ASC LIMIT 1")
+      .get(tid, current.id);
+    const archiveTitle = current.title || (firstUser?.text ? formatPreview(firstUser.text, 64) : '');
+
+    db.exec('BEGIN');
+    try {
+      const clearedSeq = nextSyncSeq();
+      db.prepare(`
+        UPDATE bot_sessions
+        SET is_active = 0,
+            title = ?,
+            agy_conversation_id = COALESCE(agy_conversation_id, ?),
+            context_used = CASE WHEN ? > 0 THEN ? ELSE context_used END,
+            context_window = CASE WHEN ? > 0 THEN ? ELSE context_window END,
+            updated_at = ?
+        WHERE id = ?
+      `).run(
+        archiveTitle,
+        existingBot.agyConversationId || null,
+        Math.floor(Number(contextUsed) || 0),
+        Math.floor(Number(contextUsed) || 0),
+        Math.floor(Number(contextWindow) || 0),
+        Math.floor(Number(contextWindow) || 0),
+        nowIso,
+        current.id
+      );
+
+      db.prepare(`
+        INSERT INTO bot_sessions (id, bot_id, title, agy_conversation_id, is_active, context_used, context_window, created_at, updated_at)
+        VALUES (?, ?, '', NULL, 1, 0, ?, ?, ?)
+      `).run(newSessId, tid, Math.floor(Number(contextWindow) || 0), nowIso, nowIso);
+
+      db.prepare(
+        "UPDATE bots SET agy_conversation_id = NULL, unread = 0, last_preview = '', last_time = '', cleared_seq = ? WHERE id = ?"
+      ).run(clearedSeq, tid);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return {
+      session: rowToBotSession(db.prepare('SELECT * FROM bot_sessions WHERE id = ?').get(newSessId)),
+      previousSession: rowToBotSession(db.prepare('SELECT * FROM bot_sessions WHERE id = ?').get(current.id)),
+      entity: getEntity(tid),
+      reusedEmpty: false,
+    };
+  }
+
+  function activateBotSession(botId, sessionId, { currentContextUsed = 0, currentContextWindow = 0 } = {}) {
+    const tid = String(botId);
+    const sid = String(sessionId);
+    const target = db.prepare('SELECT * FROM bot_sessions WHERE id = ? AND bot_id = ?').get(sid, tid);
+    if (!target) return null;
+
+    const nowIso = new Date().toISOString();
+    const prevActive = ensureActiveSession(tid);
+    const existingBot = getEntity(tid);
+
+    db.exec('BEGIN');
+    try {
+      const clearedSeq = nextSyncSeq();
+      if (prevActive && prevActive.id !== sid) {
+        db.prepare(`
+          UPDATE bot_sessions
+          SET is_active = 0,
+              agy_conversation_id = COALESCE(agy_conversation_id, ?),
+              context_used = CASE WHEN ? > 0 THEN ? ELSE context_used END,
+              context_window = CASE WHEN ? > 0 THEN ? ELSE context_window END
+          WHERE id = ?
+        `).run(
+          existingBot?.agyConversationId || null,
+          Math.floor(Number(currentContextUsed) || 0),
+          Math.floor(Number(currentContextUsed) || 0),
+          Math.floor(Number(currentContextWindow) || 0),
+          Math.floor(Number(currentContextWindow) || 0),
+          prevActive.id
+        );
+      }
+
+      db.prepare('UPDATE bot_sessions SET is_active = 0 WHERE bot_id = ?').run(tid);
+      db.prepare('UPDATE bot_sessions SET is_active = 1, updated_at = ? WHERE id = ?').run(nowIso, sid);
+
+      const lastMsg = db
+        .prepare("SELECT text, time, created_at FROM messages WHERE thread_id = ? AND session_id = ? AND type != 'routing_trace' ORDER BY seq DESC LIMIT 1")
+        .get(tid, sid);
+      db.prepare(
+        'UPDATE bots SET agy_conversation_id = ?, unread = 0, last_preview = ?, last_time = ?, cleared_seq = ? WHERE id = ?'
+      ).run(
+        target.agy_conversation_id || null,
+        lastMsg?.text ? formatPreview(lastMsg.text) : '',
+        lastMsg?.time || '',
+        clearedSeq,
+        tid
+      );
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return {
+      session: rowToBotSession(db.prepare('SELECT * FROM bot_sessions WHERE id = ?').get(sid)),
+      entity: getEntity(tid),
+      messages: getMessages(tid, { sessionId: sid }),
+    };
+  }
+
+  function deleteBotSession(botId, sessionId) {
+    const tid = String(botId);
+    const sid = String(sessionId);
+    const target = db.prepare('SELECT * FROM bot_sessions WHERE id = ? AND bot_id = ?').get(sid, tid);
+    if (!target) return { deleted: false, reason: 'not_found' };
+    if (target.is_active) return { deleted: false, reason: 'cannot_delete_active' };
+    db.exec('BEGIN');
+    try {
+      db.prepare('DELETE FROM messages WHERE thread_id = ? AND session_id = ?').run(tid, sid);
+      db.prepare('DELETE FROM bot_sessions WHERE id = ?').run(sid);
+      db.exec('COMMIT');
+      return { deleted: true };
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   function createClientToken({ name, platform = 'unknown', tokenHash, tokenPrefix = '' }) {
@@ -1377,6 +1668,10 @@ export function createDatabase(dataDir = resolveDataDir()) {
     markRead,
     resetBotConversation,
     clearThreadMessages,
+    listBotSessions,
+    createNewBotSession,
+    activateBotSession,
+    deleteBotSession,
     createClientToken,
     findActiveTokenByHash,
     listClientTokens,

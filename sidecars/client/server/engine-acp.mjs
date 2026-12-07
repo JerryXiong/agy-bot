@@ -452,10 +452,16 @@ function formatAcpToolSummary(tc) {
   return name;
 }
 
-function normalizeUsage(rawUsage, fallbackUsed = 0) {
+function normalizeUsage(rawUsage, fallbackUsed = 0, contextWindow = 0) {
   if (!rawUsage || typeof rawUsage !== 'object') {
     if (fallbackUsed > 0) {
-      return { inputTokens: fallbackUsed, outputTokens: 0, cacheReadTokens: 0 };
+      return {
+        inputTokens: fallbackUsed,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        contextUsed: fallbackUsed,
+        contextWindow: contextWindow > 0 ? contextWindow : 0,
+      };
     }
     return null;
   }
@@ -467,6 +473,8 @@ function normalizeUsage(rawUsage, fallbackUsed = 0) {
     ),
     thoughtTokens: Number(rawUsage.thoughtTokens ?? rawUsage.thought_tokens ?? 0),
     totalTokens: Number(rawUsage.totalTokens ?? rawUsage.total_tokens ?? 0),
+    contextUsed: fallbackUsed > 0 ? fallbackUsed : 0,
+    contextWindow: contextWindow > 0 ? contextWindow : 0,
   };
 }
 
@@ -499,6 +507,8 @@ export function createAcpClient(clientOpts = {}) {
         phase: 'idle',
         drainPromise: null,
         poisoned: false,
+        contextUsed: 0,
+        contextWindow: 0,
       };
       sessions.set(sessionId, entry);
     }
@@ -1061,7 +1071,8 @@ function rejectAllPending(err) {
 
     let partialText = '';
     let thinking = '';
-    let usedTokens = 0;
+    let usedTokens = sessionEntry.contextUsed || 0;
+    let contextWindowSize = sessionEntry.contextWindow || 0;
     const toolMap = new Map();
     const toolOrder = [];
     let settled = false;
@@ -1084,7 +1095,16 @@ function rejectAllPending(err) {
         steps: [],
         completedToolCount,
         model: sessions.get(sessionId)?.model || mapAcpModelId(bot?.model),
-        usage: usedTokens > 0 ? { inputTokens: usedTokens, outputTokens: 0, cacheReadTokens: 0 } : null,
+        usage:
+          usedTokens > 0
+            ? {
+                inputTokens: usedTokens,
+                outputTokens: 0,
+                cacheReadTokens: 0,
+                contextUsed: usedTokens,
+                contextWindow: contextWindowSize,
+              }
+            : null,
       };
     };
 
@@ -1196,8 +1216,14 @@ function rejectAllPending(err) {
           }
           onProgress?.(buildProgressPayload('tool_use'));
         } else if (kind === 'usage_update') {
-          if (typeof update.used === 'number') {
+          if (typeof update.used === 'number' && update.used >= 0) {
             usedTokens = update.used;
+            sessionEntry.contextUsed = update.used;
+          }
+          const rawSize = update.size ?? update.limit ?? update.contextWindow ?? update.maxTokens;
+          if (typeof rawSize === 'number' && rawSize > 0) {
+            contextWindowSize = rawSize;
+            sessionEntry.contextWindow = rawSize;
           }
         }
 
@@ -1262,7 +1288,7 @@ function rejectAllPending(err) {
           completedToolCount,
           conversationId: sessionId,
           model: sessions.get(sessionId)?.model || mapAcpModelId(bot?.model),
-          usage: normalizeUsage(promptRes?.usage, usedTokens),
+          usage: normalizeUsage(promptRes?.usage, usedTokens, contextWindowSize),
           stopReason: promptRes?.stopReason || 'end_turn',
         },
       };
@@ -1432,6 +1458,15 @@ function rejectAllPending(err) {
     close,
     getAvailableModels: () => [...cachedModels],
     getTier: () => cachedTier,
+    getSessionContextUsage: (sessionId) => {
+      if (!sessionId) return null;
+      const entry = sessions.get(String(sessionId));
+      if (!entry || (!entry.contextUsed && !entry.contextWindow)) return null;
+      return {
+        used: Number(entry.contextUsed || 0),
+        windowSize: Number(entry.contextWindow || 0),
+      };
+    },
     getConnectionState: () => ({
       connected: isChildAlive(child),
       pid: child?.pid || null,
@@ -1454,6 +1489,10 @@ function getDefaultClient() {
 
 export function getAcpAvailableModels() {
   return defaultClient ? defaultClient.getAvailableModels() : [];
+}
+
+export function getAcpSessionContextUsage(sessionId) {
+  return defaultClient ? defaultClient.getSessionContextUsage(sessionId) : null;
 }
 
 export function getAcpConnectionState() {

@@ -38,6 +38,7 @@ import {
   runLocalTurn,
 } from '../server/engine-local.mjs';
 import { createSseHub } from '../server/sse-hub.mjs';
+import { readTranscriptContextUsage, computeEntityContextUsage } from '../server/context-usage.mjs';
 import { encodeQrMatrix, renderQrSvg } from '../server/qr.mjs';
 import {
   buildPairingUri,
@@ -2241,6 +2242,10 @@ test('auth.mjs classifies host vs remote requests, parses Tailscale Serve JSON, 
   assert.equal(tok.hash, sha256Hex(tok.token));
   assert.equal(tok.prefix, tok.token.slice(0, 14));
 
+  for (let i = 0; i < 200; i += 1) {
+    const sample = generatePairingCode();
+    assert.match(sample.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  }
   const code = generatePairingCode();
   assert.match(code.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
   assert.equal(normalizePairingCode(` ${code.code.toLowerCase()} `), code.normalized);
@@ -2570,5 +2575,298 @@ test('sse-hub.mjs assigns monotonic event IDs, replays missed events via Last-Ev
     assert.equal(hub.clientCount(), 1);
   } finally {
     hub.closeAll();
+  }
+});
+
+test('orchestrator.mjs supports mode="interrupt" and promoteRun() to interrupt running turns while preserving queued turns', async () => {
+  const dir = await createTempDir('agy-bot-orch-interrupt-');
+  const receivedPrompts = [];
+  const heldResponses = new Map();
+  let server = null;
+  let db = null;
+  let orch = null;
+
+  try {
+    server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const parsed = JSON.parse(body);
+        const lastUser = [...(parsed.messages || [])].reverse().find((m) => m.role === 'user')?.content || '';
+        receivedPrompts.push(lastUser);
+
+        const finish = () => {
+          if (res.writableEnded || res.destroyed) return;
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write(
+            `data: ${JSON.stringify({
+              model: parsed.model || 'test-local',
+              choices: [{ delta: { content: `reply:${lastUser}` } }],
+            })}\n\n`
+          );
+          res.end('data: [DONE]\n\n');
+        };
+
+        if (lastUser.includes('HOLD_TURN')) {
+          heldResponses.set(lastUser, { res, finish });
+          req.on('close', () => {
+            heldResponses.delete(lastUser);
+          });
+        } else {
+          finish();
+        }
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+
+    db = createDatabase(dir);
+    db.createBot({ id: 'b1', name: 'Bot1', engine: 'local', model: 'm1' });
+    const events = [];
+    const mockHub = {
+      broadcast(event, data) {
+        events.push({ event, data });
+      },
+    };
+    orch = createOrchestrator({
+      db,
+      dataDir: dir,
+      sseHub: mockHub,
+      getLocalConfig: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'test', defaultModel: 'm1' }),
+      mockEngine: false,
+    });
+
+    // 1. Start a long-running turn (held) and queue a follow-up behind it
+    const r1 = orch.handleUserMessage('b1', 'HOLD_TURN_1', { mode: 'queue' });
+    assert.equal(r1.status, 'running');
+    await new Promise((r) => setTimeout(r, 80));
+
+    const r2 = orch.handleUserMessage('b1', 'QUEUED_AFTER_1', { mode: 'queue' });
+    assert.equal(r2.status, 'queued');
+    assert.ok(orch.getActiveRuns().some((x) => x.runId === r2.runId && x.promptPreview === 'QUEUED_AFTER_1'));
+
+    // 2. Interrupt with a brand-new urgent message (mode: 'interrupt')
+    //    Should cancel r1, run r3 IMMEDIATELY, and STILL run r2 right after r3!
+    const r3 = orch.handleUserMessage('b1', 'URGENT_NOW', { mode: 'interrupt' });
+    assert.equal(r3.status, 'running');
+    assert.equal(r3.mode, 'interrupt');
+
+    for (let i = 0; i < 40; i += 1) {
+      if (orch.getActiveRuns().length === 0) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(orch.getActiveRuns().length, 0);
+
+    const botReplies = db
+      .getMessages('b1')
+      .filter((m) => m.role === 'bot')
+      .map((m) => m.text);
+    assert.ok(botReplies.includes('reply:URGENT_NOW'), `expected URGENT_NOW reply, got ${JSON.stringify(botReplies)}`);
+    assert.ok(botReplies.includes('reply:QUEUED_AFTER_1'), `expected preserved QUEUED_AFTER_1 reply, got ${JSON.stringify(botReplies)}`);
+    assert.ok(
+      botReplies.indexOf('reply:URGENT_NOW') < botReplies.indexOf('reply:QUEUED_AFTER_1'),
+      'interrupt message should execute before previously queued turn'
+    );
+
+    // 3. Test promoteRun(): hold turn A, queue B and C, promote C -> interrupts A and executes C before B
+    const rA = orch.handleUserMessage('b1', 'HOLD_TURN_A', { mode: 'queue' });
+    await new Promise((r) => setTimeout(r, 80));
+    const rB = orch.handleUserMessage('b1', 'QUEUED_B', { mode: 'queue' });
+    const rC = orch.handleUserMessage('b1', 'QUEUED_C', { mode: 'queue' });
+    assert.equal(rB.status, 'queued');
+    assert.equal(rC.status, 'queued');
+
+    const promoted = orch.promoteRun(rC.runId);
+    assert.equal(promoted.promoted, true);
+    assert.deepEqual(promoted.interruptedRunIds, [rA.runId]);
+
+    for (let i = 0; i < 40; i += 1) {
+      if (orch.getActiveRuns().length === 0) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(orch.getActiveRuns().length, 0);
+
+    const finalReplies = db
+      .getMessages('b1')
+      .filter((m) => m.role === 'bot')
+      .map((m) => m.text);
+    assert.ok(finalReplies.includes('reply:QUEUED_C'));
+    assert.ok(finalReplies.includes('reply:QUEUED_B'));
+    assert.ok(
+      finalReplies.indexOf('reply:QUEUED_C') < finalReplies.indexOf('reply:QUEUED_B'),
+      'promoted queued run C should execute ahead of B'
+    );
+  } finally {
+    if (orch) await orch.shutdown().catch(() => {});
+    if (db) db.close();
+    if (server) await new Promise((resolve) => server.close(resolve));
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('db.mjs bot_sessions lifecycle archives/restores sessions and context-usage.mjs reads transcript.jsonl accurately', async () => {
+  const dir = await createTempDir('agy-bot-sessions-ctx-');
+  const prevRoot = process.env.AGY_BOT_TRANSCRIPT_ROOT;
+  let db = null;
+  try {
+    db = createDatabase(dir);
+    db.createBot({ id: 'bot-s', name: 'SessionBot', engine: 'acp', model: 'gemini-pro-orchestrator-neon' });
+    db.updateBot('bot-s', { agyConversationId: 'conv-alpha-1111' });
+    db.addMessage({ threadId: 'bot-s', role: 'user', text: 'First topic question' });
+    db.addMessage({ threadId: 'bot-s', role: 'bot', senderId: 'bot-s', text: 'First topic answer' });
+    assert.equal(db.getMessages('bot-s').length, 2);
+
+    // Start new session -> archives session 1 & leaves fresh blank active canvas
+    const created = db.createNewBotSession('bot-s', { contextUsed: 191652, contextWindow: 1_000_000 });
+    assert.equal(created.reusedEmpty, false);
+    assert.equal(created.entity.agyConversationId, null);
+    assert.equal(db.getMessages('bot-s').length, 0);
+
+    // Add message to session 2
+    db.addMessage({ threadId: 'bot-s', role: 'user', text: 'Second fresh topic' });
+    assert.equal(db.getMessages('bot-s').length, 1);
+
+    const sessions = db.listBotSessions('bot-s');
+    assert.equal(sessions.length, 2);
+    assert.equal(sessions[0].isActive, true);
+    assert.equal(sessions[1].isActive, false);
+    assert.equal(sessions[1].agyConversationId, 'conv-alpha-1111');
+    assert.equal(sessions[1].contextUsed, 191652);
+    assert.equal(sessions[1].messageCount, 2);
+
+    // Switch back to archived session 1 -> restores messages & agyConversationId
+    const switched = db.activateBotSession('bot-s', sessions[1].id);
+    assert.equal(switched.entity.agyConversationId, 'conv-alpha-1111');
+    assert.equal(switched.messages.length, 2);
+    assert.equal(db.getMessages('bot-s').length, 2);
+
+    // Deleting active session fails; deleting archived session succeeds
+    assert.equal(db.deleteBotSession('bot-s', sessions[1].id).deleted, false);
+    assert.equal(db.deleteBotSession('bot-s', sessions[0].id).deleted, true);
+    assert.equal(db.listBotSessions('bot-s').length, 1);
+
+    // Verify transcript.jsonl tail parsing
+    const brainRoot = path.join(dir, 'brain');
+    const logDir = path.join(brainRoot, 'conv-alpha-1111', '.system_generated', 'logs');
+    await fs.mkdir(logDir, { recursive: true });
+    await fs.writeFile(
+      path.join(logDir, 'transcript.jsonl'),
+      [
+        JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'hi' }),
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          model: 'gemini-pro-orchestrator-neon',
+          input_tokens: 3286,
+          cache_read_tokens: 188242,
+          output_tokens: 124,
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    process.env.AGY_BOT_TRANSCRIPT_ROOT = brainRoot;
+    const rawCtx = readTranscriptContextUsage('conv-alpha-1111');
+    assert.equal(rawCtx.used, 191652);
+    assert.equal(rawCtx.cacheReadTokens, 188242);
+
+    const computed = computeEntityContextUsage(switched.entity);
+    assert.equal(computed.used, 191652);
+    assert.equal(computed.windowSize, 1_000_000);
+    assert.equal(computed.percent, 19.2);
+  } finally {
+    if (prevRoot === undefined) delete process.env.AGY_BOT_TRANSCRIPT_ROOT;
+    else process.env.AGY_BOT_TRANSCRIPT_ROOT = prevRoot;
+    if (db) db.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('engine-local.mjs captures SSE usage via stream_options (with 400 retry) and context-usage.mjs estimates local fallback', async () => {
+  const seenPayloads = [];
+  let rejectStreamOptionsOnce = true;
+
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      const body = JSON.parse(raw || '{}');
+      seenPayloads.push(body);
+      if (rejectStreamOptionsOnce && body.stream_options) {
+        rejectStreamOptionsOnce = false;
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Unsupported parameter: stream_options' } }));
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+      });
+      res.write(`data: ${JSON.stringify({
+        choices: [{ delta: { content: 'Local answer.' }, finish_reason: null }],
+      })}\n\n`);
+      res.write(`data: ${JSON.stringify({
+        choices: [],
+        usage: {
+          prompt_tokens: 1200,
+          completion_tokens: 240,
+          total_tokens: 1440,
+          prompt_tokens_details: { cached_tokens: 800 },
+        },
+      })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+
+  try {
+    // 1. First request fails 400 on stream_options, automatically retries without stream_options, still captures usage
+    const r1 = await runLocalTurn({
+      bot: { id: 'local-1', name: 'Local', engine: 'local', model: 'demo-local-8b' },
+      systemPrompt: 'You are concise.',
+      historyMessages: [],
+      userPrompt: 'Explain tokens briefly.',
+      config: { baseUrl, apiKey: 'test', model: 'demo-local-8b' },
+    });
+    assert.equal(r1.text, 'Local answer.');
+    assert.equal(seenPayloads.length, 2);
+    assert.deepEqual(seenPayloads[0].stream_options, { include_usage: true });
+    assert.equal(seenPayloads[1].stream_options, undefined);
+    assert.deepEqual(r1.usage, {
+      inputTokens: 1200,
+      outputTokens: 240,
+      cacheReadTokens: 800,
+      totalTokens: 1440,
+    });
+
+    // 2. computeEntityContextUsage uses exact local_usage when present, and sliding-window estimate otherwise
+    const localBot = { id: 'local-1', kind: 'bot', name: 'Local', engine: 'local', model: 'demo-local-8b' };
+    const localModels = [{ id: 'demo-local-8b', maxModelLen: 65536 }];
+    const exactCtx = computeEntityContextUsage(localBot, {
+      localModels,
+      lastMessageUsage: r1.usage,
+      recentMessages: [{ role: 'user', text: 'hello' }],
+    });
+    assert.equal(exactCtx.source, 'local_usage');
+    assert.equal(exactCtx.used, 1440);
+    assert.equal(exactCtx.cacheReadTokens, 800);
+    assert.equal(exactCtx.windowSize, 65536);
+
+    const estCtx = computeEntityContextUsage(localBot, {
+      localModels,
+      lastMessageUsage: null,
+      recentMessages: [
+        { role: 'user', text: '请帮我总结本地模型上下文统计方案，包含中英文混排。' },
+        { role: 'bot', text: 'Sure, here is a sliding-window token estimate covering recent history.' },
+      ],
+    });
+    assert.equal(estCtx.source, 'estimated');
+    assert.ok(estCtx.used > 160);
+    assert.equal(estCtx.windowSize, 65536);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
   }
 });
