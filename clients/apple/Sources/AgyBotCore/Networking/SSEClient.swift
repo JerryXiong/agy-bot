@@ -58,6 +58,7 @@ public enum SSEEvent: Sendable, Equatable {
     case authRevoked
     case authTokensUpdated
     case localSettingsUpdated(LocalLlmSettingsPayload)
+    case modelProvidersUpdated(ModelProvidersResponse)
     case acpProxyUpdated(AcpProxyState)
     case disconnected(errorDescription: String?)
     case unknown(name: String, eventId: Int?)
@@ -131,6 +132,10 @@ public struct SSEFrameParser: Sendable {
         case "local_settings_updated":
             if let payload = try? decoder.decode(LocalLlmSettingsPayload.self, from: data) {
                 return .localSettingsUpdated(payload)
+            }
+        case "model_providers_updated":
+            if let payload = try? decoder.decode(ModelProvidersResponse.self, from: data) {
+                return .modelProvidersUpdated(payload)
             }
         case "acp_proxy_updated":
             if let payload = try? decoder.decode(AcpProxyState.self, from: data) {

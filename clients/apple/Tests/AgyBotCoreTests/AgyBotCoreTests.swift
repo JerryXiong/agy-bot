@@ -478,6 +478,32 @@ final class AgyBotCoreTests: XCTestCase {
         let proxyAfter = try await authedClient.updateAcpProxySettings(mode: "direct", customUrl: nil)
         XCTAssertEqual(proxyAfter.mode, "direct")
 
+        // Custom Model Groups CRUD (multi-provider OpenAI-compatible routing)
+        let provBefore = try await authedClient.fetchModelProviders()
+        XCTAssertGreaterThanOrEqual(provBefore.providers.count, 1)
+        let createdProv = try await authedClient.createModelProvider(
+            name: "DeepSeek Cloud",
+            preset: "deepseek",
+            baseUrl: "https://api.deepseek.com/v1",
+            apiKey: "ds-test-key",
+            manualModels: ["deepseek-chat", "deepseek-reasoner"]
+        )
+        let newProvId = try XCTUnwrap(createdProv.provider?.id)
+        XCTAssertEqual(createdProv.provider?.name, "DeepSeek Cloud")
+        XCTAssertTrue(createdProv.localLlm?.models?.contains(where: { $0.id == "\(newProvId)::deepseek-chat" }) == true)
+        let updatedProv = try await authedClient.updateModelProvider(
+            id: newProvId,
+            name: "DeepSeek Prod",
+            preset: "deepseek",
+            baseUrl: "https://api.deepseek.com",
+            apiKey: nil,
+            clearApiKey: false,
+            enabled: true,
+            manualModels: ["deepseek-reasoner"]
+        )
+        XCTAssertEqual(updatedProv.provider?.name, "DeepSeek Prod")
+        _ = try await authedClient.deleteModelProvider(id: newProvId)
+
         // Bot create / update / delete lifecycle
         let created = try await authedClient.createBot(BotCreateRequest(name: "SwiftQA", role: "QA Specialist"))
         let botId = try XCTUnwrap(created.resolvedEntity?.id)

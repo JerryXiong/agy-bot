@@ -571,22 +571,135 @@ public struct ThreadMeta: Codable, Sendable, Equatable {
     }
 }
 
+public struct ModelProviderConfig: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public let id: String
+    public var name: String
+    public var preset: String
+    public var baseUrl: String
+    public var hasApiKey: Bool
+    public var apiKeyMasked: String
+    public var enabled: Bool
+    public var manualModels: [String]
+
+    public init(
+        id: String,
+        name: String,
+        preset: String = "custom",
+        baseUrl: String = "http://127.0.0.1:8000",
+        hasApiKey: Bool = false,
+        apiKeyMasked: String = "",
+        enabled: Bool = true,
+        manualModels: [String] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.preset = preset
+        self.baseUrl = baseUrl
+        self.hasApiKey = hasApiKey
+        self.apiKeyMasked = apiKeyMasked
+        self.enabled = enabled
+        self.manualModels = manualModels
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, preset, baseUrl, hasApiKey, apiKeyMasked, enabled, manualModels
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = (try? c.decode(String.self, forKey: .name)) ?? id
+        preset = (try? c.decode(String.self, forKey: .preset)) ?? "custom"
+        baseUrl = (try? c.decode(String.self, forKey: .baseUrl)) ?? "http://127.0.0.1:8000"
+        hasApiKey = (try? c.decode(Bool.self, forKey: .hasApiKey)) ?? false
+        apiKeyMasked = (try? c.decode(String.self, forKey: .apiKeyMasked)) ?? ""
+        enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? true
+        manualModels = (try? c.decode([String].self, forKey: .manualModels)) ?? []
+    }
+}
+
+public struct ModelProviderProbeResult: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var id: String { providerId }
+    public let providerId: String
+    public var providerName: String
+    public var preset: String
+    public var baseUrl: String
+    public var enabled: Bool
+    public var ok: Bool
+    public var models: [LocalModelItem]
+    public var error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case providerId, providerName, preset, baseUrl, enabled, ok, models, error
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        providerId = (try? c.decode(String.self, forKey: .providerId)) ?? "default"
+        providerName = (try? c.decode(String.self, forKey: .providerName)) ?? providerId
+        preset = (try? c.decode(String.self, forKey: .preset)) ?? "custom"
+        baseUrl = (try? c.decode(String.self, forKey: .baseUrl)) ?? ""
+        enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? true
+        ok = (try? c.decode(Bool.self, forKey: .ok)) ?? false
+        models = (try? c.decode([LocalModelItem].self, forKey: .models)) ?? []
+        error = try? c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+public struct ModelProvidersResponse: Codable, Sendable, Equatable {
+    public var providers: [ModelProviderConfig]
+    public var presets: [LocalLlmPresetInfo]?
+    public var localLlm: LocalLlmPayload?
+}
+
+public struct ModelProviderMutationResponse: Codable, Sendable, Equatable {
+    public var ok: Bool?
+    public var provider: ModelProviderConfig?
+    public var probe: ModelProviderProbeResult?
+    public var providers: [ModelProviderConfig]?
+    public var localLlm: LocalLlmPayload?
+}
+
 public struct LocalModelItem: Codable, Sendable, Equatable, Identifiable, Hashable {
     public let id: String
+    public var modelId: String?
     public var label: String?
+    public var providerId: String?
+    public var providerName: String?
     public var modelType: String?
     public var maxModelLen: Int?
 
-    public init(id: String, label: String? = nil, modelType: String? = nil, maxModelLen: Int? = nil) {
+    public init(
+        id: String,
+        modelId: String? = nil,
+        label: String? = nil,
+        providerId: String? = nil,
+        providerName: String? = nil,
+        modelType: String? = nil,
+        maxModelLen: Int? = nil
+    ) {
         self.id = id
+        self.modelId = modelId
         self.label = label
+        self.providerId = providerId
+        self.providerName = providerName
         self.modelType = modelType
         self.maxModelLen = maxModelLen
     }
 
+    public var rawModelId: String {
+        if let m = modelId?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
+            return m
+        }
+        if let sep = id.range(of: "::") {
+            return String(id[sep.upperBound...])
+        }
+        return id
+    }
+
     public var displayName: String {
         let l = (label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return l.isEmpty ? id : l
+        return l.isEmpty ? rawModelId : l
     }
 }
 
@@ -633,6 +746,7 @@ public struct LocalLlmPayload: Codable, Sendable, Equatable {
     public var baseUrl: String?
     public var preset: String?
     public var models: [LocalModelItem]?
+    public var providers: [ModelProviderProbeResult]?
     public var error: String?
 }
 
@@ -650,6 +764,7 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
     public var acpModels: [AcpModelInfo]?
     public var acpProxy: AcpProxyState?
     public var localSettings: LocalLlmSettingsPayload?
+    public var modelProviders: [ModelProviderConfig]?
     public var localLlm: LocalLlmPayload?
     public var mockEngine: Bool?
     public var activeRuns: [ActiveRun]?
@@ -692,7 +807,7 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case version, protocolVersion, serverInstanceId, syncCursor
         case entities, messagesByThread, threadMeta, auth
-        case cloudEngine, acpAvailable, acpModels, acpProxy, localSettings, localLlm, mockEngine
+        case cloudEngine, acpAvailable, acpModels, acpProxy, localSettings, modelProviders, localLlm, mockEngine
         case activeRuns, pendingPermissions
     }
 
@@ -711,6 +826,7 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
         acpModels = try? c.decodeIfPresent([AcpModelInfo].self, forKey: .acpModels)
         acpProxy = try? c.decodeIfPresent(AcpProxyState.self, forKey: .acpProxy)
         localSettings = try? c.decodeIfPresent(LocalLlmSettingsPayload.self, forKey: .localSettings)
+        modelProviders = try? c.decodeIfPresent([ModelProviderConfig].self, forKey: .modelProviders)
         localLlm = try? c.decodeIfPresent(LocalLlmPayload.self, forKey: .localLlm)
         mockEngine = try? c.decodeIfPresent(Bool.self, forKey: .mockEngine)
         activeRuns = try? c.decodeIfPresent([ActiveRun].self, forKey: .activeRuns)

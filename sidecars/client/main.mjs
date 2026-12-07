@@ -37,7 +37,11 @@ import {
   LOCAL_LLM_PRESETS,
   resolveLocalConfig,
   normalizeLocalBaseUrl,
+  normalizeManualModels,
+  normalizeModelProvider,
   listLocalModels,
+  listProviderModels,
+  listAllProvidersModels,
   isLocalWebSearchAvailable,
 } from './server/engine-local.mjs';
 import { createSseHub } from './server/sse-hub.mjs';
@@ -461,6 +465,73 @@ export async function startServer(opts = {}) {
     return resolveLocalConfig(stored);
   }
 
+  function getModelProviders() {
+    const stored = db.getSetting('model_providers', null);
+    if (Array.isArray(stored) && stored.length > 0) {
+      return stored.map((p, idx) => normalizeModelProvider(p, idx));
+    }
+    const legacy = getLocalLlmConfig();
+    const presetMeta = LOCAL_LLM_PRESETS[legacy.preset] || LOCAL_LLM_PRESETS.omlx;
+    return [
+      normalizeModelProvider(
+        {
+          id: 'default',
+          name: presetMeta.label,
+          preset: legacy.preset,
+          baseUrl: legacy.baseUrl,
+          apiKey: legacy.apiKey,
+          enabled: true,
+          manualModels: [],
+        },
+        0
+      ),
+    ];
+  }
+
+  function saveModelProviders(list) {
+    const normalized = (Array.isArray(list) ? list : [])
+      .map((p, idx) => normalizeModelProvider(p, idx))
+      .slice(0, 24);
+    db.setSetting('model_providers', normalized);
+    const primary = normalized.find((p) => p.id === 'default') || normalized[0];
+    if (primary) {
+      db.setSetting('local_llm', {
+        preset: primary.preset,
+        baseUrl: primary.baseUrl,
+        apiKey: primary.apiKey,
+      });
+    }
+    return normalized;
+  }
+
+  function serializeProvider(p) {
+    const hasApiKey = Boolean(p.apiKey);
+    return {
+      id: p.id,
+      name: p.name,
+      preset: p.preset,
+      baseUrl: p.baseUrl,
+      hasApiKey,
+      apiKeyMasked: hasApiKey ? maskApiKey(p.apiKey) : '',
+      enabled: p.enabled !== false,
+      manualModels: Array.isArray(p.manualModels) ? p.manualModels : [],
+    };
+  }
+
+  function validateHttpBaseUrl(rawUrl) {
+    const candidate = normalizeLocalBaseUrl(rawUrl);
+    let parsed;
+    try {
+      parsed = new URL(candidate);
+    } catch {
+      return { ok: false, error: 'Invalid baseUrl format' };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, error: 'baseUrl must use http:// or https://' };
+    }
+    return { ok: true, baseUrl: candidate };
+  }
+
   function getAcpProxyConfig() {
     try {
       return normalizeAcpProxyConfig(db.getSetting('acp_proxy', null));
@@ -495,6 +566,7 @@ export async function startServer(opts = {}) {
     dataDir,
     sseHub,
     getLocalConfig: getLocalLlmConfig,
+    getModelProviders,
     mockEngine,
   });
 
@@ -1195,15 +1267,203 @@ export async function startServer(opts = {}) {
             baseUrl: nextBaseUrl,
             apiKey: nextApiKey,
           });
+          // Sync with default model provider group
+          const existingProviders = getModelProviders();
+          const defIdx = existingProviders.findIndex((p) => p.id === 'default');
+          const presetMeta = LOCAL_LLM_PRESETS[preset] || LOCAL_LLM_PRESETS.custom;
+          if (defIdx >= 0) {
+            existingProviders[defIdx] = normalizeModelProvider(
+              {
+                ...existingProviders[defIdx],
+                preset,
+                baseUrl: nextBaseUrl,
+                apiKey: nextApiKey,
+              },
+              0
+            );
+          } else {
+            existingProviders.unshift(
+              normalizeModelProvider(
+                {
+                  id: 'default',
+                  name: presetMeta.label,
+                  preset,
+                  baseUrl: nextBaseUrl,
+                  apiKey: nextApiKey,
+                  enabled: true,
+                  manualModels: [],
+                },
+                0
+              )
+            );
+          }
+          const savedProviders = saveModelProviders(existingProviders);
 
           const updatedCfg = getLocalLlmConfig();
-          const localModels = await listLocalModels({ config: updatedCfg, timeoutMs: 4500 });
+          const localModels = await listAllProvidersModels(savedProviders, { timeoutMs: 4500 });
           const payload = {
             ...serializeLocalSettings(updatedCfg),
             localLlm: localModels,
+            providers: savedProviders.map(serializeProvider),
           };
           sseHub.broadcast('local_settings_updated', payload);
+          sseHub.broadcast('model_providers_updated', {
+            providers: savedProviders.map(serializeProvider),
+            localLlm: localModels,
+          });
           sendJson(res, 200, payload);
+          return;
+        }
+      }
+
+      // GET /api/settings/providers & POST /api/settings/providers (Custom OpenAI-Compatible Model Groups)
+      if (pathname === '/api/settings/providers') {
+        if (method === 'GET') {
+          const providers = getModelProviders();
+          const localLlm = await listAllProvidersModels(providers, { timeoutMs: 4500 });
+          sendJson(res, 200, {
+            providers: providers.map(serializeProvider),
+            presets: Object.values(LOCAL_LLM_PRESETS),
+            localLlm,
+          });
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const presetRaw = String(body.preset || 'custom').trim().toLowerCase();
+          const preset = Object.prototype.hasOwnProperty.call(LOCAL_LLM_PRESETS, presetRaw)
+            ? presetRaw
+            : 'custom';
+          const presetMeta = LOCAL_LLM_PRESETS[preset];
+          const urlCheck = validateHttpBaseUrl(body.baseUrl || presetMeta.defaultUrl);
+          if (!urlCheck.ok) {
+            sendJson(res, 400, { error: urlCheck.error });
+            return;
+          }
+          const name = String(body.name || '').trim().slice(0, 64) || presetMeta.label;
+          const id = `prov_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
+          const newProvider = normalizeModelProvider({
+            id,
+            name,
+            preset,
+            baseUrl: urlCheck.baseUrl,
+            apiKey: typeof body.apiKey === 'string' ? body.apiKey.trim() : '',
+            enabled: body.enabled !== false,
+            manualModels: normalizeManualModels(body.manualModels),
+          });
+          const saved = saveModelProviders([...getModelProviders(), newProvider]);
+          const localLlm = await listAllProvidersModels(saved, { timeoutMs: 4500 });
+          const probe = localLlm.providers.find((r) => r.providerId === newProvider.id) || null;
+          const serialized = saved.map(serializeProvider);
+          sseHub.broadcast('model_providers_updated', { providers: serialized, localLlm });
+          sendJson(res, 201, {
+            ok: true,
+            provider: serializeProvider(newProvider),
+            probe,
+            providers: serialized,
+            localLlm,
+          });
+          return;
+        }
+      }
+
+      // POST /api/settings/providers/:id/test
+      const providerTestMatch = pathname.match(/^\/api\/settings\/providers\/([^/]+)\/test$/);
+      if (method === 'POST' && providerTestMatch) {
+        const provId = decodeParam(providerTestMatch[1]);
+        const target = getModelProviders().find((p) => p.id === provId);
+        if (!target) {
+          sendJson(res, 404, { error: 'Model provider not found' });
+          return;
+        }
+        const t0 = Date.now();
+        const probe = await listProviderModels(target, { timeoutMs: 4500 });
+        sendJson(res, 200, { ...probe, latencyMs: Date.now() - t0 });
+        return;
+      }
+
+      // PATCH /api/settings/providers/:id & DELETE /api/settings/providers/:id
+      const providerItemMatch = pathname.match(/^\/api\/settings\/providers\/([^/]+)$/);
+      if (providerItemMatch) {
+        const provId = decodeParam(providerItemMatch[1]);
+        const list = getModelProviders();
+        const idx = list.findIndex((p) => p.id === provId);
+        if (idx < 0) {
+          sendJson(res, 404, { error: 'Model provider not found' });
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          const current = list[idx];
+          const nextPresetRaw = String(body.preset ?? current.preset).trim().toLowerCase();
+          const preset = Object.prototype.hasOwnProperty.call(LOCAL_LLM_PRESETS, nextPresetRaw)
+            ? nextPresetRaw
+            : 'custom';
+          let nextBaseUrl = current.baseUrl;
+          if (body.baseUrl !== undefined && String(body.baseUrl).trim()) {
+            const urlCheck = validateHttpBaseUrl(body.baseUrl);
+            if (!urlCheck.ok) {
+              sendJson(res, 400, { error: urlCheck.error });
+              return;
+            }
+            nextBaseUrl = urlCheck.baseUrl;
+          }
+          let nextApiKey = current.apiKey;
+          if (body.clearApiKey === true) {
+            nextApiKey = '';
+          } else if (typeof body.apiKey === 'string') {
+            const trimmed = body.apiKey.trim();
+            if (trimmed !== maskApiKey(current.apiKey)) {
+              nextApiKey = trimmed;
+            }
+          }
+          const nextName =
+            body.name !== undefined
+              ? String(body.name).trim().slice(0, 64) || current.name
+              : current.name;
+          const nextEnabled = body.enabled !== undefined ? Boolean(body.enabled) : current.enabled;
+          const nextManual =
+            body.manualModels !== undefined
+              ? normalizeManualModels(body.manualModels)
+              : current.manualModels;
+
+          list[idx] = normalizeModelProvider(
+            {
+              ...current,
+              name: nextName,
+              preset,
+              baseUrl: nextBaseUrl,
+              apiKey: nextApiKey,
+              enabled: nextEnabled,
+              manualModels: nextManual,
+            },
+            idx
+          );
+          const saved = saveModelProviders(list);
+          const localLlm = await listAllProvidersModels(saved, { timeoutMs: 4500 });
+          const probe = localLlm.providers.find((r) => r.providerId === provId) || null;
+          const serialized = saved.map(serializeProvider);
+          sseHub.broadcast('model_providers_updated', { providers: serialized, localLlm });
+          sendJson(res, 200, {
+            ok: true,
+            provider: serializeProvider(saved[idx]),
+            probe,
+            providers: serialized,
+            localLlm,
+          });
+          return;
+        }
+        if (method === 'DELETE') {
+          if (list.length <= 1) {
+            sendJson(res, 400, { error: 'At least one model group must remain configured' });
+            return;
+          }
+          list.splice(idx, 1);
+          const saved = saveModelProviders(list);
+          const localLlm = await listAllProvidersModels(saved, { timeoutMs: 4500 });
+          const serialized = saved.map(serializeProvider);
+          sseHub.broadcast('model_providers_updated', { providers: serialized, localLlm });
+          sendJson(res, 200, { ok: true, deletedId: provId, providers: serialized, localLlm });
           return;
         }
       }
@@ -1297,7 +1557,7 @@ export async function startServer(opts = {}) {
 
       // GET /api/local/models (and alias /api/omlx/models)
       if (method === 'GET' && (pathname === '/api/local/models' || pathname === '/api/omlx/models')) {
-        const localModels = await listLocalModels({ config: getLocalLlmConfig(), timeoutMs: 4500 });
+        const localModels = await listAllProvidersModels(getModelProviders(), { timeoutMs: 4500 });
         sendJson(res, 200, localModels);
         return;
       }
@@ -1324,7 +1584,8 @@ export async function startServer(opts = {}) {
           threadMeta[entity.id] = db.getThreadMeta(entity.id, list);
         }
         const localCfg = getLocalLlmConfig();
-        const localLlm = await listLocalModels({ config: localCfg });
+        const modelProviders = getModelProviders();
+        const localLlm = await listAllProvidersModels(modelProviders, { timeoutMs: 3500 });
         const localModelsList = Array.isArray(localLlm?.models) ? localLlm.models : [];
         const entities = rawEntities.map((entity) =>
           enrichEntity(entity, {
@@ -1357,6 +1618,7 @@ export async function startServer(opts = {}) {
           acpConnection: getAcpConnectionState(),
           localWebSearchAvailable: isLocalWebSearchAvailable(),
           localSettings: serializeLocalSettings(localCfg),
+          modelProviders: modelProviders.map(serializeProvider),
           localLlm,
           omlx: localLlm,
           uiLang: db.getSetting('ui_lang', null),

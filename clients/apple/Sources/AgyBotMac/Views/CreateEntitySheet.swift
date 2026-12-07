@@ -1,9 +1,11 @@
 import SwiftUI
+import AppKit
 import AgyBotCore
 
 struct CreateEntitySheet: View {
     @Bindable var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openSettings) private var openSettings
 
     @State private var tab: Int = 0 // 0 = Bot, 1 = Group
     @State private var botName = ""
@@ -13,6 +15,7 @@ struct CreateEntitySheet: View {
     @State private var botModel = "gemini-4-neon-high"
     @State private var botKeywords = ""
     @State private var botSandbox = true
+    @State private var showCustomModelInput = false
 
     @State private var groupName = ""
     @State private var groupDesc = ""
@@ -97,21 +100,18 @@ struct CreateEntitySheet: View {
                 }
             }
 
-            if botEngine == .acp {
-                Picker(store.t(.fieldModel), selection: $botModel) {
-                    ForEach(AcpModelCatalog.groups) { grp in
-                        Section(grp.label) {
-                            ForEach(grp.options) { opt in
-                                Text(opt.label).tag(opt.value)
-                            }
-                        }
-                    }
+            ModelSelectionPickerView(
+                store: store,
+                engine: botEngine,
+                selectedModel: $botModel,
+                showCustomInput: $showCustomModelInput,
+                onConfigureGroups: {
+                    dismiss()
+                    store.settingsTab = .models
+                    NSApp.activate(ignoringOtherApps: true)
+                    openSettings()
                 }
-            } else {
-                TextField(store.t(.fieldModel), text: $botModel)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12, design: .monospaced))
-            }
+            )
 
             TextField(store.t(.fieldKeywords), text: $botKeywords).textFieldStyle(.roundedBorder)
             Toggle(store.t(.fieldSandbox), isOn: $botSandbox)

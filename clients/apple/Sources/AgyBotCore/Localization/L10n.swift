@@ -318,6 +318,18 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case modelsEndpointUnreachable
     case modelsLocalConnectedToast
     case modelsOfflineHint
+    case modelsGroupsTitle
+    case modelsAddGroupBtn
+    case modelsGroupNameLabel
+    case modelsGroupNamePlaceholder
+    case modelsManualModelsLabel
+    case modelsManualModelsPlaceholder
+    case modelsGroupDeletedToast
+    case modelsEditGroupTitle
+    case modelsNewGroupTitle
+    case modelsSelectModelPlaceholder
+    case modelsCustomModelIdToggle
+    case modelsConfigureGroupsBtn
 }
 
 public enum L10n {
@@ -575,6 +587,18 @@ public enum L10n {
         .modelsEndpointUnreachable: "Unable to reach /v1/models — check Base URL, port, and API key.",
         .modelsLocalConnectedToast: "Connected — detected {n} models",
         .modelsOfflineHint: "Connect to a local or remote Agy Bot server first to configure engines.",
+        .modelsGroupsTitle: "Custom Model Groups (OpenAI-Compatible)",
+        .modelsAddGroupBtn: "Add Model Group",
+        .modelsGroupNameLabel: "Group Name",
+        .modelsGroupNamePlaceholder: "e.g. Mac Studio oMLX, Ollama, DeepSeek",
+        .modelsManualModelsLabel: "Extra Model IDs",
+        .modelsManualModelsPlaceholder: "Optional comma-separated IDs (e.g. deepseek-chat, deepseek-reasoner)",
+        .modelsGroupDeletedToast: "Model group removed",
+        .modelsEditGroupTitle: "Edit Model Group",
+        .modelsNewGroupTitle: "New Model Group",
+        .modelsSelectModelPlaceholder: "Select a model...",
+        .modelsCustomModelIdToggle: "Custom Model ID",
+        .modelsConfigureGroupsBtn: "Configure Model Groups...",
     ]
 
     public static let zh: [L10nKey: String] = [
@@ -831,6 +855,18 @@ public enum L10n {
         .modelsEndpointUnreachable: "无法连接 /v1/models，请检查地址、端口或 API Key。",
         .modelsLocalConnectedToast: "连接成功，检测到 {n} 个可用模型",
         .modelsOfflineHint: "请先连接本机或远程 Agy Bot 服务器后再配置模型引擎。",
+        .modelsGroupsTitle: "自定义模型分组（OpenAI 兼容）",
+        .modelsAddGroupBtn: "新增模型分组",
+        .modelsGroupNameLabel: "分组名称",
+        .modelsGroupNamePlaceholder: "例如：本机 oMLX、Ollama、DeepSeek 云端",
+        .modelsManualModelsLabel: "手动模型列表",
+        .modelsManualModelsPlaceholder: "可选，逗号分隔（例如 deepseek-chat, deepseek-reasoner）",
+        .modelsGroupDeletedToast: "已删除该模型分组",
+        .modelsEditGroupTitle: "编辑模型分组",
+        .modelsNewGroupTitle: "新建模型分组",
+        .modelsSelectModelPlaceholder: "请选择模型...",
+        .modelsCustomModelIdToggle: "手动输入模型 ID",
+        .modelsConfigureGroupsBtn: "去配置模型分组…",
     ]
 
     public static func text(_ key: L10nKey, lang: AppLanguage, vars: [String: String] = [:]) -> String {

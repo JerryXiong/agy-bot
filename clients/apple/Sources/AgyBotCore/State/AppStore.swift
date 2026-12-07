@@ -78,11 +78,15 @@ public final class AppStore {
     public var acpModels: [AcpModelInfo] = []
     public var acpProxyState: AcpProxyState?
     public var localSettings: LocalLlmSettingsPayload?
+    public var modelProviders: [ModelProviderConfig] = []
+    public var providerProbes: [String: ModelProviderProbeResult] = [:]
+    public var providerPresets: [LocalLlmPresetInfo] = []
     public var localModels: [LocalModelItem] = []
     public var localLlmAvailable: Bool = false
     public var localLlmError: String?
     public var isRefreshingEngineSettings: Bool = false
     public var isSavingLocalSettings: Bool = false
+    public var isMutatingProvider: Bool = false
     public var isSavingAcpProxy: Bool = false
     public var acpProxyError: String?
     public var isWindowFocused: Bool = true
@@ -497,6 +501,8 @@ public final class AppStore {
         self.serverHealth = nil
         self.acpProxyState = nil
         self.localSettings = nil
+        self.modelProviders = []
+        self.providerProbes = [:]
         self.localLlmError = nil
         self.acpProxyError = nil
         self.hostPairingInfo = nil
@@ -627,10 +633,12 @@ public final class AppStore {
         }
         if let locSet = boot.localSettings {
             localSettings = locSet
+            if !locSet.presets.isEmpty { providerPresets = locSet.presets }
         }
-        localLlmAvailable = boot.localLlm?.ok ?? false
-        localModels = boot.localLlm?.models ?? []
-        localLlmError = boot.localLlm?.ok == true ? nil : boot.localLlm?.error
+        if let provs = boot.modelProviders {
+            modelProviders = provs
+        }
+        applyLocalLlmPayload(boot.localLlm)
 
         entities = Entity.sortRoster(boot.entities)
         var nextMsgs: [String: [ChatMessage]] = [:]
@@ -866,11 +874,13 @@ public final class AppStore {
 
         case .localSettingsUpdated(let payload):
             localSettings = payload
-            if let llm = payload.localLlm {
-                localLlmAvailable = llm.ok ?? false
-                localModels = llm.models ?? []
-                localLlmError = llm.ok == true ? nil : llm.error
-            }
+            if !payload.presets.isEmpty { providerPresets = payload.presets }
+            applyLocalLlmPayload(payload.localLlm)
+
+        case .modelProvidersUpdated(let payload):
+            modelProviders = payload.providers
+            if let presets = payload.presets, !presets.isEmpty { providerPresets = presets }
+            applyLocalLlmPayload(payload.localLlm)
 
         case .acpProxyUpdated(let proxy):
             acpProxyState = proxy
@@ -1416,12 +1426,61 @@ public final class AppStore {
         }
     }
 
+    public func groupedLocalModels() -> [(providerId: String, providerName: String, models: [LocalModelItem])] {
+        var groups: [(providerId: String, providerName: String, models: [LocalModelItem])] = []
+        var indexById: [String: Int] = [:]
+        for item in localModels {
+            let pid = item.providerId ?? "default"
+            let pname = item.providerName
+                ?? modelProviders.first(where: { $0.id == pid })?.name
+                ?? t(.localOpenAIModels)
+            if let idx = indexById[pid] {
+                groups[idx].models.append(item)
+            } else {
+                indexById[pid] = groups.count
+                groups.append((providerId: pid, providerName: pname, models: [item]))
+            }
+        }
+        return groups
+    }
+
+    public func displayLabelForLocalModel(_ storedModel: String) -> String {
+        let trimmed = storedModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return t(.localOpenAIModels) }
+        if let sep = trimmed.range(of: "::") {
+            let pid = String(trimmed[..<sep.lowerBound])
+            let rawModel = String(trimmed[sep.upperBound...])
+            if let provName = modelProviders.first(where: { $0.id == pid })?.name, !provName.isEmpty {
+                return "\(provName) · \(rawModel)"
+            }
+            return rawModel
+        }
+        if modelProviders.count > 1,
+           let matched = localModels.first(where: { $0.id == trimmed }),
+           let pname = matched.providerName, !pname.isEmpty {
+            return "\(pname) · \(matched.displayName)"
+        }
+        return trimmed
+    }
+
+    private func applyLocalLlmPayload(_ llm: LocalLlmPayload?) {
+        guard let llm else { return }
+        localLlmAvailable = llm.ok ?? false
+        localModels = llm.models ?? []
+        localLlmError = llm.ok == true ? nil : llm.error
+        if let probes = llm.providers {
+            var map: [String: ModelProviderProbeResult] = [:]
+            for p in probes {
+                map[p.providerId] = p
+            }
+            providerProbes = map
+        }
+    }
+
     public func refreshLocalModels() async {
         guard let apiClient else { return }
         if let payload = try? await apiClient.fetchLocalModels() {
-            localLlmAvailable = payload.ok ?? false
-            localModels = payload.models ?? []
-            localLlmError = payload.ok == true ? nil : payload.error
+            applyLocalLlmPayload(payload)
         }
     }
 
@@ -1430,27 +1489,112 @@ public final class AppStore {
         isRefreshingEngineSettings = true
         defer { isRefreshingEngineSettings = false }
         async let healthTask = try? apiClient.health(timeout: 5)
-        async let localSetTask = try? apiClient.fetchLocalSettings()
-        async let localModTask = try? apiClient.fetchLocalModels()
+        async let providersTask = try? apiClient.fetchModelProviders()
         async let proxyTask = try? apiClient.fetchAcpProxySettings()
 
-        let (health, locSet, locMod, proxy) = await (healthTask, localSetTask, localModTask, proxyTask)
+        let (health, provRes, proxy) = await (healthTask, providersTask, proxyTask)
         if let health {
             serverHealth = health
             if let avail = health.acpAvailable { acpAvailable = avail }
             if let hp = health.acpProxy { acpProxyState = hp }
             if let hs = health.localSettings { localSettings = hs }
         }
-        if let locSet {
-            localSettings = locSet
-        }
-        if let locMod {
-            localLlmAvailable = locMod.ok ?? false
-            localModels = locMod.models ?? []
-            localLlmError = locMod.ok == true ? nil : locMod.error
+        if let provRes {
+            modelProviders = provRes.providers
+            if let presets = provRes.presets, !presets.isEmpty {
+                providerPresets = presets
+            }
+            applyLocalLlmPayload(provRes.localLlm)
+        } else if let locMod = try? await apiClient.fetchLocalModels() {
+            applyLocalLlmPayload(locMod)
         }
         if let proxy {
             acpProxyState = proxy
+        }
+    }
+
+    @discardableResult
+    public func createModelProvider(
+        name: String,
+        preset: String,
+        baseUrl: String,
+        apiKey: String?,
+        manualModels: [String] = []
+    ) async -> ModelProviderMutationResponse? {
+        guard let apiClient else { return nil }
+        isMutatingProvider = true
+        defer { isMutatingProvider = false }
+        do {
+            let res = try await apiClient.createModelProvider(
+                name: name,
+                preset: preset,
+                baseUrl: baseUrl,
+                apiKey: apiKey,
+                manualModels: manualModels
+            )
+            if let list = res.providers { modelProviders = list }
+            applyLocalLlmPayload(res.localLlm)
+            if let probe = res.probe, probe.ok {
+                showToast(t(.modelsLocalConnectedToast, vars: ["n": "\(probe.models.count)"]))
+            }
+            return res
+        } catch {
+            showToast(error.localizedDescription)
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func updateModelProvider(
+        id: String,
+        name: String,
+        preset: String,
+        baseUrl: String,
+        apiKey: String?,
+        clearApiKey: Bool = false,
+        enabled: Bool = true,
+        manualModels: [String] = []
+    ) async -> ModelProviderMutationResponse? {
+        guard let apiClient else { return nil }
+        isMutatingProvider = true
+        defer { isMutatingProvider = false }
+        do {
+            let res = try await apiClient.updateModelProvider(
+                id: id,
+                name: name,
+                preset: preset,
+                baseUrl: baseUrl,
+                apiKey: apiKey,
+                clearApiKey: clearApiKey,
+                enabled: enabled,
+                manualModels: manualModels
+            )
+            if let list = res.providers { modelProviders = list }
+            applyLocalLlmPayload(res.localLlm)
+            if let probe = res.probe, probe.ok {
+                showToast(t(.modelsLocalConnectedToast, vars: ["n": "\(probe.models.count)"]))
+            }
+            return res
+        } catch {
+            showToast(error.localizedDescription)
+            return nil
+        }
+    }
+
+    @discardableResult
+    public func deleteModelProvider(id: String) async -> Bool {
+        guard let apiClient else { return false }
+        isMutatingProvider = true
+        defer { isMutatingProvider = false }
+        do {
+            let res = try await apiClient.deleteModelProvider(id: id)
+            if let list = res.providers { modelProviders = list }
+            applyLocalLlmPayload(res.localLlm)
+            showToast(t(.modelsGroupDeletedToast))
+            return true
+        } catch {
+            showToast(error.localizedDescription)
+            return false
         }
     }
 

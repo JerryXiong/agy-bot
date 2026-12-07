@@ -25,9 +25,14 @@ export function inferContextWindow({ model = '', engine = 'acp', localModels = [
     return Math.floor(explicit);
   }
   const cleanModel = String(model || '').trim().toLowerCase();
+  const strippedModel = cleanModel.includes('::') ? cleanModel.slice(cleanModel.indexOf('::') + 2) : cleanModel;
   if (engine === 'local') {
     if (Array.isArray(localModels)) {
-      const match = localModels.find((m) => String(m?.id || '').toLowerCase() === cleanModel);
+      const match = localModels.find((m) => {
+        const mid = String(m?.id || '').toLowerCase();
+        const rawMid = String(m?.modelId || '').toLowerCase();
+        return mid === cleanModel || mid === strippedModel || (rawMid && rawMid === strippedModel);
+      });
       const maxLen = Number(match?.maxModelLen || match?.context_length || match?.contextLength || 0);
       if (Number.isFinite(maxLen) && maxLen >= 2048) {
         return Math.floor(maxLen);

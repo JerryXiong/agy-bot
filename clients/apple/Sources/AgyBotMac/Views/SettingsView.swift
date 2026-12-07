@@ -11,14 +11,24 @@ struct SettingsView: View {
     @State private var showAddServerSheet = false
     @State private var pairingUrlInput = ""
     @State private var pairingDeviceLabel = ""
-    @State private var localPreset = "omlx"
-    @State private var localBaseUrl = "http://127.0.0.1:8000"
-    @State private var localApiKeyInput = ""
+    @State private var editingProviderSheet: ProviderEditorMode?
     @State private var acpProxyMode = "auto"
     @State private var acpProxyCustomUrl = ""
     @State private var didSeedEngineForm = false
     @State private var copiedField: String?
     @State private var copyFeedbackTask: Task<Void, Never>?
+
+    private enum ProviderEditorMode: Identifiable {
+        case create
+        case edit(ModelProviderConfig)
+
+        var id: String {
+            switch self {
+            case .create: return "create"
+            case .edit(let p): return "edit_\(p.id)"
+            }
+        }
+    }
 
     var body: some View {
         TabView(selection: $store.settingsTab) {
@@ -50,15 +60,20 @@ struct SettingsView: View {
         .sheet(isPresented: $showAddServerSheet) {
             ConnectionOnboardingSheet(store: store)
         }
+        .sheet(item: $editingProviderSheet) { mode in
+            ModelProviderEditorSheet(
+                store: store,
+                existing: {
+                    if case .edit(let p) = mode { return p }
+                    return nil
+                }()
+            )
+        }
         .onChange(of: store.hostPairingInfo?.recommendedUrl) { _, newUrl in
             if pairingUrlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                let newUrl, !newUrl.isEmpty {
                 pairingUrlInput = newUrl
             }
-        }
-        .onChange(of: store.localSettings) { _, newSettings in
-            syncEngineFormFromStore(force: !didSeedEngineForm)
-            if newSettings != nil { didSeedEngineForm = true }
         }
         .onChange(of: store.acpProxyState) { _, _ in
             syncProxyFormFromStore(force: !didSeedEngineForm)
@@ -158,7 +173,6 @@ struct SettingsView: View {
         .task(id: store.activeProfileId) {
             didSeedEngineForm = false
             await store.refreshEngineSettings()
-            syncEngineFormFromStore(force: true)
             syncProxyFormFromStore(force: true)
             didSeedEngineForm = true
         }
@@ -217,7 +231,6 @@ struct SettingsView: View {
                 Button {
                     Task {
                         await store.refreshEngineSettings()
-                        syncEngineFormFromStore(force: false)
                         syncProxyFormFromStore(force: false)
                     }
                 } label: {
@@ -332,198 +345,42 @@ struct SettingsView: View {
     }
 
     private var openAiCompatibleEngineCard: some View {
-        let presets: [LocalLlmPresetInfo] = {
-            if let serverPresets = store.localSettings?.presets, !serverPresets.isEmpty {
-                return serverPresets
-            }
-            return [
-                LocalLlmPresetInfo(id: "omlx", label: "oMLX", defaultUrl: "http://127.0.0.1:8000"),
-                LocalLlmPresetInfo(id: "lmstudio", label: "LM Studio", defaultUrl: "http://127.0.0.1:1234"),
-                LocalLlmPresetInfo(id: "ollama", label: "Ollama", defaultUrl: "http://127.0.0.1:11434"),
-                LocalLlmPresetInfo(id: "custom", label: "Custom OpenAI API", defaultUrl: "http://127.0.0.1:8000"),
-            ]
-        }()
-
-        let isConnected = store.localLlmAvailable && !store.localModels.isEmpty
-        let badgeColor: Color = isConnected ? .green : (store.localLlmError != nil ? .orange : .secondary)
-        let badgeText = isConnected
-            ? store.t(.modelsOpenAiConnected, vars: ["n": "\(store.localModels.count)"])
-            : store.t(.modelsOpenAiDisconnected)
-
-        return VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(store.t(.modelsOpenAiTitle))
-                            .font(.system(size: 13.5, weight: .semibold))
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(badgeColor)
-                                .frame(width: 6.5, height: 6.5)
-                            Text(badgeText)
-                                .font(.system(size: 10.5, weight: .medium))
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2.5)
-                        .background(Capsule().fill(badgeColor.opacity(0.14)))
-                        .foregroundStyle(badgeColor)
-                    }
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(store.t(.modelsGroupsTitle))
+                        .font(.system(size: 13.5, weight: .semibold))
                     Text(store.t(.modelsOpenAiSubtitle))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
+                Button {
+                    editingProviderSheet = .create
+                } label: {
+                    Label(store.t(.modelsAddGroupBtn), systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             }
 
-            VStack(alignment: .leading, spacing: 8) {
-                // Provider Preset pills
-                HStack(spacing: 8) {
-                    Text(store.t(.modelsPresetLabel))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 96, alignment: .leading)
-
-                    HStack(spacing: 6) {
-                        ForEach(presets) { p in
-                            let selected = localPreset == p.id
-                            Button {
-                                let defaultUrls = Set(presets.map(\.defaultUrl))
-                                let trimmed = localBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-                                localPreset = p.id
-                                if p.id != "custom", (trimmed.isEmpty || defaultUrls.contains(trimmed)) {
-                                    localBaseUrl = p.defaultUrl
-                                }
-                            } label: {
-                                Text(p.label)
-                                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 4)
-                                    .background(
-                                        Capsule().fill(selected ? AgyTheme.accent(colorScheme).opacity(0.18) : Color.primary.opacity(0.06))
-                                    )
-                                    .foregroundStyle(selected ? AgyTheme.accent(colorScheme) : .primary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+            if store.modelProviders.isEmpty {
+                HStack {
                     Spacer()
-                }
-
-                // Base URL
-                HStack(spacing: 8) {
-                    Text(store.t(.modelsBaseUrlLabel))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 96, alignment: .leading)
-                    TextField(store.t(.modelsBaseUrlPlaceholder), text: $localBaseUrl)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12, design: .monospaced))
-                }
-
-                // API Key
-                HStack(spacing: 8) {
-                    Text(store.t(.modelsApiKeyLabel))
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 96, alignment: .leading)
-                    SecureField(
-                        store.localSettings?.hasApiKey == true
-                            ? store.t(.modelsApiKeySavedBadge, vars: ["masked": store.localSettings?.apiKeyMasked ?? "••••"])
-                            : store.t(.modelsApiKeyPlaceholder),
-                        text: $localApiKeyInput
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12, design: .monospaced))
-
-                    if store.localSettings?.hasApiKey == true {
-                        Button(store.t(.modelsClearApiKey)) {
-                            localApiKeyInput = ""
-                            Task {
-                                _ = await store.saveLocalLlmSettings(
-                                    preset: localPreset,
-                                    baseUrl: localBaseUrl,
-                                    apiKey: nil,
-                                    clearApiKey: true
-                                )
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(store.isSavingLocalSettings)
-                    }
-                }
-
-                // Action Row
-                HStack(spacing: 8) {
-                    Spacer().frame(width: 96)
                     Button {
-                        let keyToSend = localApiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                        Task {
-                            let ok = await store.saveLocalLlmSettings(
-                                preset: localPreset,
-                                baseUrl: localBaseUrl,
-                                apiKey: keyToSend.isEmpty ? nil : keyToSend,
-                                clearApiKey: false
-                            )
-                            if ok {
-                                localApiKeyInput = ""
-                            }
-                        }
+                        editingProviderSheet = .create
                     } label: {
-                        HStack(spacing: 5) {
-                            if store.isSavingLocalSettings {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "checkmark.circle")
-                            }
-                            Text(store.t(.modelsSaveAndTestBtn))
-                        }
+                        Label(store.t(.modelsAddGroupBtn), systemImage: "plus.circle")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
-                    .disabled(store.isSavingLocalSettings || localBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
+                    .buttonStyle(.bordered)
                     Spacer()
                 }
-            }
-
-            if let err = store.localLlmError, !err.isEmpty {
-                Label(err, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !store.localModels.isEmpty {
-                Divider().opacity(0.5)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(store.t(.modelsDiscoveredTitle))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    FlowLayout(spacing: 6) {
-                        ForEach(store.localModels) { model in
-                            HStack(spacing: 4) {
-                                Text(model.displayName)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .lineLimit(1)
-                                if let ctxLen = model.maxModelLen, ctxLen >= 2048 {
-                                    Text(ContextUsageInfo.formatTokens(ctxLen))
-                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(Color.green.opacity(colorScheme == .dark ? 0.14 : 0.1))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(Color.green.opacity(0.28), lineWidth: 0.6)
-                            )
-                        }
+                .padding(.vertical, 12)
+            } else {
+                VStack(spacing: 10) {
+                    ForEach(store.modelProviders) { provider in
+                        modelProviderGroupRow(provider)
                     }
                 }
             }
@@ -539,12 +396,127 @@ struct SettingsView: View {
         )
     }
 
-    private func syncEngineFormFromStore(force: Bool) {
-        guard let settings = store.localSettings else { return }
-        if force || localBaseUrl.isEmpty {
-            localPreset = settings.preset
-            localBaseUrl = settings.baseUrl
+    private func modelProviderGroupRow(_ provider: ModelProviderConfig) -> some View {
+        let probe = store.providerProbes[provider.id]
+        let models = probe?.models ?? store.localModels.filter { ($0.providerId ?? "default") == provider.id }
+        let isConnected = (probe?.ok == true) || !models.isEmpty
+        let badgeColor: Color = !provider.enabled
+            ? .secondary
+            : (isConnected ? .green : ((probe?.error != nil) ? .orange : .secondary))
+        let badgeText: String = {
+            if !provider.enabled { return store.t(.hotkeyDisabled) }
+            if isConnected { return store.t(.modelsOpenAiConnected, vars: ["n": "\(models.count)"]) }
+            return store.t(.modelsOpenAiDisconnected)
+        }()
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 7) {
+                        Text(provider.name)
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(provider.preset.uppercased())
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.primary.opacity(0.07)))
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(badgeColor)
+                                .frame(width: 6, height: 6)
+                            Text(badgeText)
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(badgeColor.opacity(0.14)))
+                        .foregroundStyle(badgeColor)
+                    }
+
+                    HStack(spacing: 8) {
+                        Text(provider.baseUrl)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if provider.hasApiKey {
+                            Text("Key: \(provider.apiKeyMasked)")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                Button {
+                    editingProviderSheet = .edit(provider)
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help(store.t(.modelsEditGroupTitle))
+
+                if store.modelProviders.count > 1 {
+                    Button(role: .destructive) {
+                        Task { _ = await store.deleteModelProvider(id: provider.id) }
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11.5))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.red)
+                    .disabled(store.isMutatingProvider)
+                    .help(store.t(.delete))
+                }
+            }
+
+            if let err = probe?.error, !err.isEmpty, !isConnected {
+                Label(err, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+            }
+
+            if !models.isEmpty {
+                FlowLayout(spacing: 6) {
+                    ForEach(models) { model in
+                        HStack(spacing: 4) {
+                            Text(model.displayName)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .lineLimit(1)
+                            if let ctxLen = model.maxModelLen, ctxLen >= 2048 {
+                                Text(ContextUsageInfo.formatTokens(ctxLen))
+                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.green.opacity(colorScheme == .dark ? 0.14 : 0.1))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Color.green.opacity(0.28), lineWidth: 0.6)
+                        )
+                    }
+                }
+            }
         }
+        .padding(11)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(AgyTheme.canvasBackground(colorScheme).opacity(colorScheme == .dark ? 0.45 : 0.72))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.7)
+        )
     }
 
     private func syncProxyFormFromStore(force: Bool) {
@@ -1335,6 +1307,218 @@ struct SettingsView: View {
         #else
         return "Unknown"
         #endif
+    }
+}
+
+private struct ModelProviderEditorSheet: View {
+    @Bindable var store: AppStore
+    let existing: ModelProviderConfig?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    @State private var name: String = ""
+    @State private var preset: String = "omlx"
+    @State private var baseUrl: String = "http://127.0.0.1:8000"
+    @State private var apiKeyInput: String = ""
+    @State private var clearApiKey: Bool = false
+    @State private var manualModelsText: String = ""
+    @State private var probeError: String?
+    @State private var didInit = false
+
+    private var presets: [LocalLlmPresetInfo] {
+        if !store.providerPresets.isEmpty { return store.providerPresets }
+        return [
+            LocalLlmPresetInfo(id: "omlx", label: "oMLX", defaultUrl: "http://127.0.0.1:8000"),
+            LocalLlmPresetInfo(id: "lmstudio", label: "LM Studio", defaultUrl: "http://127.0.0.1:1234"),
+            LocalLlmPresetInfo(id: "ollama", label: "Ollama", defaultUrl: "http://127.0.0.1:11434"),
+            LocalLlmPresetInfo(id: "deepseek", label: "DeepSeek", defaultUrl: "https://api.deepseek.com"),
+            LocalLlmPresetInfo(id: "openrouter", label: "OpenRouter", defaultUrl: "https://openrouter.ai/api"),
+            LocalLlmPresetInfo(id: "openai", label: "OpenAI", defaultUrl: "https://api.openai.com"),
+            LocalLlmPresetInfo(id: "custom", label: "Custom OpenAI API", defaultUrl: "http://127.0.0.1:8000"),
+        ]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(existing == nil ? store.t(.modelsNewGroupTitle) : store.t(.modelsEditGroupTitle))
+                    .font(.headline)
+                Spacer()
+                Button(store.t(.close)) { dismiss() }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text(store.t(.modelsPresetLabel))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+
+                FlowLayout(spacing: 6) {
+                    ForEach(presets) { p in
+                        let selected = preset == p.id
+                        Button {
+                            let defaultUrls = Set(presets.map(\.defaultUrl))
+                            let defaultLabels = Set(presets.map(\.label))
+                            let trimmedUrl = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                            preset = p.id
+                            if p.id != "custom" && (trimmedUrl.isEmpty || defaultUrls.contains(trimmedUrl)) {
+                                baseUrl = p.defaultUrl
+                            }
+                            if trimmedName.isEmpty || defaultLabels.contains(trimmedName) {
+                                name = p.label
+                            }
+                        } label: {
+                            Text(p.label)
+                                .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4.5)
+                                .background(
+                                    Capsule().fill(selected ? AgyTheme.accent(colorScheme).opacity(0.18) : Color.primary.opacity(0.06))
+                                )
+                                .foregroundStyle(selected ? AgyTheme.accent(colorScheme) : .primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(store.t(.modelsGroupNameLabel))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField(store.t(.modelsGroupNamePlaceholder), text: $name)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(store.t(.modelsBaseUrlLabel))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField(store.t(.modelsBaseUrlPlaceholder), text: $baseUrl)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(store.t(.modelsApiKeyLabel))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if let existing, existing.hasApiKey, !clearApiKey {
+                            Button(store.t(.modelsClearApiKey)) {
+                                clearApiKey = true
+                                apiKeyInput = ""
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.red)
+                        }
+                    }
+                    SecureField(
+                        (existing?.hasApiKey == true && !clearApiKey)
+                            ? store.t(.modelsApiKeySavedBadge, vars: ["masked": existing?.apiKeyMasked ?? "••••"])
+                            : store.t(.modelsApiKeyPlaceholder),
+                        text: $apiKeyInput
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(store.t(.modelsManualModelsLabel))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField(store.t(.modelsManualModelsPlaceholder), text: $manualModelsText)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                }
+            }
+
+            if let probeError, !probeError.isEmpty {
+                Label(probeError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack {
+                Spacer()
+                Button(store.t(.cancel)) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button {
+                    Task { await save() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if store.isMutatingProvider {
+                            ProgressView().controlSize(.mini)
+                        }
+                        Text(store.t(.modelsSaveAndTestBtn))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(store.isMutatingProvider || baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+        .onAppear {
+            guard !didInit else { return }
+            didInit = true
+            if let existing {
+                name = existing.name
+                preset = existing.preset
+                baseUrl = existing.baseUrl
+                manualModelsText = existing.manualModels.joined(separator: ", ")
+            } else {
+                preset = "ollama"
+                name = "Ollama"
+                baseUrl = "http://127.0.0.1:11434"
+            }
+        }
+    }
+
+    private func save() async {
+        probeError = nil
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUrl = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanKey = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let manual = manualModelsText
+            .split(whereSeparator: { $0 == "," || $0 == "\n" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        let result: ModelProviderMutationResponse?
+        if let existing {
+            result = await store.updateModelProvider(
+                id: existing.id,
+                name: cleanName.isEmpty ? existing.name : cleanName,
+                preset: preset,
+                baseUrl: cleanUrl,
+                apiKey: cleanKey.isEmpty ? nil : cleanKey,
+                clearApiKey: clearApiKey,
+                enabled: existing.enabled,
+                manualModels: manual
+            )
+        } else {
+            result = await store.createModelProvider(
+                name: cleanName.isEmpty ? preset.uppercased() : cleanName,
+                preset: preset,
+                baseUrl: cleanUrl,
+                apiKey: cleanKey.isEmpty ? nil : cleanKey,
+                manualModels: manual
+            )
+        }
+
+        if let res = result {
+            if let probe = res.probe, !probe.ok {
+                probeError = probe.error ?? store.t(.modelsEndpointUnreachable)
+            } else {
+                dismiss()
+            }
+        }
     }
 }
 

@@ -1,9 +1,11 @@
 import SwiftUI
+import AppKit
 import AgyBotCore
 
 struct BotInspectorView: View {
     @Bindable var store: AppStore
     let entity: Entity
+    @Environment(\.openSettings) private var openSettings
 
     @State private var name: String = ""
     @State private var role: String = ""
@@ -13,6 +15,7 @@ struct BotInspectorView: View {
     @State private var keywords: String = ""
     @State private var sandbox: Bool = true
     @State private var selectedMembers: Set<String> = []
+    @State private var showCustomModelField = false
     @State private var isSaving = false
 
     private var nonGroupEntities: [Entity] {
@@ -83,8 +86,14 @@ struct BotInspectorView: View {
             }
             .padding(14)
         }
-        .onAppear { syncFromEntity() }
-        .onChange(of: entity.id) { _, _ in syncFromEntity() }
+        .onAppear {
+            syncFromEntity()
+            Task { await store.refreshLocalModels() }
+        }
+        .onChange(of: entity.id) { _, _ in
+            showCustomModelField = false
+            syncFromEntity()
+        }
         .onChange(of: entity) { _, _ in syncFromEntity() }
     }
 
@@ -116,13 +125,34 @@ struct BotInspectorView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
+                    .onChange(of: engine) { _, next in
+                        if next == .local {
+                            let validLocalIds = Set(store.localModels.map(\.id))
+                            if model.isEmpty || (!validLocalIds.isEmpty && !validLocalIds.contains(model)) {
+                                model = store.localModels.first?.id ?? ""
+                            }
+                        } else {
+                            let acpValues = Set(AcpModelCatalog.groups.flatMap(\.options).map(\.value))
+                            if model.isEmpty || !acpValues.contains(model) {
+                                model = "gemini-4-neon-high"
+                            }
+                        }
+                    }
                 }
             }
 
             labeledField(store.t(.fieldModel)) {
-                TextField("e.g. gemini-4-neon-high", text: $model)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12, design: .monospaced))
+                ModelSelectionPickerView(
+                    store: store,
+                    engine: entity.kind == .chief ? .acp : engine,
+                    selectedModel: $model,
+                    showCustomInput: $showCustomModelField,
+                    onConfigureGroups: {
+                        store.settingsTab = .models
+                        NSApp.activate(ignoringOtherApps: true)
+                        openSettings()
+                    }
+                )
             }
 
             labeledField(store.t(.fieldKeywords)) {
@@ -243,5 +273,130 @@ struct BotInspectorView: View {
                 sandbox: sandbox
             )
         )
+    }
+}
+
+/// Reusable grouped model picker for both Bot Inspector and Create Bot Sheet.
+struct ModelSelectionPickerView: View {
+    @Bindable var store: AppStore
+    let engine: EngineKind
+    @Binding var selectedModel: String
+    @Binding var showCustomInput: Bool
+    var onConfigureGroups: (() -> Void)? = nil
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var currentDisplayLabel: String {
+        let trimmed = selectedModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return store.t(.modelsSelectModelPlaceholder) }
+        if engine == .acp {
+            return AcpModelCatalog.displayLabel(for: trimmed)
+        }
+        return store.displayLabelForLocalModel(trimmed)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Menu {
+                if engine == .acp {
+                    ForEach(AcpModelCatalog.groups) { grp in
+                        Section(grp.label) {
+                            ForEach(grp.options) { opt in
+                                Button {
+                                    selectedModel = opt.value
+                                    showCustomInput = false
+                                } label: {
+                                    HStack {
+                                        Text(opt.label)
+                                        if selectedModel == opt.value {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let groups = store.groupedLocalModels()
+                    if groups.isEmpty {
+                        Text(store.t(.noLocalModels))
+                    } else {
+                        ForEach(groups, id: \.providerId) { group in
+                            Section(group.providerName) {
+                                ForEach(group.models) { item in
+                                    Button {
+                                        selectedModel = item.id
+                                        showCustomInput = false
+                                    } label: {
+                                        HStack {
+                                            if let ctx = item.maxModelLen, ctx >= 2048 {
+                                                Text("\(item.displayName) (\(ContextUsageInfo.formatTokens(ctx)))")
+                                            } else {
+                                                Text(item.displayName)
+                                            }
+                                            if selectedModel == item.id {
+                                                Image(systemName: "checkmark")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        showCustomInput.toggle()
+                    } label: {
+                        Label(store.t(.modelsCustomModelIdToggle), systemImage: "keyboard")
+                    }
+
+                    if let onConfigureGroups {
+                        Button {
+                            onConfigureGroups()
+                        } label: {
+                            Label(store.t(.modelsConfigureGroupsBtn), systemImage: "slider.horizontal.3")
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: engine == .local ? "cpu" : "cloud")
+                        .font(.system(size: 11))
+                        .foregroundStyle(AgyTheme.accent(colorScheme))
+                    Text(currentDisplayLabel)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(selectedModel.isEmpty ? .secondary : .primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.04))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.7)
+                )
+            }
+            .menuStyle(.borderlessButton)
+
+            if showCustomInput || (engine == .local && store.localModels.isEmpty) {
+                TextField(
+                    engine == .acp ? "e.g. gemini-4-neon-high" : "e.g. deepseek-chat",
+                    text: $selectedModel
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11.5, design: .monospaced))
+            }
+        }
     }
 }

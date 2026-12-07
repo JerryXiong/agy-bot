@@ -20,7 +20,7 @@ import {
   writeBotPromptFile,
 } from './prompts.mjs';
 import { isAcpAvailable, runAcpTurn, closeAcpClient, getAcpSessionContextUsage } from './engine-acp.mjs';
-import { runLocalTurn, resolveLocalConfig } from './engine-local.mjs';
+import { runLocalTurn, resolveLocalConfig, resolveProviderForBot } from './engine-local.mjs';
 import { computeEntityContextUsage } from './context-usage.mjs';
 
 const BOT_PALETTES = [
@@ -346,6 +346,7 @@ export function createOrchestrator({
   dataDir,
   sseHub,
   getLocalConfig = () => resolveLocalConfig(),
+  getModelProviders = null,
   mockEngine = process.env.AGY_BOT_MOCK_ENGINE === '1',
 }) {
   const resolvedDataDir = dataDir || resolveDataDir();
@@ -732,9 +733,17 @@ export function createOrchestrator({
         : userPrompt;
 
     if (engine === 'local') {
-      const localConfig = getLocalConfig();
+      let localConfig;
+      let effectiveBot = bot;
+      if (typeof getModelProviders === 'function') {
+        const resolved = resolveProviderForBot(bot?.model, getModelProviders());
+        localConfig = resolved.config;
+        effectiveBot = { ...bot, model: resolved.modelId };
+      } else {
+        localConfig = getLocalConfig();
+      }
       const res = await runLocalTurn({
-        bot,
+        bot: effectiveBot,
         systemPrompt,
         history,
         userPrompt: effectiveUserPrompt,

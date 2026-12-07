@@ -599,4 +599,91 @@ public actor AgyBotAPIClient {
         )
         return try await performJSON(req, as: AcpProxyState.self)
     }
+
+    // MARK: - Multi-Provider OpenAI-Compatible Model Groups
+
+    public func fetchModelProviders() async throws -> ModelProvidersResponse {
+        let req = try makeRequest(method: "GET", path: "/api/settings/providers", timeout: 12)
+        return try await performJSON(req, as: ModelProvidersResponse.self)
+    }
+
+    public func createModelProvider(
+        name: String,
+        preset: String,
+        baseUrl: String,
+        apiKey: String?,
+        manualModels: [String] = []
+    ) async throws -> ModelProviderMutationResponse {
+        struct Payload: Encodable {
+            let name: String
+            let preset: String
+            let baseUrl: String
+            let apiKey: String?
+            let manualModels: [String]
+        }
+        let body = try encoder.encode(
+            Payload(
+                name: name,
+                preset: preset,
+                baseUrl: baseUrl,
+                apiKey: apiKey,
+                manualModels: manualModels
+            )
+        )
+        let req = try makeRequest(
+            method: "POST",
+            path: "/api/settings/providers",
+            body: body,
+            contentType: "application/json",
+            timeout: 15
+        )
+        return try await performJSON(req, as: ModelProviderMutationResponse.self)
+    }
+
+    public func updateModelProvider(
+        id: String,
+        name: String,
+        preset: String,
+        baseUrl: String,
+        apiKey: String?,
+        clearApiKey: Bool = false,
+        enabled: Bool = true,
+        manualModels: [String] = []
+    ) async throws -> ModelProviderMutationResponse {
+        struct Payload: Encodable {
+            let name: String
+            let preset: String
+            let baseUrl: String
+            let apiKey: String?
+            let clearApiKey: Bool?
+            let enabled: Bool
+            let manualModels: [String]
+        }
+        let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let body = try encoder.encode(
+            Payload(
+                name: name,
+                preset: preset,
+                baseUrl: baseUrl,
+                apiKey: clearApiKey ? nil : apiKey,
+                clearApiKey: clearApiKey ? true : nil,
+                enabled: enabled,
+                manualModels: manualModels
+            )
+        )
+        let req = try makeRequest(
+            method: "PATCH",
+            path: "/api/settings/providers/\(encodedId)",
+            body: body,
+            contentType: "application/json",
+            timeout: 15
+        )
+        return try await performJSON(req, as: ModelProviderMutationResponse.self)
+    }
+
+    public func deleteModelProvider(id: String) async throws -> ModelProviderMutationResponse {
+        let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let req = try makeRequest(method: "DELETE", path: "/api/settings/providers/\(encodedId)", timeout: 12)
+        return try await performJSON(req, as: ModelProviderMutationResponse.self)
+    }
 }

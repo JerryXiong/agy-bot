@@ -171,7 +171,7 @@ struct ChatPaneView: View {
 
     private var modelPillLabel: String {
         if entity.engine == .local {
-            return entity.model.isEmpty ? "Local LLM" : entity.model
+            return store.displayLabelForLocalModel(entity.model)
         }
         return AcpModelCatalog.displayLabel(for: entity.model)
     }
@@ -421,43 +421,58 @@ struct ChatPaneView: View {
 
                 if entity.kind != .chief {
                     Divider()
-                    Text(store.t(.localOpenAIModels))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-
-                    if store.localModels.isEmpty {
+                    let groups = store.groupedLocalModels()
+                    if groups.isEmpty {
+                        Text(store.t(.localOpenAIModels))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
                         Text(store.t(.noLocalModels))
                             .font(.system(size: 11.5))
                             .foregroundStyle(.tertiary)
                             .padding(.horizontal, 8)
                     } else {
-                        ForEach(store.localModels) { lm in
-                            let selected = entity.engine == .local && entity.model == lm.id
-                            Button {
-                                showModelPopover = false
-                                Task { await store.switchModel(for: entity.id, engine: .local, model: lm.id) }
-                            } label: {
-                                HStack {
-                                    Text(lm.displayName)
-                                        .font(.system(size: 12.5))
-                                        .lineLimit(1)
-                                    Spacer()
-                                    if selected {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(AgyTheme.accent(colorScheme))
+                        ForEach(groups, id: \.providerId) { group in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(group.providerName)
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.top, 2)
+
+                                ForEach(group.models) { lm in
+                                    let selected = entity.engine == .local && entity.model == lm.id
+                                    Button {
+                                        showModelPopover = false
+                                        Task { await store.switchModel(for: entity.id, engine: .local, model: lm.id) }
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Text(lm.displayName)
+                                                .font(.system(size: 12.5))
+                                                .lineLimit(1)
+                                            if let ctx = lm.maxModelLen, ctx >= 2048 {
+                                                Text(ContextUsageInfo.formatTokens(ctx))
+                                                    .font(.system(size: 9.5, design: .monospaced))
+                                                    .foregroundStyle(.tertiary)
+                                            }
+                                            Spacer()
+                                            if selected {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 11, weight: .semibold))
+                                                    .foregroundStyle(AgyTheme.accent(colorScheme))
+                                            }
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 6)
+                                                .fill(selected ? AgyTheme.accent(colorScheme).opacity(0.12) : Color.clear)
+                                        )
+                                        .contentShape(Rectangle())
                                     }
+                                    .buttonStyle(.plain)
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .fill(selected ? AgyTheme.accent(colorScheme).opacity(0.12) : Color.clear)
-                                )
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
