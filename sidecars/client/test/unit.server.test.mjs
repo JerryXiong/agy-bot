@@ -381,6 +381,20 @@ test('engine-acp.mjs parses macOS scutil proxy output, normalizes proxy config, 
   );
   assert.equal(directEnv.HTTPS_PROXY, undefined);
   assert.equal(directEnv.http_proxy, undefined);
+
+  // Unreachable auto proxy and non-existent ephemeral CA bundles must be stripped instead of poisoning agy acp
+  const unreachableEnv = buildAcpChildEnv(
+    {
+      PATH: '/usr/bin',
+      HTTPS_PROXY: 'http://127.0.0.1:59999',
+      ALL_PROXY: 'socks5://127.0.0.1:59999',
+      GRPC_DEFAULT_SSL_ROOTS_FILE_PATH: '/nonexistent/ephemeral_proxy_cert.pem',
+    },
+    { mode: 'auto', effectiveUrl: '', source: 'unreachable', reachable: false }
+  );
+  assert.equal(unreachableEnv.HTTPS_PROXY, undefined);
+  assert.equal(unreachableEnv.ALL_PROXY, undefined);
+  assert.equal(unreachableEnv.GRPC_DEFAULT_SSL_ROOTS_FILE_PATH, undefined);
 });
 
 test('engine-acp.mjs idle watchdog resets on activity & permissions while enforcing stall & maxTurnMs caps', async () => {

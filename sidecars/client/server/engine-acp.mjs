@@ -133,8 +133,15 @@ export async function resolveEffectiveAcpProxy(rawConfig, env = process.env, pla
     };
   }
 
-  let candidate = '';
-  let source = 'none';
+  const candidates = [];
+  const seenUrls = new Set();
+  const pushCandidate = (url, src) => {
+    if (url && !seenUrls.has(url)) {
+      seenUrls.add(url);
+      candidates.push({ url, source: src });
+    }
+  };
+
   const envProxy =
     env.AGY_BOT_UPSTREAM_PROXY ||
     env.HTTPS_PROXY ||
@@ -144,52 +151,64 @@ export async function resolveEffectiveAcpProxy(rawConfig, env = process.env, pla
     '';
   if (String(envProxy).trim()) {
     try {
-      candidate = validateProxyUrl(envProxy, { allowEmpty: true });
-      if (candidate) source = 'env';
+      pushCandidate(validateProxyUrl(envProxy, { allowEmpty: true }), 'env');
     } catch {
-      candidate = '';
+      // ignore invalid env proxy URL
     }
   }
 
-  if (!candidate && platform === 'darwin') {
+  if (platform === 'darwin') {
     try {
       const scutilOut = execFileSync('scutil', ['--proxy'], { encoding: 'utf8', timeout: 1500 });
-      candidate = parseScutilProxyOutput(scutilOut);
-      if (candidate) source = 'system';
+      pushCandidate(parseScutilProxyOutput(scutilOut), 'system');
     } catch {
-      candidate = '';
+      // ignore scutil failure
     }
   }
 
-  if (!candidate) {
+  if (candidates.length === 0) {
     return { mode: 'auto', customUrl: cfg.customUrl, effectiveUrl: '', source: 'none', detectedUrl: '', reachable: true };
   }
 
-  const reachable = await probeLocalProxyReachable(candidate, 150);
-  if (!reachable) {
-    return {
-      mode: 'auto',
-      customUrl: cfg.customUrl,
-      effectiveUrl: '',
-      source: 'unreachable',
-      detectedUrl: candidate,
-      reachable: false,
-    };
+  for (const item of candidates) {
+    const reachable = await probeLocalProxyReachable(item.url, 150);
+    if (reachable) {
+      return {
+        mode: 'auto',
+        customUrl: cfg.customUrl,
+        effectiveUrl: item.url,
+        source: item.source,
+        detectedUrl: item.url,
+        reachable: true,
+      };
+    }
   }
 
   return {
     mode: 'auto',
     customUrl: cfg.customUrl,
-    effectiveUrl: candidate,
-    source,
-    detectedUrl: candidate,
-    reachable: true,
+    effectiveUrl: '',
+    source: 'unreachable',
+    detectedUrl: candidates[0].url,
+    reachable: false,
   };
 }
 
 export function buildAcpChildEnv(baseEnv = process.env, proxyResolution = null) {
   const out = { ...(baseEnv || {}) };
-  if (proxyResolution?.mode === 'direct') {
+  for (const certVar of [
+    'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
+    'SSL_CERT_FILE',
+    'NODE_EXTRA_CA_CERTS',
+    'CURL_CA_BUNDLE',
+    'REQUESTS_CA_BUNDLE',
+  ]) {
+    if (out[certVar] && !isExistingFile(out[certVar])) {
+      delete out[certVar];
+    }
+  }
+  const effectiveUrl = String(proxyResolution?.effectiveUrl || '').trim();
+  if (proxyResolution?.mode === 'direct' || (proxyResolution && !effectiveUrl)) {
     delete out.HTTP_PROXY;
     delete out.HTTPS_PROXY;
     delete out.ALL_PROXY;
@@ -198,12 +217,13 @@ export function buildAcpChildEnv(baseEnv = process.env, proxyResolution = null) 
     delete out.all_proxy;
     return out;
   }
-  const effectiveUrl = String(proxyResolution?.effectiveUrl || '').trim();
   if (effectiveUrl) {
     out.HTTP_PROXY = effectiveUrl;
     out.HTTPS_PROXY = effectiveUrl;
     out.http_proxy = effectiveUrl;
     out.https_proxy = effectiveUrl;
+    delete out.ALL_PROXY;
+    delete out.all_proxy;
     const existingNoProxy = String(out.NO_PROXY || out.no_proxy || '')
       .split(',')
       .map((s) => s.trim())
