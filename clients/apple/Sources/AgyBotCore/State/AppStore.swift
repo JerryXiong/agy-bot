@@ -315,6 +315,7 @@ public final class AppStore {
             let probe = AgyBotAPIClient(baseURL: pluginURL)
             if let health = try? await probe.health(timeout: 1.5), health.ok {
                 if Self.isCompatibleHost(health) {
+                    pruneStaleFallbackLocalProfiles(keeping: pluginProfile.id)
                     upsertProfile(pluginProfile)
                     sidecarOrigin = .externalPlugin
                     await connect(to: pluginProfile)
@@ -333,7 +334,8 @@ public final class AppStore {
             }
         }
 
-        // :8790 is free -> launch Built-in Engine directly on :8790
+        // :8790 is free -> launch Built-in Engine directly on :8790 and clean up stale :8792 fallback profiles
+        pruneStaleFallbackLocalProfiles(keeping: "local_managed_\(pluginPort)")
         if await startBuiltInSidecarAndConnect(port: pluginPort) {
             return
         }
@@ -344,6 +346,16 @@ public final class AppStore {
             connectionStatus = .offline("Local sidecar not detected on 127.0.0.1:8790")
         }
         showOnboardingSheet = true
+    }
+
+    private func pruneStaleFallbackLocalProfiles(keeping keepId: String) {
+        let before = profiles.count
+        profiles.removeAll { p in
+            p.kind == .local && p.id != keepId && (p.id == "local_managed_8792" || p.id == "local-default-8790")
+        }
+        if profiles.count != before {
+            saveProfiles()
+        }
     }
 
     @discardableResult

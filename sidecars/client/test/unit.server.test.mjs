@@ -20,7 +20,7 @@ import {
   buildSpecialistSystemPrompt,
   writeBotPromptFile,
 } from '../server/prompts.mjs';
-import { createDatabase, normalizeEngineKind } from '../server/db.mjs';
+import { createDatabase, normalizeEngineKind, resolveDataDir } from '../server/db.mjs';
 import { createOrchestrator, parseActionBlocks, parseCreateBotIntent } from '../server/orchestrator.mjs';
 import { startServer } from '../main.mjs';
 import {
@@ -2868,5 +2868,38 @@ test('engine-local.mjs captures SSE usage via stream_options (with 400 retry) an
     assert.equal(estCtx.windowSize, 65536);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('db.mjs resolveDataDir defaults to ~/.agy-bot/data and migrates legacy plugin DB once safely', async () => {
+  const tmpRoot = await createTempDir('agy-bot-migrate-');
+  const prevOverride = process.env.AGY_BOT_DATA_DIR;
+  try {
+    delete process.env.AGY_BOT_DATA_DIR;
+    const fakeHome = path.join(tmpRoot, 'home');
+    const legacyDir = path.join(tmpRoot, 'legacy-plugin-data');
+    await fs.mkdir(legacyDir, { recursive: true });
+    await fs.writeFile(path.join(legacyDir, 'agy-bot.db'), 'legacy-db-marker', 'utf8');
+    await fs.mkdir(path.join(legacyDir, 'avatars'), { recursive: true });
+    await fs.writeFile(path.join(legacyDir, 'avatars', 'chief.png'), 'pngdata', 'utf8');
+
+    const resolved = resolveDataDir({ homeDir: fakeHome, legacyDir });
+    assert.equal(resolved, path.join(fakeHome, '.agy-bot', 'data'));
+    assert.equal(await fs.readFile(path.join(resolved, 'agy-bot.db'), 'utf8'), 'legacy-db-marker');
+    assert.equal(await fs.readFile(path.join(resolved, 'avatars', 'chief.png'), 'utf8'), 'pngdata');
+
+    // Subsequent calls never overwrite existing ~/.agy-bot/data/agy-bot.db
+    await fs.writeFile(path.join(resolved, 'agy-bot.db'), 'updated-db-marker', 'utf8');
+    resolveDataDir({ homeDir: fakeHome, legacyDir });
+    assert.equal(await fs.readFile(path.join(resolved, 'agy-bot.db'), 'utf8'), 'updated-db-marker');
+
+    // Explicit AGY_BOT_DATA_DIR always takes precedence
+    const explicitDir = path.join(tmpRoot, 'custom');
+    process.env.AGY_BOT_DATA_DIR = explicitDir;
+    assert.equal(resolveDataDir({ homeDir: fakeHome, legacyDir }), explicitDir);
+  } finally {
+    if (prevOverride === undefined) delete process.env.AGY_BOT_DATA_DIR;
+    else process.env.AGY_BOT_DATA_DIR = prevOverride;
+    await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });

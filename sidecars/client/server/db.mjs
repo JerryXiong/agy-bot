@@ -14,12 +14,35 @@ const CUSTOM_BOT_PALETTES = [
   ['#2DD4BF', '#153A39', '#0B2222'],
 ];
 
-export function resolveDataDir() {
+export function resolveLegacyPluginDataDir() {
   return (
-    process.env.AGY_BOT_DATA_DIR ||
     process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR ||
     path.join(os.homedir(), '.gemini', 'antigravity', 'sidecar_data', 'agy-bot', 'client', 'data')
   );
+}
+
+/**
+ * Default persistent data directory lives in ~/.agy-bot/data so uninstalling or reinstalling
+ * the Antigravity IDE plugin NEVER wipes user bots, history, sessions, or avatars.
+ * On first boot without ~/.agy-bot/data/agy-bot.db, existing plugin data is safely copied over.
+ */
+export function resolveDataDir({ homeDir = os.homedir(), legacyDir = null } = {}) {
+  if (process.env.AGY_BOT_DATA_DIR) {
+    return process.env.AGY_BOT_DATA_DIR;
+  }
+  const targetDir = path.join(homeDir, '.agy-bot', 'data');
+  const sourceLegacyDir = legacyDir || resolveLegacyPluginDataDir();
+  try {
+    const targetDb = path.join(targetDir, 'agy-bot.db');
+    const legacyDb = path.join(sourceLegacyDir, 'agy-bot.db');
+    if (sourceLegacyDir !== targetDir && !fs.existsSync(targetDb) && fs.existsSync(legacyDb)) {
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.cpSync(sourceLegacyDir, targetDir, { recursive: true, force: false, errorOnExist: false });
+    }
+  } catch {
+    // Non-fatal: proceed with fresh targetDir if legacy copy fails
+  }
+  return targetDir;
 }
 
 export function normalizeEngineKind(raw) {

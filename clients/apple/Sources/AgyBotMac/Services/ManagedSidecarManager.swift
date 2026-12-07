@@ -60,7 +60,7 @@ final class ManagedSidecarManager {
             return .failure(ManagedSidecarError.nodeNotFound(foundVersion: nodeCheck.incompatibleVersion))
         }
 
-        // 4. Spawn bundled sidecar on preferredPort sharing ~/.gemini/antigravity/sidecar_data/agy-bot
+        // 4. Spawn bundled sidecar on preferredPort sharing safe user-owned ~/.agy-bot/data
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: nodeBin)
         proc.arguments = [mainMjs.path]
