@@ -217,6 +217,16 @@ final class AgyBotCoreTests: XCTestCase {
         XCTAssertNil(parser.feedLine("data: {\"reason\":\"paired\",\"deviceId\":\"dev_1\"}"))
         let tokensFrame = parser.feedLine("")
         XCTAssertEqual(SSEFrameParser.decodeEvent(from: tokensFrame!), .authTokensUpdated)
+
+        XCTAssertNil(parser.feedLine("event: acp_proxy_updated"))
+        XCTAssertNil(parser.feedLine("data: {\"mode\":\"direct\",\"effectiveUrl\":\"\",\"source\":\"direct\",\"reachable\":true}"))
+        let proxyFrame = parser.feedLine("")
+        if case .acpProxyUpdated(let proxy) = SSEFrameParser.decodeEvent(from: proxyFrame!) {
+            XCTAssertEqual(proxy.mode, "direct")
+            XCTAssertEqual(proxy.reachable, true)
+        } else {
+            XCTFail("Expected .acpProxyUpdated event")
+        }
     }
 
     // MARK: - GRDB LocalCacheStore
@@ -453,6 +463,20 @@ final class AgyBotCoreTests: XCTestCase {
             let restored = try await authedClient.activateBotSession(botId: "chief", sessionId: archived.id)
             XCTAssertTrue((restored.messages ?? []).contains(where: { $0.text.contains("Hello from SwiftUI E2E") }))
         }
+
+        // Engine settings endpoints (OpenAI-compatible Local/Custom + ACP Proxy)
+        let localCfgBefore = try await authedClient.fetchLocalSettings()
+        XCTAssertFalse(localCfgBefore.presets.isEmpty)
+        let localCfgAfter = try await authedClient.updateLocalSettings(
+            preset: "custom",
+            baseUrl: "http://127.0.0.1:19999/v1",
+            apiKey: "test-key-1234"
+        )
+        XCTAssertEqual(localCfgAfter.preset, "custom")
+        XCTAssertEqual(localCfgAfter.baseUrl, "http://127.0.0.1:19999")
+        XCTAssertTrue(localCfgAfter.hasApiKey)
+        let proxyAfter = try await authedClient.updateAcpProxySettings(mode: "direct", customUrl: nil)
+        XCTAssertEqual(proxyAfter.mode, "direct")
 
         // Bot create / update / delete lifecycle
         let created = try await authedClient.createBot(BotCreateRequest(name: "SwiftQA", role: "QA Specialist"))

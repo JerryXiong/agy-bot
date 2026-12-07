@@ -250,6 +250,7 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case voicePermissionDenied
     case voiceNoMicrophoneDevice
     case settingsPairing
+    case settingsModels
     case settingsServers
     case settingsGeneral
     case settingsAbout
@@ -288,6 +289,35 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case aboutArchitecture
     case aboutCopyDiagnostics
     case aboutDiagnosticsCopied
+    case modelsAcpTitle
+    case modelsAcpSubtitle
+    case modelsAcpConnected
+    case modelsAcpReady
+    case modelsAcpUnavailable
+    case modelsAcpModelsCount
+    case modelsProxyModeLabel
+    case modelsProxyAuto
+    case modelsProxyDirect
+    case modelsProxyCustom
+    case modelsProxyUrlLabel
+    case modelsProxySaveBtn
+    case modelsProxySavedToast
+    case modelsOpenAiTitle
+    case modelsOpenAiSubtitle
+    case modelsOpenAiConnected
+    case modelsOpenAiDisconnected
+    case modelsPresetLabel
+    case modelsBaseUrlLabel
+    case modelsBaseUrlPlaceholder
+    case modelsApiKeyLabel
+    case modelsApiKeyPlaceholder
+    case modelsApiKeySavedBadge
+    case modelsClearApiKey
+    case modelsSaveAndTestBtn
+    case modelsDiscoveredTitle
+    case modelsEndpointUnreachable
+    case modelsLocalConnectedToast
+    case modelsOfflineHint
 }
 
 public enum L10n {
@@ -477,6 +507,7 @@ public enum L10n {
         .voicePermissionDenied: "Allow Microphone & Speech Recognition in System Settings -> Privacy & Security.",
         .voiceNoMicrophoneDevice: "No microphone input detected. Connect a mic, headset, or iPhone Continuity Microphone.",
         .settingsPairing: "Pairing",
+        .settingsModels: "Models",
         .settingsServers: "Servers",
         .settingsGeneral: "General",
         .settingsAbout: "About",
@@ -515,6 +546,35 @@ public enum L10n {
         .aboutArchitecture: "Architecture",
         .aboutCopyDiagnostics: "Copy Diagnostics",
         .aboutDiagnosticsCopied: "Diagnostics copied to clipboard",
+        .modelsAcpTitle: "Official Antigravity ACP (Gemini / Claude)",
+        .modelsAcpSubtitle: "Connects to your local `agy` CLI for Gemini 4, Claude 5.5, and full agent tool execution.",
+        .modelsAcpConnected: "Connected",
+        .modelsAcpReady: "Ready (Standby)",
+        .modelsAcpUnavailable: "CLI Not Detected",
+        .modelsAcpModelsCount: "{n} cloud models available",
+        .modelsProxyModeLabel: "Upstream Proxy",
+        .modelsProxyAuto: "Auto",
+        .modelsProxyDirect: "Direct",
+        .modelsProxyCustom: "Custom",
+        .modelsProxyUrlLabel: "Proxy URL",
+        .modelsProxySaveBtn: "Apply Proxy",
+        .modelsProxySavedToast: "ACP upstream proxy updated",
+        .modelsOpenAiTitle: "OpenAI-Compatible API (Local & Custom)",
+        .modelsOpenAiSubtitle: "Connect oMLX, LM Studio, Ollama, or any remote OpenAI-compatible provider (e.g. DeepSeek, OpenRouter).",
+        .modelsOpenAiConnected: "Connected · {n} models",
+        .modelsOpenAiDisconnected: "Not Connected",
+        .modelsPresetLabel: "Provider Preset",
+        .modelsBaseUrlLabel: "Base URL",
+        .modelsBaseUrlPlaceholder: "http://127.0.0.1:8012/v1 or https://api.example.com/v1",
+        .modelsApiKeyLabel: "API Key",
+        .modelsApiKeyPlaceholder: "Optional for local servers, required for cloud APIs",
+        .modelsApiKeySavedBadge: "Saved: {masked}",
+        .modelsClearApiKey: "Clear Key",
+        .modelsSaveAndTestBtn: "Save & Test",
+        .modelsDiscoveredTitle: "Detected Models",
+        .modelsEndpointUnreachable: "Unable to reach /v1/models — check Base URL, port, and API key.",
+        .modelsLocalConnectedToast: "Connected — detected {n} models",
+        .modelsOfflineHint: "Connect to a local or remote Agy Bot server first to configure engines.",
     ]
 
     public static let zh: [L10nKey: String] = [
@@ -703,6 +763,7 @@ public enum L10n {
         .voicePermissionDenied: "请在「系统设置 -> 隐私与安全性」中允许 Agy Bot 使用麦克风与语音识别。",
         .voiceNoMicrophoneDevice: "未检测到麦克风输入设备（Mac Studio 需外接麦克风、蓝牙耳机或使用 iPhone 连续互通麦克风）。",
         .settingsPairing: "远程配对",
+        .settingsModels: "模型与引擎",
         .settingsServers: "服务器",
         .settingsGeneral: "通用",
         .settingsAbout: "关于",
@@ -741,6 +802,35 @@ public enum L10n {
         .aboutArchitecture: "运行架构",
         .aboutCopyDiagnostics: "复制诊断信息",
         .aboutDiagnosticsCopied: "诊断信息已复制到剪贴板",
+        .modelsAcpTitle: "官方 Antigravity ACP（Gemini / Claude）",
+        .modelsAcpSubtitle: "通过本机 `agy` CLI 调用 Gemini 4、Claude 5.5 及完整工具链执行能力。",
+        .modelsAcpConnected: "已连接",
+        .modelsAcpReady: "已就绪（待命）",
+        .modelsAcpUnavailable: "未检测到 agy CLI",
+        .modelsAcpModelsCount: "可用云端模型 {n} 个",
+        .modelsProxyModeLabel: "上游代理",
+        .modelsProxyAuto: "自动检测",
+        .modelsProxyDirect: "直连",
+        .modelsProxyCustom: "自定义",
+        .modelsProxyUrlLabel: "代理地址",
+        .modelsProxySaveBtn: "保存代理",
+        .modelsProxySavedToast: "ACP 上游代理已更新",
+        .modelsOpenAiTitle: "OpenAI 兼容模型（本地 / 自定义 API）",
+        .modelsOpenAiSubtitle: "支持 oMLX、LM Studio、Ollama 等本地推理服务，也可填写任意远程 OpenAI 兼容 API（如 DeepSeek、OpenRouter 等）。",
+        .modelsOpenAiConnected: "已连接 · {n} 个模型",
+        .modelsOpenAiDisconnected: "未连接",
+        .modelsPresetLabel: "预设服务",
+        .modelsBaseUrlLabel: "接口地址",
+        .modelsBaseUrlPlaceholder: "http://127.0.0.1:8012/v1 或 https://api.example.com/v1",
+        .modelsApiKeyLabel: "API Key",
+        .modelsApiKeyPlaceholder: "本地服务可留空（如已设鉴权或用云端 API 则必填）",
+        .modelsApiKeySavedBadge: "已保存：{masked}",
+        .modelsClearApiKey: "清除密钥",
+        .modelsSaveAndTestBtn: "保存并测试连接",
+        .modelsDiscoveredTitle: "已识别可用模型",
+        .modelsEndpointUnreachable: "无法连接 /v1/models，请检查地址、端口或 API Key。",
+        .modelsLocalConnectedToast: "连接成功，检测到 {n} 个可用模型",
+        .modelsOfflineHint: "请先连接本机或远程 Agy Bot 服务器后再配置模型引擎。",
     ]
 
     public static func text(_ key: L10nKey, lang: AppLanguage, vars: [String: String] = [:]) -> String {

@@ -123,7 +123,7 @@ struct AgyBotMacApp: App {
         Settings {
             SettingsView(store: store)
                 .preferredColorScheme(store.appearance.preferredColorScheme)
-                .frame(width: 620, height: 520)
+                .frame(width: 650, height: 560)
         }
     }
 

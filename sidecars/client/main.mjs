@@ -1197,7 +1197,7 @@ export async function startServer(opts = {}) {
           });
 
           const updatedCfg = getLocalLlmConfig();
-          const localModels = await listLocalModels({ config: updatedCfg });
+          const localModels = await listLocalModels({ config: updatedCfg, timeoutMs: 4500 });
           const payload = {
             ...serializeLocalSettings(updatedCfg),
             localLlm: localModels,
@@ -1297,7 +1297,7 @@ export async function startServer(opts = {}) {
 
       // GET /api/local/models (and alias /api/omlx/models)
       if (method === 'GET' && (pathname === '/api/local/models' || pathname === '/api/omlx/models')) {
-        const localModels = await listLocalModels({ config: getLocalLlmConfig() });
+        const localModels = await listLocalModels({ config: getLocalLlmConfig(), timeoutMs: 4500 });
         sendJson(res, 200, localModels);
         return;
       }

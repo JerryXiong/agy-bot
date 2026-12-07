@@ -105,7 +105,7 @@ export async function listLocalModels({ timeoutMs = 2500, signal, config = null 
       signal: controller.signal,
     });
     if (!res.ok) {
-      return { ok: false, baseUrl, preset: resolved.preset, models: [] };
+      return { ok: false, baseUrl, preset: resolved.preset, models: [], error: `HTTP ${res.status}` };
     }
     const json = await res.json();
     const rawList = Array.isArray(json?.data) ? json.data : [];
@@ -117,8 +117,12 @@ export async function listLocalModels({ timeoutMs = 2500, signal, config = null 
         maxModelLen: typeof m.max_model_len === 'number' ? m.max_model_len : null,
       }));
     return { ok: true, baseUrl, preset: resolved.preset, models };
-  } catch {
-    return { ok: false, baseUrl, preset: resolved.preset, models: [] };
+  } catch (err) {
+    const errMsg =
+      err?.name === 'AbortError'
+        ? `Timed out after ${timeoutMs}ms`
+        : err?.cause?.code || err?.message || 'Connection failed';
+    return { ok: false, baseUrl, preset: resolved.preset, models: [], error: String(errMsg) };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onExternalAbort);

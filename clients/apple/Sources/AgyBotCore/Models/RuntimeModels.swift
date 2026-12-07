@@ -387,9 +387,78 @@ public struct AcpConnectionState: Codable, Sendable, Equatable, Hashable {
 
 public struct AcpProxyState: Codable, Sendable, Equatable, Hashable {
     public var mode: String?
+    public var customUrl: String?
     public var effectiveUrl: String?
     public var source: String?
+    public var detectedUrl: String?
     public var reachable: Bool?
+
+    public init(
+        mode: String? = nil,
+        customUrl: String? = nil,
+        effectiveUrl: String? = nil,
+        source: String? = nil,
+        detectedUrl: String? = nil,
+        reachable: Bool? = nil
+    ) {
+        self.mode = mode
+        self.customUrl = customUrl
+        self.effectiveUrl = effectiveUrl
+        self.source = source
+        self.detectedUrl = detectedUrl
+        self.reachable = reachable
+    }
+}
+
+public struct LocalLlmPresetInfo: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public let id: String
+    public var label: String
+    public var defaultUrl: String
+
+    public init(id: String, label: String, defaultUrl: String) {
+        self.id = id
+        self.label = label
+        self.defaultUrl = defaultUrl
+    }
+}
+
+public struct LocalLlmSettingsPayload: Codable, Sendable, Equatable {
+    public var preset: String
+    public var baseUrl: String
+    public var hasApiKey: Bool
+    public var apiKeyMasked: String
+    public var presets: [LocalLlmPresetInfo]
+    public var localLlm: LocalLlmPayload?
+
+    public init(
+        preset: String = "omlx",
+        baseUrl: String = "http://127.0.0.1:8000",
+        hasApiKey: Bool = false,
+        apiKeyMasked: String = "",
+        presets: [LocalLlmPresetInfo] = [],
+        localLlm: LocalLlmPayload? = nil
+    ) {
+        self.preset = preset
+        self.baseUrl = baseUrl
+        self.hasApiKey = hasApiKey
+        self.apiKeyMasked = apiKeyMasked
+        self.presets = presets
+        self.localLlm = localLlm
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case preset, baseUrl, hasApiKey, apiKeyMasked, presets, localLlm
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        preset = (try? c.decode(String.self, forKey: .preset)) ?? "omlx"
+        baseUrl = (try? c.decode(String.self, forKey: .baseUrl)) ?? "http://127.0.0.1:8000"
+        hasApiKey = (try? c.decode(Bool.self, forKey: .hasApiKey)) ?? false
+        apiKeyMasked = (try? c.decode(String.self, forKey: .apiKeyMasked)) ?? ""
+        presets = (try? c.decode([LocalLlmPresetInfo].self, forKey: .presets)) ?? []
+        localLlm = try? c.decodeIfPresent(LocalLlmPayload.self, forKey: .localLlm)
+    }
 }
 
 public struct BotSession: Codable, Sendable, Equatable, Identifiable, Hashable {
@@ -473,6 +542,7 @@ public struct HealthResponse: Codable, Sendable, Equatable {
     public var acpBin: String?
     public var acpProxy: AcpProxyState?
     public var acpConnection: AcpConnectionState?
+    public var localSettings: LocalLlmSettingsPayload?
     public var sseClients: Int?
     public var mockEngine: Bool?
     public var activeRunsCount: Int?
@@ -560,7 +630,10 @@ public struct AcpModelInfo: Codable, Sendable, Equatable, Identifiable, Hashable
 
 public struct LocalLlmPayload: Codable, Sendable, Equatable {
     public var ok: Bool?
+    public var baseUrl: String?
+    public var preset: String?
     public var models: [LocalModelItem]?
+    public var error: String?
 }
 
 public struct BootstrapResponse: Codable, Sendable, Equatable {
@@ -575,6 +648,8 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
     public var cloudEngine: String?
     public var acpAvailable: Bool?
     public var acpModels: [AcpModelInfo]?
+    public var acpProxy: AcpProxyState?
+    public var localSettings: LocalLlmSettingsPayload?
     public var localLlm: LocalLlmPayload?
     public var mockEngine: Bool?
     public var activeRuns: [ActiveRun]?
@@ -617,7 +692,7 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case version, protocolVersion, serverInstanceId, syncCursor
         case entities, messagesByThread, threadMeta, auth
-        case cloudEngine, acpAvailable, acpModels, localLlm, mockEngine
+        case cloudEngine, acpAvailable, acpModels, acpProxy, localSettings, localLlm, mockEngine
         case activeRuns, pendingPermissions
     }
 
@@ -634,6 +709,8 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
         cloudEngine = try? c.decodeIfPresent(String.self, forKey: .cloudEngine)
         acpAvailable = try? c.decodeIfPresent(Bool.self, forKey: .acpAvailable)
         acpModels = try? c.decodeIfPresent([AcpModelInfo].self, forKey: .acpModels)
+        acpProxy = try? c.decodeIfPresent(AcpProxyState.self, forKey: .acpProxy)
+        localSettings = try? c.decodeIfPresent(LocalLlmSettingsPayload.self, forKey: .localSettings)
         localLlm = try? c.decodeIfPresent(LocalLlmPayload.self, forKey: .localLlm)
         mockEngine = try? c.decodeIfPresent(Bool.self, forKey: .mockEngine)
         activeRuns = try? c.decodeIfPresent([ActiveRun].self, forKey: .activeRuns)
@@ -671,6 +748,7 @@ public struct MessagesPageResponse: Codable, Sendable, Equatable {
 
 public enum SettingsTab: String, CaseIterable, Sendable, Hashable {
     case appearance
+    case models
     case pairing
     case servers
     case general

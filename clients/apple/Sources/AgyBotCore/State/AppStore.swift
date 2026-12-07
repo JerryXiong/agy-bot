@@ -76,8 +76,15 @@ public final class AppStore {
     public var showLegacyPluginNotice: Bool = false
     public var acpAvailable: Bool = false
     public var acpModels: [AcpModelInfo] = []
+    public var acpProxyState: AcpProxyState?
+    public var localSettings: LocalLlmSettingsPayload?
     public var localModels: [LocalModelItem] = []
     public var localLlmAvailable: Bool = false
+    public var localLlmError: String?
+    public var isRefreshingEngineSettings: Bool = false
+    public var isSavingLocalSettings: Bool = false
+    public var isSavingAcpProxy: Bool = false
+    public var acpProxyError: String?
     public var isWindowFocused: Bool = true
 
     public var entities: [Entity] = []
@@ -488,6 +495,10 @@ public final class AppStore {
         self.apiClient = client
         self.serverCapabilities.removeAll()
         self.serverHealth = nil
+        self.acpProxyState = nil
+        self.localSettings = nil
+        self.localLlmError = nil
+        self.acpProxyError = nil
         self.hostPairingInfo = nil
         self.activePairingCode = nil
         self.pairedDevices = []
@@ -611,8 +622,15 @@ public final class AppStore {
         }
         acpAvailable = boot.acpAvailable ?? false
         acpModels = boot.acpModels ?? []
+        if let proxy = boot.acpProxy {
+            acpProxyState = proxy
+        }
+        if let locSet = boot.localSettings {
+            localSettings = locSet
+        }
         localLlmAvailable = boot.localLlm?.ok ?? false
         localModels = boot.localLlm?.models ?? []
+        localLlmError = boot.localLlm?.ok == true ? nil : boot.localLlm?.error
 
         entities = Entity.sortRoster(boot.entities)
         var nextMsgs: [String: [ChatMessage]] = [:]
@@ -844,6 +862,21 @@ public final class AppStore {
         case .authTokensUpdated:
             if isLocalHostConnected {
                 Task { await self.handleHostTokensUpdated() }
+            }
+
+        case .localSettingsUpdated(let payload):
+            localSettings = payload
+            if let llm = payload.localLlm {
+                localLlmAvailable = llm.ok ?? false
+                localModels = llm.models ?? []
+                localLlmError = llm.ok == true ? nil : llm.error
+            }
+
+        case .acpProxyUpdated(let proxy):
+            acpProxyState = proxy
+            if var h = serverHealth {
+                h.acpProxy = proxy
+                serverHealth = h
             }
 
         case .superseded(let reason):
@@ -1388,6 +1421,93 @@ public final class AppStore {
         if let payload = try? await apiClient.fetchLocalModels() {
             localLlmAvailable = payload.ok ?? false
             localModels = payload.models ?? []
+            localLlmError = payload.ok == true ? nil : payload.error
+        }
+    }
+
+    public func refreshEngineSettings() async {
+        guard let apiClient else { return }
+        isRefreshingEngineSettings = true
+        defer { isRefreshingEngineSettings = false }
+        async let healthTask = try? apiClient.health(timeout: 5)
+        async let localSetTask = try? apiClient.fetchLocalSettings()
+        async let localModTask = try? apiClient.fetchLocalModels()
+        async let proxyTask = try? apiClient.fetchAcpProxySettings()
+
+        let (health, locSet, locMod, proxy) = await (healthTask, localSetTask, localModTask, proxyTask)
+        if let health {
+            serverHealth = health
+            if let avail = health.acpAvailable { acpAvailable = avail }
+            if let hp = health.acpProxy { acpProxyState = hp }
+            if let hs = health.localSettings { localSettings = hs }
+        }
+        if let locSet {
+            localSettings = locSet
+        }
+        if let locMod {
+            localLlmAvailable = locMod.ok ?? false
+            localModels = locMod.models ?? []
+            localLlmError = locMod.ok == true ? nil : locMod.error
+        }
+        if let proxy {
+            acpProxyState = proxy
+        }
+    }
+
+    @discardableResult
+    public func saveLocalLlmSettings(
+        preset: String,
+        baseUrl: String,
+        apiKey: String?,
+        clearApiKey: Bool = false
+    ) async -> Bool {
+        guard let apiClient else { return false }
+        isSavingLocalSettings = true
+        localLlmError = nil
+        defer { isSavingLocalSettings = false }
+        do {
+            let updated = try await apiClient.updateLocalSettings(
+                preset: preset,
+                baseUrl: baseUrl,
+                apiKey: apiKey,
+                clearApiKey: clearApiKey
+            )
+            localSettings = updated
+            if let llm = updated.localLlm {
+                localLlmAvailable = llm.ok ?? false
+                localModels = llm.models ?? []
+                localLlmError = llm.ok == true ? nil : (llm.error ?? t(.modelsEndpointUnreachable))
+            }
+            if localLlmAvailable {
+                showToast(t(.modelsLocalConnectedToast, vars: ["n": "\(localModels.count)"]))
+            }
+            return localLlmAvailable
+        } catch {
+            localLlmError = error.localizedDescription
+            showToast(error.localizedDescription)
+            return false
+        }
+    }
+
+    @discardableResult
+    public func saveAcpProxySettings(mode: String, customUrl: String?) async -> Bool {
+        guard let apiClient else { return false }
+        isSavingAcpProxy = true
+        acpProxyError = nil
+        defer { isSavingAcpProxy = false }
+        do {
+            let updated = try await apiClient.updateAcpProxySettings(mode: mode, customUrl: customUrl)
+            acpProxyState = updated
+            if var h = serverHealth {
+                h.acpProxy = updated
+                serverHealth = h
+            }
+            showToast(t(.modelsProxySavedToast))
+            return true
+        } catch {
+            acpProxyError = error.localizedDescription
+            showToast(error.localizedDescription)
+            return false
         }
     }
 

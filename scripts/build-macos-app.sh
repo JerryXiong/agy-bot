@@ -7,7 +7,12 @@ APPLE_DIR="$ROOT_DIR/clients/apple"
 DIST_DIR="$ROOT_DIR/dist"
 APP_NAME="AgyBot"
 BUNDLE_ID="com.jerryxiong.agybot"
-VERSION="${AGY_MAC_VERSION:-0.3.2}"
+PLUGIN_VERSION="$(node -p "JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')).version" "$ROOT_DIR/plugin.json")"
+if [[ -z "$PLUGIN_VERSION" ]]; then
+  echo "Error: failed to read version from $ROOT_DIR/plugin.json" >&2
+  exit 1
+fi
+VERSION="${AGY_MAC_VERSION:-$PLUGIN_VERSION}"
 ARCH="$(uname -m)"
 
 mkdir -p "$DIST_DIR"

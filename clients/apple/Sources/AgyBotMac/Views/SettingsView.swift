@@ -11,6 +11,12 @@ struct SettingsView: View {
     @State private var showAddServerSheet = false
     @State private var pairingUrlInput = ""
     @State private var pairingDeviceLabel = ""
+    @State private var localPreset = "omlx"
+    @State private var localBaseUrl = "http://127.0.0.1:8000"
+    @State private var localApiKeyInput = ""
+    @State private var acpProxyMode = "auto"
+    @State private var acpProxyCustomUrl = ""
+    @State private var didSeedEngineForm = false
     @State private var copiedField: String?
     @State private var copyFeedbackTask: Task<Void, Never>?
 
@@ -19,6 +25,10 @@ struct SettingsView: View {
             appearanceTab
                 .tabItem { Label(store.t(.settingsAppearance), systemImage: "paintbrush") }
                 .tag(SettingsTab.appearance)
+
+            modelsTab
+                .tabItem { Label(store.t(.settingsModels), systemImage: "cpu") }
+                .tag(SettingsTab.models)
 
             pairingTab
                 .tabItem { Label(store.t(.settingsPairing), systemImage: "qrcode") }
@@ -45,6 +55,13 @@ struct SettingsView: View {
                let newUrl, !newUrl.isEmpty {
                 pairingUrlInput = newUrl
             }
+        }
+        .onChange(of: store.localSettings) { _, newSettings in
+            syncEngineFormFromStore(force: !didSeedEngineForm)
+            if newSettings != nil { didSeedEngineForm = true }
+        }
+        .onChange(of: store.acpProxyState) { _, _ in
+            syncProxyFormFromStore(force: !didSeedEngineForm)
         }
     }
 
@@ -113,7 +130,432 @@ struct SettingsView: View {
         .formStyle(.grouped)
     }
 
-    // MARK: - 2. Pairing (Host QR / 12-Char Code / Paired Devices)
+    // MARK: - 2. Models & Engines (Official ACP Gemini/Claude + OpenAI-Compatible Local/Custom)
+
+    private var modelsTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if store.currentAPIClient() == nil {
+                    VStack(spacing: 12) {
+                        Image(systemName: "cpu")
+                            .font(.system(size: 30))
+                            .foregroundStyle(.secondary)
+                        Text(store.t(.modelsOfflineHint))
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 48)
+                } else {
+                    acpGeminiEngineCard
+                    openAiCompatibleEngineCard
+                }
+            }
+            .padding(.vertical, 4)
+            .padding(.horizontal, 2)
+        }
+        .task(id: store.activeProfileId) {
+            didSeedEngineForm = false
+            await store.refreshEngineSettings()
+            syncEngineFormFromStore(force: true)
+            syncProxyFormFromStore(force: true)
+            didSeedEngineForm = true
+        }
+    }
+
+    private var acpGeminiEngineCard: some View {
+        let health = store.serverHealth
+        let conn = health?.acpConnection
+        let proxy = store.acpProxyState ?? health?.acpProxy
+        let isConnected = conn?.connected == true
+        let isAvail = health?.acpAvailable ?? store.acpAvailable
+        let proxyBad = (proxy?.effectiveUrl?.isEmpty == false) && (proxy?.reachable == false)
+
+        let badgeColor: Color = !isAvail ? .red : (proxyBad ? .orange : (isConnected ? .green : .teal))
+        let badgeLabel: String = {
+            if !isAvail { return store.t(.modelsAcpUnavailable) }
+            if proxyBad { return store.t(.acpProxyIssue) }
+            if isConnected {
+                return conn?.pid.map { "\(store.t(.modelsAcpConnected)) (PID \($0))" } ?? store.t(.modelsAcpConnected)
+            }
+            return store.t(.modelsAcpReady)
+        }()
+
+        let cloudModelCount = store.acpModels.isEmpty
+            ? AcpModelCatalog.groups.reduce(0) { $0 + $1.options.count }
+            : store.acpModels.count
+
+        let savedProxyMode = proxy?.mode ?? "auto"
+        let savedCustomUrl = proxy?.customUrl ?? ""
+        let proxyDirty = acpProxyMode != savedProxyMode || (acpProxyMode == "custom" && acpProxyCustomUrl.trimmingCharacters(in: .whitespacesAndNewlines) != savedCustomUrl)
+
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(store.t(.modelsAcpTitle))
+                            .font(.system(size: 13.5, weight: .semibold))
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(badgeColor)
+                                .frame(width: 6.5, height: 6.5)
+                            Text(badgeLabel)
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(badgeColor.opacity(0.14)))
+                        .foregroundStyle(badgeColor)
+                    }
+                    Text(store.t(.modelsAcpSubtitle))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Button {
+                    Task {
+                        await store.refreshEngineSettings()
+                        syncEngineFormFromStore(force: false)
+                        syncProxyFormFromStore(force: false)
+                    }
+                } label: {
+                    if store.isRefreshingEngineSettings {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(store.isRefreshingEngineSettings)
+                .help(store.t(.acpRefreshStatus))
+            }
+
+            HStack(spacing: 12) {
+                if let acpBin = health?.acpBin, !acpBin.isEmpty {
+                    Label(acpBin, systemImage: "terminal")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer()
+                if isAvail {
+                    Text(store.t(.modelsAcpModelsCount, vars: ["n": "\(cloudModelCount)"]))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider().opacity(0.5)
+
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
+                    Text(store.t(.modelsProxyModeLabel))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 96, alignment: .leading)
+
+                    Picker("", selection: $acpProxyMode) {
+                        Text(store.t(.modelsProxyAuto)).tag("auto")
+                        Text(store.t(.modelsProxyDirect)).tag("direct")
+                        Text(store.t(.modelsProxyCustom)).tag("custom")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 240)
+
+                    Spacer()
+
+                    if proxyDirty {
+                        Button {
+                            Task {
+                                _ = await store.saveAcpProxySettings(
+                                    mode: acpProxyMode,
+                                    customUrl: acpProxyMode == "custom" ? acpProxyCustomUrl : nil
+                                )
+                            }
+                        } label: {
+                            if store.isSavingAcpProxy {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Text(store.t(.modelsProxySaveBtn))
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(store.isSavingAcpProxy)
+                    }
+                }
+
+                if acpProxyMode == "custom" {
+                    HStack(spacing: 8) {
+                        Text(store.t(.modelsProxyUrlLabel))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 96, alignment: .leading)
+                        TextField("http://127.0.0.1:10808", text: $acpProxyCustomUrl)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                    }
+                } else if let eff = proxy?.effectiveUrl, !eff.isEmpty {
+                    HStack(spacing: 6) {
+                        Spacer().frame(width: 96)
+                        Circle()
+                            .fill(proxy?.reachable != false ? Color.green : Color.orange)
+                            .frame(width: 6, height: 6)
+                        Text("\(eff) · \(proxy?.reachable != false ? "OK" : "Unreachable")")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if let err = store.acpProxyError, !err.isEmpty {
+                    Label(err, systemImage: "xmark.octagon.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.7)
+        )
+    }
+
+    private var openAiCompatibleEngineCard: some View {
+        let presets: [LocalLlmPresetInfo] = {
+            if let serverPresets = store.localSettings?.presets, !serverPresets.isEmpty {
+                return serverPresets
+            }
+            return [
+                LocalLlmPresetInfo(id: "omlx", label: "oMLX", defaultUrl: "http://127.0.0.1:8000"),
+                LocalLlmPresetInfo(id: "lmstudio", label: "LM Studio", defaultUrl: "http://127.0.0.1:1234"),
+                LocalLlmPresetInfo(id: "ollama", label: "Ollama", defaultUrl: "http://127.0.0.1:11434"),
+                LocalLlmPresetInfo(id: "custom", label: "Custom OpenAI API", defaultUrl: "http://127.0.0.1:8000"),
+            ]
+        }()
+
+        let isConnected = store.localLlmAvailable && !store.localModels.isEmpty
+        let badgeColor: Color = isConnected ? .green : (store.localLlmError != nil ? .orange : .secondary)
+        let badgeText = isConnected
+            ? store.t(.modelsOpenAiConnected, vars: ["n": "\(store.localModels.count)"])
+            : store.t(.modelsOpenAiDisconnected)
+
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(store.t(.modelsOpenAiTitle))
+                            .font(.system(size: 13.5, weight: .semibold))
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(badgeColor)
+                                .frame(width: 6.5, height: 6.5)
+                            Text(badgeText)
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(badgeColor.opacity(0.14)))
+                        .foregroundStyle(badgeColor)
+                    }
+                    Text(store.t(.modelsOpenAiSubtitle))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                // Provider Preset pills
+                HStack(spacing: 8) {
+                    Text(store.t(.modelsPresetLabel))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 96, alignment: .leading)
+
+                    HStack(spacing: 6) {
+                        ForEach(presets) { p in
+                            let selected = localPreset == p.id
+                            Button {
+                                let defaultUrls = Set(presets.map(\.defaultUrl))
+                                let trimmed = localBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                                localPreset = p.id
+                                if p.id != "custom", (trimmed.isEmpty || defaultUrls.contains(trimmed)) {
+                                    localBaseUrl = p.defaultUrl
+                                }
+                            } label: {
+                                Text(p.label)
+                                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        Capsule().fill(selected ? AgyTheme.accent(colorScheme).opacity(0.18) : Color.primary.opacity(0.06))
+                                    )
+                                    .foregroundStyle(selected ? AgyTheme.accent(colorScheme) : .primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Spacer()
+                }
+
+                // Base URL
+                HStack(spacing: 8) {
+                    Text(store.t(.modelsBaseUrlLabel))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 96, alignment: .leading)
+                    TextField(store.t(.modelsBaseUrlPlaceholder), text: $localBaseUrl)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                }
+
+                // API Key
+                HStack(spacing: 8) {
+                    Text(store.t(.modelsApiKeyLabel))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 96, alignment: .leading)
+                    SecureField(
+                        store.localSettings?.hasApiKey == true
+                            ? store.t(.modelsApiKeySavedBadge, vars: ["masked": store.localSettings?.apiKeyMasked ?? "••••"])
+                            : store.t(.modelsApiKeyPlaceholder),
+                        text: $localApiKeyInput
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+
+                    if store.localSettings?.hasApiKey == true {
+                        Button(store.t(.modelsClearApiKey)) {
+                            localApiKeyInput = ""
+                            Task {
+                                _ = await store.saveLocalLlmSettings(
+                                    preset: localPreset,
+                                    baseUrl: localBaseUrl,
+                                    apiKey: nil,
+                                    clearApiKey: true
+                                )
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(store.isSavingLocalSettings)
+                    }
+                }
+
+                // Action Row
+                HStack(spacing: 8) {
+                    Spacer().frame(width: 96)
+                    Button {
+                        let keyToSend = localApiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Task {
+                            let ok = await store.saveLocalLlmSettings(
+                                preset: localPreset,
+                                baseUrl: localBaseUrl,
+                                apiKey: keyToSend.isEmpty ? nil : keyToSend,
+                                clearApiKey: false
+                            )
+                            if ok {
+                                localApiKeyInput = ""
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if store.isSavingLocalSettings {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "checkmark.circle")
+                            }
+                            Text(store.t(.modelsSaveAndTestBtn))
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    .disabled(store.isSavingLocalSettings || localBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Spacer()
+                }
+            }
+
+            if let err = store.localLlmError, !err.isEmpty {
+                Label(err, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !store.localModels.isEmpty {
+                Divider().opacity(0.5)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(store.t(.modelsDiscoveredTitle))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    FlowLayout(spacing: 6) {
+                        ForEach(store.localModels) { model in
+                            HStack(spacing: 4) {
+                                Text(model.displayName)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .lineLimit(1)
+                                if let ctxLen = model.maxModelLen, ctxLen >= 2048 {
+                                    Text(ContextUsageInfo.formatTokens(ctxLen))
+                                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color.green.opacity(colorScheme == .dark ? 0.14 : 0.1))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Color.green.opacity(0.28), lineWidth: 0.6)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.035))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.7)
+        )
+    }
+
+    private func syncEngineFormFromStore(force: Bool) {
+        guard let settings = store.localSettings else { return }
+        if force || localBaseUrl.isEmpty {
+            localPreset = settings.preset
+            localBaseUrl = settings.baseUrl
+        }
+    }
+
+    private func syncProxyFormFromStore(force: Bool) {
+        guard let proxy = store.acpProxyState ?? store.serverHealth?.acpProxy else { return }
+        if force {
+            acpProxyMode = proxy.mode ?? "auto"
+            acpProxyCustomUrl = proxy.customUrl ?? ""
+        }
+    }
+
+    // MARK: - 3. Pairing (Host QR / 12-Char Code / Paired Devices)
 
     private var pairingTab: some View {
         ScrollView {
@@ -686,7 +1128,7 @@ struct SettingsView: View {
     // MARK: - 5. About & Versions
 
     private var aboutTab: some View {
-        let clientVersion = Self.clientAppVersion
+        let clientVersion = resolvedClientAppVersion
         let sidecarVersion = store.serverHealth?.version.map { "v\($0)" } ?? "—"
         let protocolVersion = store.serverHealth?.protocolVersion.map { "v\($0)" } ?? "—"
         let arch = Self.cpuArchitectureLabel
@@ -877,10 +1319,12 @@ struct SettingsView: View {
         return lines.joined(separator: "\n")
     }
 
-    private static var clientAppVersion: String {
+    private var resolvedClientAppVersion: String {
         let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         let trimmed = (ver ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "0.3.2" : trimmed
+        if !trimmed.isEmpty { return trimmed }
+        if let srvVer = store.serverHealth?.version, !srvVer.isEmpty { return srvVer }
+        return "dev"
     }
 
     private static var cpuArchitectureLabel: String {

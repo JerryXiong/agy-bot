@@ -543,4 +543,60 @@ public actor AgyBotAPIClient {
         let req = try makeRequest(method: "GET", path: "/api/local/models", timeout: 10)
         return try await performJSON(req, as: LocalLlmPayload.self)
     }
+
+    public func fetchLocalSettings() async throws -> LocalLlmSettingsPayload {
+        let req = try makeRequest(method: "GET", path: "/api/settings/local-llm", timeout: 10)
+        return try await performJSON(req, as: LocalLlmSettingsPayload.self)
+    }
+
+    public func updateLocalSettings(
+        preset: String,
+        baseUrl: String,
+        apiKey: String? = nil,
+        clearApiKey: Bool = false
+    ) async throws -> LocalLlmSettingsPayload {
+        struct Payload: Encodable {
+            let preset: String
+            let baseUrl: String
+            let apiKey: String?
+            let clearApiKey: Bool?
+        }
+        let body = try encoder.encode(
+            Payload(
+                preset: preset,
+                baseUrl: baseUrl,
+                apiKey: clearApiKey ? nil : apiKey,
+                clearApiKey: clearApiKey ? true : nil
+            )
+        )
+        let req = try makeRequest(
+            method: "PATCH",
+            path: "/api/settings/local-llm",
+            body: body,
+            contentType: "application/json",
+            timeout: 12
+        )
+        return try await performJSON(req, as: LocalLlmSettingsPayload.self)
+    }
+
+    public func fetchAcpProxySettings() async throws -> AcpProxyState {
+        let req = try makeRequest(method: "GET", path: "/api/settings/acp-proxy", timeout: 10)
+        return try await performJSON(req, as: AcpProxyState.self)
+    }
+
+    public func updateAcpProxySettings(mode: String, customUrl: String? = nil) async throws -> AcpProxyState {
+        struct Payload: Encodable {
+            let mode: String
+            let customUrl: String?
+        }
+        let body = try encoder.encode(Payload(mode: mode, customUrl: customUrl))
+        let req = try makeRequest(
+            method: "PATCH",
+            path: "/api/settings/acp-proxy",
+            body: body,
+            contentType: "application/json",
+            timeout: 12
+        )
+        return try await performJSON(req, as: AcpProxyState.self)
+    }
 }

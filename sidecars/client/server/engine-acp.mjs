@@ -8,6 +8,20 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ACP_CLIENT_VERSION = (() => {
+  try {
+    const manifestPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'plugin.json');
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    if (typeof parsed?.version === 'string' && parsed.version.trim()) {
+      return parsed.version.trim();
+    }
+  } catch {
+    // Fallback if manifest unavailable
+  }
+  return '0.0.0';
+})();
 
 let defaultProxyConfigGetter = null;
 
@@ -866,7 +880,7 @@ function rejectAllPending(err) {
           },
           clientInfo: {
             name: 'agy-bot-acp',
-            version: '0.3.2',
+            version: ACP_CLIENT_VERSION,
           },
         },
         20000

@@ -57,6 +57,8 @@ public enum SSEEvent: Sendable, Equatable {
     case superseded(reason: String)
     case authRevoked
     case authTokensUpdated
+    case localSettingsUpdated(LocalLlmSettingsPayload)
+    case acpProxyUpdated(AcpProxyState)
     case disconnected(errorDescription: String?)
     case unknown(name: String, eventId: Int?)
 }
@@ -126,6 +128,14 @@ public struct SSEFrameParser: Sendable {
             return .authRevoked
         case "auth_tokens_updated":
             return .authTokensUpdated
+        case "local_settings_updated":
+            if let payload = try? decoder.decode(LocalLlmSettingsPayload.self, from: data) {
+                return .localSettingsUpdated(payload)
+            }
+        case "acp_proxy_updated":
+            if let payload = try? decoder.decode(AcpProxyState.self, from: data) {
+                return .acpProxyUpdated(payload)
+            }
         case "superseded":
             let payload = try? decoder.decode(SSESupersededPayload.self, from: data)
             return .superseded(reason: payload?.reason ?? "max_clients")
