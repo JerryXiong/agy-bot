@@ -529,6 +529,8 @@ public struct ActivateSessionResponse: Codable, Sendable, Equatable {
 public struct HealthResponse: Codable, Sendable, Equatable {
     public var ok: Bool
     public var version: String?
+    public var buildCommit: String?
+    public var builtAt: String?
     public var protocolVersion: Int?
     public var serverInstanceId: String?
     public var capabilities: [String]?
@@ -547,6 +549,16 @@ public struct HealthResponse: Codable, Sendable, Equatable {
     public var mockEngine: Bool?
     public var activeRunsCount: Int?
     public var pendingPermissionsCount: Int?
+
+    public var formattedVersion: String? {
+        guard let ver = version?.trimmingCharacters(in: .whitespacesAndNewlines), !ver.isEmpty else {
+            return nil
+        }
+        if let commit = buildCommit?.trimmingCharacters(in: .whitespacesAndNewlines), !commit.isEmpty {
+            return "v\(ver) (\(commit))"
+        }
+        return "v\(ver)"
+    }
 }
 
 public struct ThreadMeta: Codable, Sendable, Equatable {

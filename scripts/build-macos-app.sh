@@ -19,6 +19,12 @@ if [[ -z "$PLUGIN_VERSION" ]]; then
 fi
 VERSION="${AGY_MAC_VERSION:-$PLUGIN_VERSION}"
 ARCH="$(uname -m)"
+GIT_COMMIT="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo 'dev')"
+if [[ "$GIT_COMMIT" != "dev" ]] && [[ -n "$(git -C "$ROOT_DIR" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+  GIT_COMMIT="${GIT_COMMIT}-dirty"
+fi
+BUILD_TIME_SHORT="$(date '+%Y-%m-%d %H:%M')"
+BUILD_TIME="$(date '+%Y-%m-%d %H:%M:%S %Z')"
 
 mkdir -p "$DIST_DIR"
 APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
@@ -70,6 +76,14 @@ cp "$ROOT_DIR/sidecars/client/main.mjs" "$SIDECAR_RES/sidecars/client/main.mjs"
 cp -R "$ROOT_DIR/sidecars/client/server" "$SIDECAR_RES/sidecars/client/server"
 cp -R "$ROOT_DIR/sidecars/client/web" "$SIDECAR_RES/sidecars/client/web"
 cp "$ROOT_DIR/assets/"* "$SIDECAR_RES/assets/"
+node -e "
+const fs = require('fs');
+fs.writeFileSync(process.argv[1], JSON.stringify({
+  version: process.argv[2],
+  commit: process.argv[3],
+  builtAt: process.argv[4],
+}, null, 2) + '\n');
+" "$SIDECAR_RES/build-meta.json" "$VERSION" "$GIT_COMMIT" "$BUILD_TIME_SHORT"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -95,7 +109,11 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key>
   <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>${VERSION}</string>
+  <string>${GIT_COMMIT}</string>
+  <key>AgyGitCommit</key>
+  <string>${GIT_COMMIT}</string>
+  <key>AgyBuildTime</key>
+  <string>${BUILD_TIME_SHORT}</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>
@@ -138,8 +156,9 @@ rm -f "$DMG_PATH"
 hdiutil create -volname "Agy Bot ${VERSION}" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
 
 echo "Done!"
-echo "  App: $APP_BUNDLE"
-echo "  DMG: $DMG_PATH ($(du -h "$DMG_PATH" | awk '{print $1}'))"
+echo "  App:     $APP_BUNDLE"
+echo "  Version: v${VERSION} (${GIT_COMMIT})"
+echo "  DMG:     $DMG_PATH ($(du -h "$DMG_PATH" | awk '{print $1}'))"
 
 if [[ -n "${AGY_MAC_PUBLISH_DIR:-}" ]]; then
   mkdir -p "$AGY_MAC_PUBLISH_DIR"
@@ -150,8 +169,7 @@ if [[ -n "${AGY_MAC_PUBLISH_DIR:-}" ]]; then
 
   DMG_SIZE="$(du -h "$DMG_PATH" | awk '{print $1}')"
   DMG_SHA256="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
-  BUILD_TIME="$(date '+%Y-%m-%d %H:%M:%S %Z')"
-  GIT_REV="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
+  GIT_REV="$GIT_COMMIT"
 
   # Generate lightweight static download index for LAN / Tailscale browser access
   DMG_ROWS=""
@@ -201,7 +219,7 @@ if [[ -n "${AGY_MAC_PUBLISH_DIR:-}" ]]; then
 </head>
 <body>
   <div class="card">
-    <h1>Agy Bot for macOS · v${VERSION}</h1>
+    <h1>Agy Bot for macOS · v${VERSION} <span style="font-size:14px;font-weight:500;color:#64748b;font-family:ui-monospace,Menlo,monospace;">(${GIT_REV})</span></h1>
     <div class="meta">Arch: ${ARCH} · Size: ${DMG_SIZE} · Commit: <code>${GIT_REV}</code> · Built: ${BUILD_TIME}</div>
     <div>
       <a class="btn" href="./${DMG_BASENAME}">Download ${DMG_BASENAME}</a>

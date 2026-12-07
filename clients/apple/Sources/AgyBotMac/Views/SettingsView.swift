@@ -1100,8 +1100,9 @@ struct SettingsView: View {
     // MARK: - 5. About & Versions
 
     private var aboutTab: some View {
-        let clientVersion = resolvedClientAppVersion
-        let sidecarVersion = store.serverHealth?.version.map { "v\($0)" } ?? "—"
+        let clientVersion = AppBuildInfo.displayVersion(fallbackServerVersion: store.serverHealth?.version)
+        let clientBuiltAt = AppBuildInfo.buildTime
+        let sidecarVersion = store.serverHealth?.formattedVersion ?? "—"
         let protocolVersion = store.serverHealth?.protocolVersion.map { "v\($0)" } ?? "—"
         let arch = Self.cpuArchitectureLabel
 
@@ -1111,6 +1112,13 @@ struct SettingsView: View {
                     AgyBrandMarkView(size: 56)
                     Text(store.t(.appName))
                         .font(.system(size: 18, weight: .bold))
+                    Text(clientVersion)
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.primary.opacity(0.06)))
+                        .textSelection(.enabled)
                     Text(store.t(.aboutSubtitle))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
@@ -1118,7 +1126,11 @@ struct SettingsView: View {
                 .padding(.top, 8)
 
                 VStack(spacing: 0) {
-                    aboutInfoRow(store.t(.aboutAppVersion), value: "v\(clientVersion)", monospaced: true)
+                    aboutInfoRow(store.t(.aboutAppVersion), value: clientVersion, monospaced: true)
+                    if let clientBuiltAt {
+                        Divider().padding(.horizontal, 12)
+                        aboutInfoRow(store.t(.aboutBuildTime), value: clientBuiltAt, monospaced: true)
+                    }
                     Divider().padding(.horizontal, 12)
                     aboutInfoRow(store.t(.aboutEngineVersion), value: sidecarVersion, monospaced: true)
                     Divider().padding(.horizontal, 12)
@@ -1277,11 +1289,16 @@ struct SettingsView: View {
     ) -> String {
         var lines = [
             "Agy Bot Diagnostics",
-            "- macOS Client: v\(clientVersion) (\(arch))",
+            "- macOS Client: \(clientVersion) (\(arch))",
+        ]
+        if let builtAt = AppBuildInfo.buildTime {
+            lines.append("- Built: \(builtAt)")
+        }
+        lines.append(contentsOf: [
             "- Sidecar Engine: \(sidecarVersion)",
             "- Mode: \(activeEngineSummaryText)",
             "- Protocol: \(protocolVersion)",
-        ]
+        ])
         if let url = store.activeProfile?.baseURL {
             lines.append("- Endpoint: \(url)")
         }
@@ -1289,14 +1306,6 @@ struct SettingsView: View {
             lines.append("- ACP CLI: \(acpBin)")
         }
         return lines.joined(separator: "\n")
-    }
-
-    private var resolvedClientAppVersion: String {
-        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        let trimmed = (ver ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        if let srvVer = store.serverHealth?.version, !srvVer.isEmpty { return srvVer }
-        return "dev"
     }
 
     private static var cpuArchitectureLabel: String {

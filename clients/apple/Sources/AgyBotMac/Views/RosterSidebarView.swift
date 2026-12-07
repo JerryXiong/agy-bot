@@ -194,6 +194,9 @@ struct RosterSidebarView: View {
 
             // Bottom ACP Engine Status Bar + Diagnostics Popover
             acpStatusFooterBar
+
+            // Subtle Version & Build Commit Strip (click -> Settings > About)
+            versionFooterStrip
         }
         .background(.ultraThinMaterial)
     }
@@ -283,9 +286,50 @@ struct RosterSidebarView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("\(store.t(.settings)) (⌘,)")
+            .help("\(store.t(.settings)) (⌘,) · \(AppBuildInfo.displayVersion(fallbackServerVersion: store.serverHealth?.version))")
             .padding(.trailing, 6)
         }
+    }
+
+    private var versionFooterStrip: some View {
+        let clientLabel = AppBuildInfo.compactBadge(fallbackServerVersion: store.serverHealth?.version)
+        let clientCommit = AppBuildInfo.gitCommit
+        let serverCommit = store.serverHealth?.buildCommit?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let showServerCommit =
+            serverCommit != nil
+            && !(serverCommit ?? "").isEmpty
+            && serverCommit != clientCommit
+
+        return Button {
+            openSettingsTab(.about)
+        } label: {
+            HStack(spacing: 6) {
+                Text(clientLabel)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary.opacity(0.85))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if showServerCommit, let srv = serverCommit {
+                    Text("srv \(srv)")
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.orange.opacity(0.12)))
+                } else if let built = AppBuildInfo.buildTime {
+                    Text(built)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 2)
+            .padding(.bottom, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(store.t(.settingsAbout))
     }
 
     private func openSettingsTab(_ tab: SettingsTab?) {
@@ -308,8 +352,8 @@ struct RosterSidebarView: View {
                 Text(store.t(.acpDiagTitle))
                     .font(.system(size: 12.5, weight: .semibold))
                 Spacer()
-                if let ver = health?.version, !ver.isEmpty {
-                    Text("v\(ver)")
+                if let ver = health?.formattedVersion {
+                    Text(ver)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
@@ -318,6 +362,11 @@ struct RosterSidebarView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
+                diagRow(
+                    store.t(.aboutAppVersion),
+                    value: AppBuildInfo.displayVersion(fallbackServerVersion: health?.version),
+                    monospaced: true
+                )
                 if let badge = originBadgeText {
                     diagRow(
                         store.t(.acpDiagSidecarMode),

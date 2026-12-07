@@ -282,6 +282,7 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case pairingLocalhostWarning
     case aboutSubtitle
     case aboutAppVersion
+    case aboutBuildTime
     case aboutEngineVersion
     case aboutEngineMode
     case aboutProtocolVersion
@@ -551,6 +552,7 @@ public enum L10n {
         .pairingLocalhostWarning: "Using http://127.0.0.1 only works on this Mac. Configure Tailscale Serve or enter a reachable HTTPS URL for remote devices.",
         .aboutSubtitle: "Native macOS Multi-Agent IM Workbench",
         .aboutAppVersion: "macOS Client",
+        .aboutBuildTime: "Built",
         .aboutEngineVersion: "Sidecar Engine",
         .aboutEngineMode: "Active Mode",
         .aboutProtocolVersion: "Protocol",
@@ -819,6 +821,7 @@ public enum L10n {
         .pairingLocalhostWarning: "当前地址为本机 127.0.0.1，其他设备无法直连。请先开启 Tailscale Serve 或填入可访问的 HTTPS 地址。",
         .aboutSubtitle: "原生 macOS 多智能体协同工作台",
         .aboutAppVersion: "客户端版本",
+        .aboutBuildTime: "构建时间",
         .aboutEngineVersion: "引擎版本",
         .aboutEngineMode: "当前模式",
         .aboutProtocolVersion: "协议版本",

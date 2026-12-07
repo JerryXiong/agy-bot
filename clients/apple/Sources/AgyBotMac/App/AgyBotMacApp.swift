@@ -284,6 +284,8 @@ private struct MenuBarContentView: View {
 
         Divider()
 
+        Text("\(store.t(.appName)) \(AppBuildInfo.displayVersion(fallbackServerVersion: store.serverHealth?.version))")
+
         Button("\(store.t(.settings))...") {
             NSApp.activate(ignoringOtherApps: true)
             openSettings()

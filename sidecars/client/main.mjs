@@ -16,6 +16,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createDatabase, normalizeEngineKind, resolveDataDir } from './server/db.mjs';
@@ -76,6 +77,7 @@ const __dirname = path.dirname(__filename);
 const WEB_DIR = path.join(__dirname, 'web');
 const ASSETS_DIR = path.resolve(__dirname, '..', '..', 'assets');
 const PLUGIN_MANIFEST_PATH = path.resolve(__dirname, '..', '..', 'plugin.json');
+const BUILD_META_PATH = path.resolve(__dirname, '..', '..', 'build-meta.json');
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const VALID_NOTIFICATION_SCOPES = new Set(['background_or_other', 'always', 'muted']);
@@ -359,6 +361,8 @@ export async function startServer(opts = {}) {
   const UPLOADS_DIR = path.join(dataDir, 'uploads');
 
   let appVersion = '0.3.2';
+  let appCommit = null;
+  let appBuiltAt = null;
   try {
     const manifestRaw = await fs.readFile(PLUGIN_MANIFEST_PATH, 'utf8');
     const parsedManifest = JSON.parse(manifestRaw);
@@ -367,6 +371,25 @@ export async function startServer(opts = {}) {
     }
   } catch {
     // fallback version
+  }
+  try {
+    const buildMetaRaw = await fs.readFile(BUILD_META_PATH, 'utf8');
+    const parsedMeta = JSON.parse(buildMetaRaw);
+    if (parsedMeta?.commit) appCommit = String(parsedMeta.commit).trim();
+    if (parsedMeta?.builtAt) appBuiltAt = String(parsedMeta.builtAt).trim();
+  } catch {
+    // Fallback to live git rev-parse when running directly inside a git checkout
+    try {
+      const repoRoot = path.resolve(__dirname, '..', '..');
+      const rev = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--short', 'HEAD'], {
+        encoding: 'utf8',
+        timeout: 500,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (rev) appCommit = rev;
+    } catch {
+      // non-git install without build-meta.json
+    }
   }
 
   async function deleteAvatarFileIfManaged(avatarUrl) {
@@ -848,6 +871,8 @@ export async function startServer(opts = {}) {
           sendJson(res, 200, {
             ok: true,
             version: appVersion,
+            buildCommit: appCommit,
+            builtAt: appBuiltAt,
             protocolVersion: PROTOCOL_VERSION,
             serverInstanceId: sseHub.getServerInstanceId(),
             authMode,
@@ -865,6 +890,8 @@ export async function startServer(opts = {}) {
         sendJson(res, 200, {
           ok: true,
           version: appVersion,
+          buildCommit: appCommit,
+          builtAt: appBuiltAt,
           protocolVersion: PROTOCOL_VERSION,
           serverInstanceId: sseHub.getServerInstanceId(),
           capabilities: SERVER_CAPABILITIES,
