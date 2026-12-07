@@ -401,6 +401,8 @@
       `${lead}${stash(`<a class="md-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a>`)}`
     );
 
+    text = text.replace(/<br\s*\/?>/gi, () => stash('<br>'));
+
     text = escapeHtml(text);
     text = text.replace(/\*\*([^*]+?)\*\*/g, '<strong>$1</strong>');
     text = text.replace(/__([^_]+?)__/g, '<strong>$1</strong>');
@@ -411,14 +413,52 @@
   }
 
   function splitTableRow(rowLine) {
-    let trimmed = rowLine.trim();
+    let trimmed = String(rowLine || '').trim();
     if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
-    if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
-    return trimmed.split('|').map((c) => c.trim());
+    if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
+
+    const cells = [];
+    let current = '';
+    let inCode = false;
+
+    for (let idx = 0; idx < trimmed.length; idx += 1) {
+      const ch = trimmed[idx];
+      if (ch === '\\' && !inCode && idx + 1 < trimmed.length && trimmed[idx + 1] === '|') {
+        current += '|';
+        idx += 1;
+        continue;
+      }
+      if (ch === '`') {
+        inCode = !inCode;
+        current += ch;
+        continue;
+      }
+      if (ch === '|' && !inCode) {
+        cells.push(current.trim());
+        current = '';
+        continue;
+      }
+      current += ch;
+    }
+    cells.push(current.trim());
+    return cells;
   }
 
   function isTableSeparator(line) {
-    return /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*(?:\s*:?-{3,}:?\s*)?\|?\s*$/.test(line);
+    const trimmed = String(line || '').trim();
+    if (!trimmed.includes('|') || !trimmed.includes('-')) return false;
+    return /^\s*\|?\s*:?-{1,}:?(?:\s*\|\s*:?-{1,}:?)*\s*\|?\s*$/.test(trimmed);
+  }
+
+  function parseTableAlignments(sepLine) {
+    return splitTableRow(sepLine).map((cell) => {
+      const trimmed = cell.trim();
+      const left = trimmed.startsWith(':');
+      const right = trimmed.endsWith(':');
+      if (left && right) return 'center';
+      if (right) return 'right';
+      return 'left';
+    });
   }
 
   function renderMarkdownSegment(segment) {
@@ -451,20 +491,27 @@
 
       if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
         const headers = splitTableRow(lines[i]);
+        const alignments = parseTableAlignments(lines[i + 1]);
         i += 2;
         const rows = [];
-        while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+        while (i < lines.length) {
+          const rowTrim = lines[i].trim();
+          if (!rowTrim || !rowTrim.includes('|')) break;
+          if (/^(?:#{1,4}\s+|```|>)/.test(rowTrim)) break;
           rows.push(splitTableRow(lines[i]));
           i += 1;
         }
-        const thead = `<thead><tr>${headers.map((h) => `<th>${formatInlineMarkdown(h)}</th>`).join('')}</tr></thead>`;
+        const colCount = Math.max(headers.length, ...rows.map((r) => r.length));
+        const alignAttr = (colIdx) => {
+          const align = alignments[colIdx] || 'left';
+          return align !== 'left' ? ` style="text-align:${align}"` : '';
+        };
+        const thead = `<thead><tr>${Array.from({ length: colCount }, (_, colIdx) => `<th${alignAttr(colIdx)}>${formatInlineMarkdown(headers[colIdx] || '')}</th>`).join('')}</tr></thead>`;
         const tbody = rows.length
           ? `<tbody>${rows
               .map(
                 (r) =>
-                  `<tr>${headers
-                    .map((_, colIdx) => `<td>${formatInlineMarkdown(r[colIdx] || '')}</td>`)
-                    .join('')}</tr>`
+                  `<tr>${Array.from({ length: colCount }, (_, colIdx) => `<td${alignAttr(colIdx)}>${formatInlineMarkdown(r[colIdx] || '')}</td>`).join('')}</tr>`
               )
               .join('')}</tbody>`
           : '';

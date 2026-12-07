@@ -191,6 +191,52 @@ final class AgyBotCoreTests: XCTestCase {
         XCTAssertEqual(cache.localImagePaths(for: "Plain message without paths"), [])
     }
 
+    func testMarkdownParserNormalizesHTMLBreaksAndTightTableBoundaries() {
+        let md = """
+        两套可行方案对比：
+        | 维度 | 方案 A | 方案 B |
+        | :--- | :---: | ---: |
+        | 交通 | TSN <-> SZX<br>地铁 11 号线<br/>步行 5 分钟 | PKX <-> HKG<br />机场巴士 |
+        | 备选 | `a<br>b` 保留 | **加粗** |
+
+        ```markdown
+        无空行代码块内的假表格：
+        | A | B |
+        | --- | --- |
+        | 1 | 2 |
+        ```
+        """
+
+        let blocks = MarkdownBlockParser.parse(md)
+        XCTAssertEqual(blocks.count, 3)
+
+        if case .paragraph(let intro) = blocks[0].kind {
+            XCTAssertEqual(String(intro.characters), "两套可行方案对比：")
+        } else {
+            XCTFail("Expected leading paragraph before tight table")
+        }
+
+        if case .table(let headers, let aligns, let rows) = blocks[1].kind {
+            XCTAssertEqual(headers.map { String($0.characters) }, ["维度", "方案 A", "方案 B"])
+            XCTAssertEqual(aligns, [.leading, .center, .trailing])
+            XCTAssertEqual(rows.count, 2)
+            XCTAssertEqual(String(rows[0][1].characters), "TSN <-> SZX\n地铁 11 号线\n步行 5 分钟")
+            XCTAssertEqual(String(rows[0][2].characters), "PKX <-> HKG\n机场巴士")
+            XCTAssertEqual(String(rows[1][1].characters), "a<br>b 保留")
+            XCTAssertFalse(String(rows[0][1].characters).contains("<br"))
+        } else {
+            XCTFail("Expected parsed GFM table")
+        }
+
+        if case .codeBlock(let lang, let code, _) = blocks[2].kind {
+            XCTAssertEqual(lang, "markdown")
+            XCTAssertTrue(code.contains("| --- | --- |"))
+            XCTAssertFalse(code.contains("\n\n| A | B |"))
+        } else {
+            XCTFail("Expected fenced code block untouched")
+        }
+    }
+
     // MARK: - SSE Frame Parser
 
     func testSSEFrameParserDecodesMultilineAndTypedEvents() {

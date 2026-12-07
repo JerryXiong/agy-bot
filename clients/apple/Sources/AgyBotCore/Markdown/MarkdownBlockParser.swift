@@ -125,12 +125,92 @@ public enum MarkdownBlockParser {
     )
 
     public static func parse(_ raw: String) -> [MarkdownBlock] {
-        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n")
+        let normalized = preprocessTableBoundaries(raw.replacingOccurrences(of: "\r\n", with: "\n"))
         guard !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return []
         }
         let doc = Document(parsing: normalized, options: [.parseBlockDirectives, .parseMinimalDoxygen])
         return convertChildren(Array(doc.children), idPrefix: "b")
+    }
+
+    /// Inserts a blank line before a GFM pipe table when an LLM omits it after a paragraph,
+    /// ensuring cmark-gfm parses the table block instead of merging it into the paragraph.
+    private static func preprocessTableBoundaries(_ text: String) -> String {
+        guard text.contains("|") else { return text }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var out: [String] = []
+        out.reserveCapacity(lines.count + 4)
+        var activeFence: Character?
+        var activeFenceLen = 0
+
+        for i in lines.indices {
+            let line = lines[i]
+            let trimmedLead = line.drop(while: { $0 == " " })
+            let leadSpaces = line.count - trimmedLead.count
+
+            if leadSpaces <= 3, let first = trimmedLead.first, (first == "`" || first == "~") {
+                let runLen = trimmedLead.prefix(while: { $0 == first }).count
+                if runLen >= 3 {
+                    if let fence = activeFence {
+                        if fence == first, runLen >= activeFenceLen,
+                           trimmedLead.dropFirst(runLen).trimmingCharacters(in: .whitespaces).isEmpty {
+                            activeFence = nil
+                            activeFenceLen = 0
+                        }
+                    } else {
+                        activeFence = first
+                        activeFenceLen = runLen
+                    }
+                    out.append(line)
+                    continue
+                }
+            }
+
+            if activeFence == nil,
+               i + 1 < lines.count,
+               isTableHeaderCandidate(line),
+               isTableSeparatorLine(lines[i + 1]),
+               let prev = out.last {
+                let prevTrim = prev.trimmingCharacters(in: .whitespaces)
+                let prevIsBlockPrefix = prevTrim.hasPrefix(">")
+                if !prevTrim.isEmpty && !prevIsBlockPrefix && !isTableSeparatorLine(prev) && !isLikelyTableRow(prev) {
+                    out.append("")
+                }
+            }
+
+            out.append(line)
+        }
+
+        return out.joined(separator: "\n")
+    }
+
+    private static func isTableHeaderCandidate(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        return !trimmed.isEmpty && !trimmed.hasPrefix(">") && trimmed.contains("|")
+    }
+
+    private static func isLikelyTableRow(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        return trimmed.hasPrefix("|") || trimmed.hasSuffix("|")
+    }
+
+    private static func isTableSeparatorLine(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.hasPrefix(">"), trimmed.contains("|"), trimmed.contains("-") else { return false }
+        var body = trimmed
+        if body.hasPrefix("|") { body.removeFirst() }
+        if body.hasSuffix("|") { body.removeLast() }
+        let segments = body.split(separator: "|", omittingEmptySubsequences: false)
+        guard !segments.isEmpty else { return false }
+        for seg in segments {
+            let cell = seg.trimmingCharacters(in: .whitespaces)
+            guard !cell.isEmpty else { return false }
+            var chars = cell[...]
+            if chars.first == ":" { chars.removeFirst() }
+            if chars.last == ":" { chars.removeLast() }
+            guard !chars.isEmpty, chars.allSatisfy({ $0 == "-" }) else { return false }
+        }
+        return true
     }
 
     public static func extractLocalImagePaths(from text: String) -> [String] {
@@ -299,11 +379,21 @@ public enum MarkdownBlockParser {
             return attr
 
         case let html as InlineHTML:
+            if isHTMLBreak(html.rawHTML) {
+                return AttributedString("\n")
+            }
             return AttributedString(html.rawHTML)
 
         default:
             return renderInlines(Array(node.children))
         }
+    }
+
+    private static func isHTMLBreak(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard trimmed.hasPrefix("<br"), trimmed.hasSuffix(">") else { return false }
+        let inner = trimmed.dropFirst(3).dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
+        return inner.isEmpty || inner == "/"
     }
 
     private static func applyIntent(_ intent: InlinePresentationIntent, to attr: inout AttributedString) {

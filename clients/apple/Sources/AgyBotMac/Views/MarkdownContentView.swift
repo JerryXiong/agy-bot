@@ -144,26 +144,92 @@ private struct BlockQuoteCardView: View {
     @State private var isHovering = false
 
     var body: some View {
+        let hasRichNestedBlocks = blocks.contains { block in
+            switch block.kind {
+            case .table, .codeBlock, .thematicBreak:
+                return true
+            default:
+                return false
+            }
+        }
+
         ZStack(alignment: .topTrailing) {
-            SelectableRichTextView(
-                blocks: blocks,
-                renderKey: RichTextRenderKey(
-                    textFingerprint: textFingerprint,
-                    segmentId: segmentId,
+            if hasRichNestedBlocks {
+                let segments = MarkdownSegment.group(blocks)
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(segments) { seg in
+                        switch seg.kind {
+                        case .prose(let proseBlocks):
+                            SelectableRichTextView(
+                                blocks: proseBlocks,
+                                renderKey: RichTextRenderKey(
+                                    textFingerprint: textFingerprint,
+                                    segmentId: "\(segmentId)_\(seg.id)",
+                                    fontSize: fontSize,
+                                    isDark: colorScheme == .dark,
+                                    isUserBubble: isUserBubble,
+                                    isQuote: true
+                                ),
+                                fontSize: fontSize,
+                                colorScheme: colorScheme,
+                                isUserBubble: isUserBubble,
+                                isQuote: true,
+                                hugContentWidth: false
+                            )
+                        case .blockQuote(let nested):
+                            BlockQuoteCardView(
+                                blocks: nested,
+                                textFingerprint: textFingerprint,
+                                segmentId: "\(segmentId)_\(seg.id)",
+                                fontSize: fontSize,
+                                isUserBubble: isUserBubble
+                            )
+                        case .codeBlock(let language, let code, let tokens):
+                            CodeBlockCardView(
+                                language: language,
+                                code: code,
+                                tokens: tokens,
+                                codeFontSize: CGFloat(fontSize.codeSize)
+                            )
+                        case .table(let headers, let alignments, let rows):
+                            MarkdownTableView(
+                                headers: headers,
+                                alignments: alignments,
+                                rows: rows,
+                                fontSize: CGFloat(fontSize.bodySize) - 1
+                            )
+                        case .thematicBreak:
+                            Rectangle()
+                                .fill(AgyTheme.hairline(colorScheme))
+                                .frame(height: 1)
+                                .padding(.vertical, 2)
+                        }
+                    }
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 36)
+                .padding(.vertical, 9)
+            } else {
+                SelectableRichTextView(
+                    blocks: blocks,
+                    renderKey: RichTextRenderKey(
+                        textFingerprint: textFingerprint,
+                        segmentId: segmentId,
+                        fontSize: fontSize,
+                        isDark: colorScheme == .dark,
+                        isUserBubble: isUserBubble,
+                        isQuote: true
+                    ),
                     fontSize: fontSize,
-                    isDark: colorScheme == .dark,
+                    colorScheme: colorScheme,
                     isUserBubble: isUserBubble,
-                    isQuote: true
-                ),
-                fontSize: fontSize,
-                colorScheme: colorScheme,
-                isUserBubble: isUserBubble,
-                isQuote: true,
-                hugContentWidth: false
-            )
-            .padding(.leading, 14)
-            .padding(.trailing, 36)
-            .padding(.vertical, 9)
+                    isQuote: true,
+                    hugContentWidth: false
+                )
+                .padding(.leading, 14)
+                .padding(.trailing, 36)
+                .padding(.vertical, 9)
+            }
 
             Button {
                 let text = MarkdownNSAttributedBuilder.plainText(for: blocks)
@@ -675,7 +741,31 @@ private enum MarkdownNSAttributedBuilder {
                         ]
                     ))
 
-                case .table, .thematicBreak:
+                case .table(let headers, _, let rows):
+                    let headerLine = headers.map { String($0.characters).replacingOccurrences(of: "\n", with: " ") }.joined(separator: " | ")
+                    let rowLines = rows.map { row in
+                        row.map { String($0.characters).replacingOccurrences(of: "\n", with: " ") }.joined(separator: " | ")
+                    }
+                    let tableText = ([headerLine] + rowLines).filter { !$0.isEmpty }.joined(separator: "\n")
+                    if !tableText.isEmpty {
+                        let style = NSMutableParagraphStyle()
+                        style.lineSpacing = 3
+                        if indentLevel > 0 {
+                            let indent = CGFloat(indentLevel) * 18
+                            style.firstLineHeadIndent = indent
+                            style.headIndent = indent
+                        }
+                        out.append(NSAttributedString(
+                            string: tableText,
+                            attributes: [
+                                .font: NSFont.monospacedSystemFont(ofSize: max(10.5, codePt - 0.5), weight: .regular),
+                                .foregroundColor: primary,
+                                .paragraphStyle: style,
+                            ]
+                        ))
+                    }
+
+                case .thematicBreak:
                     break
                 }
             }
@@ -874,47 +964,195 @@ private struct MarkdownTableView: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: true) {
-            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                GridRow {
-                    ForEach(Array(headers.enumerated()), id: \.offset) { col, header in
-                        Text(header)
-                            .font(.system(size: fontSize, weight: .semibold))
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .frame(minWidth: 84, maxWidth: 280, alignment: align(for: col))
-                    }
-                }
-                .background(AgyTheme.codeHeader(colorScheme))
+    private let cellPadH: CGFloat = 10
+    private let headerPadV: CGFloat = 7
+    private let bodyPadV: CGFloat = 6
 
-                ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
-                    Divider().overlay(AgyTheme.hairline(colorScheme))
-                    GridRow {
-                        ForEach(0..<headers.count, id: \.self) { col in
-                            Text(col < row.count ? row[col] : AttributedString())
-                                .font(.system(size: fontSize))
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .frame(minWidth: 84, maxWidth: 280, alignment: align(for: col))
-                        }
-                    }
-                    .background(rowIdx % 2 == 1 ? AgyTheme.elevatedSurface(colorScheme).opacity(0.45) : Color.clear)
+    var body: some View {
+        let colWidths = computeColumnWidths()
+        if colWidths.isEmpty {
+            EmptyView()
+        } else {
+            let content = tableContent(colWidths: colWidths)
+            ViewThatFits(in: .horizontal) {
+                content
+                ScrollView(.horizontal, showsIndicators: true) {
+                    content
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .contextMenu {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(markdownTableText, forType: .string)
+                } label: {
+                    Label("Copy Table", systemImage: "doc.on.doc")
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(AgyTheme.hairline(colorScheme), lineWidth: 0.75)
-            )
         }
     }
 
+    private func tableContent(colWidths: [CGFloat]) -> some View {
+        let colCount = colWidths.count
+        let totalWidth = colWidths.reduce(0, +)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 0) {
+                ForEach(0..<colCount, id: \.self) { col in
+                    tableCell(
+                        col < headers.count ? headers[col] : AttributedString(),
+                        col: col,
+                        width: colWidths[col],
+                        isHeader: true
+                    )
+                }
+            }
+            .background(AgyTheme.codeHeader(colorScheme))
+
+            ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
+                Rectangle()
+                    .fill(AgyTheme.hairline(colorScheme))
+                    .frame(height: 0.75)
+
+                HStack(alignment: .top, spacing: 0) {
+                    ForEach(0..<colCount, id: \.self) { col in
+                        tableCell(
+                            col < row.count ? row[col] : AttributedString(),
+                            col: col,
+                            width: colWidths[col],
+                            isHeader: false
+                        )
+                    }
+                }
+                .background(rowIdx % 2 == 1 ? AgyTheme.elevatedSurface(colorScheme).opacity(0.45) : Color.clear)
+            }
+        }
+        .frame(width: totalWidth, alignment: .leading)
+        .overlay(alignment: .topLeading) {
+            GeometryReader { geo in
+                ForEach(1..<colWidths.count, id: \.self) { idx in
+                    let x = colWidths.prefix(idx).reduce(0, +)
+                    Rectangle()
+                        .fill(AgyTheme.hairline(colorScheme).opacity(0.45))
+                        .frame(width: 0.5, height: geo.size.height)
+                        .offset(x: x)
+                }
+            }
+            .allowsHitTesting(false)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(AgyTheme.hairline(colorScheme), lineWidth: 0.75)
+        )
+    }
+
+    private func tableCell(
+        _ content: AttributedString,
+        col: Int,
+        width: CGFloat,
+        isHeader: Bool
+    ) -> some View {
+        let innerWidth = max(16, width - cellPadH * 2)
+        let displayAttr = content.characters.isEmpty ? AttributedString(" ") : content
+        return Text(displayAttr)
+            .font(.system(size: fontSize, weight: isHeader ? .semibold : .regular))
+            .lineSpacing(2)
+            .multilineTextAlignment(textAlign(for: col))
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .frame(width: innerWidth, alignment: align(for: col))
+            .padding(.horizontal, cellPadH)
+            .padding(.vertical, isHeader ? headerPadV : bodyPadV)
+    }
+
+    /// Computes deterministic per-column widths bounded by `[minColWidth, maxColWidth]` so every cell
+    /// wraps against an explicit width rather than collapsing to single-line height inside horizontal scroll.
+    private func computeColumnWidths() -> [CGFloat] {
+        let colCount = max(headers.count, rows.map(\.count).max() ?? 0)
+        guard colCount > 0 else { return [] }
+
+        let minColWidth: CGFloat = 56
+        let maxColWidth: CGFloat = colCount <= 2 ? 340 : (colCount == 3 ? 280 : 240)
+        var maxNaturalWidths = Array(repeating: minColWidth, count: colCount)
+
+        for col in 0..<headers.count {
+            let w = measureUnwrappedWidth(headers[col], isHeader: true)
+            if w > maxNaturalWidths[col] { maxNaturalWidths[col] = w }
+        }
+        for row in rows {
+            for col in 0..<row.count {
+                let w = measureUnwrappedWidth(row[col], isHeader: false)
+                if w > maxNaturalWidths[col] { maxNaturalWidths[col] = w }
+            }
+        }
+
+        return maxNaturalWidths.map { min(maxColWidth, max(minColWidth, $0)) }
+    }
+
+    private func measureUnwrappedWidth(_ attr: AttributedString, isHeader: Bool) -> CGFloat {
+        guard !attr.characters.isEmpty else { return 0 }
+        let baseFont = NSFont.systemFont(ofSize: fontSize, weight: isHeader ? .semibold : .regular)
+        let codeFont = NSFont.monospacedSystemFont(ofSize: max(10, fontSize - 1), weight: isHeader ? .semibold : .regular)
+        let fm = NSFontManager.shared
+        let nsAttr = NSMutableAttributedString()
+
+        for run in attr.runs {
+            let chunk = String(attr[run.range].characters)
+            guard !chunk.isEmpty else { continue }
+            let intent = run.inlinePresentationIntent ?? []
+            var font = intent.contains(.code) ? codeFont : baseFont
+            if intent.contains(.stronglyEmphasized) {
+                font = fm.convert(font, toHaveTrait: .boldFontMask)
+            }
+            if intent.contains(.emphasized) {
+                font = fm.convert(font, toHaveTrait: .italicFontMask)
+            }
+            nsAttr.append(NSAttributedString(string: chunk, attributes: [.font: font]))
+        }
+
+        let rect = nsAttr.boundingRect(
+            with: NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        )
+        return ceil(rect.width) + cellPadH * 2 + 6
+    }
+
+    private var markdownTableText: String {
+        let colCount = max(headers.count, rows.map(\.count).max() ?? 0)
+        guard colCount > 0 else { return "" }
+        func cellText(_ attr: AttributedString) -> String {
+            String(attr.characters).replacingOccurrences(of: "\n", with: "<br>")
+        }
+        let headerRow = (0..<colCount).map { $0 < headers.count ? cellText(headers[$0]) : "" }
+        let sepRow = (0..<colCount).map { col -> String in
+            switch col < alignments.count ? alignments[col] : .leading {
+            case .center: return ":---:"
+            case .trailing: return "---:"
+            case .leading: return "---"
+            }
+        }
+        var lines = [
+            "| " + headerRow.joined(separator: " | ") + " |",
+            "| " + sepRow.joined(separator: " | ") + " |",
+        ]
+        for row in rows {
+            let cells = (0..<colCount).map { $0 < row.count ? cellText(row[$0]) : "" }
+            lines.append("| " + cells.joined(separator: " | ") + " |")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     private func align(for col: Int) -> Alignment {
+        guard col < alignments.count else { return .topLeading }
+        switch alignments[col] {
+        case .center: return .top
+        case .trailing: return .topTrailing
+        case .leading: return .topLeading
+        }
+    }
+
+    private func textAlign(for col: Int) -> TextAlignment {
         guard col < alignments.count else { return .leading }
         switch alignments[col] {
         case .center: return .center

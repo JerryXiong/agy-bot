@@ -279,3 +279,72 @@ test('plugin manifests and codebase contain zero hardcoded secrets or personal t
   const personalPortAndEnv = `${engineLocalRaw}\n${appJsRaw}\n${readmeRaw}\n${readmeZhRaw}\n${apiDocRaw}\n${apiDocZhRaw}`;
   assert.doesNotMatch(personalPortAndEnv, /8012|OMLX_API_KEY|OMLX_URL/);
 });
+
+test('web/app.js markdown table parser handles <br>, escaped pipes, inline code pipes, and alignments', async () => {
+  const appJs = await fs.readFile(path.join(WEB_DIR, 'app.js'), 'utf8');
+
+  const extractFn = (name) => {
+    const start = appJs.indexOf(`function ${name}(`);
+    assert.ok(start !== -1, `Expected ${name} in web/app.js`);
+    let parenDepth = 0;
+    let bodyStart = -1;
+    for (let i = appJs.indexOf('(', start); i < appJs.length; i += 1) {
+      if (appJs[i] === '(') parenDepth += 1;
+      else if (appJs[i] === ')') {
+        parenDepth -= 1;
+        if (parenDepth === 0) {
+          bodyStart = appJs.indexOf('{', i);
+          break;
+        }
+      }
+    }
+    let depth = 0;
+    for (let i = bodyStart; i < appJs.length; i += 1) {
+      if (appJs[i] === '{') depth += 1;
+      else if (appJs[i] === '}') {
+        depth -= 1;
+        if (depth === 0) return appJs.slice(start, i + 1);
+      }
+    }
+    throw new Error(`Unclosed function ${name}`);
+  };
+
+  const sandbox = {
+    IMAGE_EXT_RE: /\.(?:png|jpe?g|webp|gif|svg|avif)$/i,
+    escapeHtml: (s) =>
+      String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;'),
+    decodeFileUri: (u) => u,
+  };
+  vm.runInNewContext(
+    [
+      extractFn('formatInlineMarkdown'),
+      extractFn('splitTableRow'),
+      extractFn('isTableSeparator'),
+      extractFn('parseTableAlignments'),
+      extractFn('renderMarkdownSegment'),
+      'this.renderMarkdownSegment = renderMarkdownSegment;',
+    ].join('\n'),
+    sandbox
+  );
+
+  const md = [
+    '对比如下：',
+    '| 维度 | 方案 A | 方案 B |',
+    '| :--- | :---: | --: |',
+    '| 交通 | Line 1<br>Line 2<br/>Line 3 | `a|b` and x \\| y |',
+    '| 备注 | `<br>` stays code | <b>raw</b> |',
+  ].join('\n');
+
+  const html = sandbox.renderMarkdownSegment(md);
+  assert.match(html, /<p>对比如下：<\/p>/);
+  assert.match(html, /<th style="text-align:center">方案 A<\/th>/);
+  assert.match(html, /<th style="text-align:right">方案 B<\/th>/);
+  assert.match(html, /<td style="text-align:center">Line 1<br>Line 2<br>Line 3<\/td>/);
+  assert.match(html, /<td style="text-align:right"><code>a\|b<\/code> and x \| y<\/td>/);
+  assert.match(html, /<td style="text-align:center"><code>&lt;br&gt;<\/code> stays code<\/td>/);
+  assert.match(html, /<td style="text-align:right">&lt;b&gt;raw&lt;\/b&gt;<\/td>/);
+});
