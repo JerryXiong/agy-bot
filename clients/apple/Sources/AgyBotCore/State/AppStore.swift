@@ -1743,6 +1743,7 @@ public final class AppStore {
         let isSignificantTransition =
             existing == nil
             || existing?.status != run.status
+            || existing?.botId != run.botId
             || existing?.toolCalls.count != run.toolCalls.count
         let lastCommit = lastRunCommitAt[run.runId] ?? .distantPast
         let minInterval: TimeInterval = 0.20

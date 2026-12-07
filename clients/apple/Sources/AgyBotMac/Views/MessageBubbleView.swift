@@ -161,8 +161,9 @@ struct MessageBubbleView: View {
 
     private var routingTraceCard: some View {
         let steps = message.meta?.steps ?? []
-        let doneCount = steps.filter(\.isDone).count
-        let running = !steps.isEmpty && doneCount < steps.count
+        let finishedCount = steps.filter { $0.isDone || $0.isError }.count
+        let hasError = steps.contains(where: \.isError)
+        let running = !steps.isEmpty && finishedCount < steps.count
         let title = message.meta?.summaryTitle ?? (message.text.isEmpty ? "Chief Delegation" : message.text)
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -173,9 +174,9 @@ struct MessageBubbleView: View {
             } label: {
                 HStack(spacing: 8) {
                     Circle()
-                        .fill(running ? AgyTheme.accent(colorScheme) : Color.green)
+                        .fill(running ? AgyTheme.accent(colorScheme) : (hasError ? Color.orange : Color.green))
                         .frame(width: 7, height: 7)
-                    Text(running ? "\(title) (\(doneCount)/\(steps.count))" : title)
+                    Text(running ? "\(title) (\(finishedCount)/\(steps.count))" : title)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)

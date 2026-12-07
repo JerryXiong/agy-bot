@@ -17,6 +17,7 @@ import {
   buildChiefSystemPrompt,
   buildSpecialistSystemPrompt,
   buildGroupSystemPrompt,
+  buildGroupTurnUserPrompt,
   writeBotPromptFile,
 } from './prompts.mjs';
 import { isAcpAvailable, runAcpTurn, closeAcpClient, getAcpSessionContextUsage } from './engine-acp.mjs';
@@ -98,7 +99,7 @@ function isAbortError(err) {
 export function parseActionBlocks(rawText) {
   const text = String(rawText || '');
   const actions = [];
-  const blockRegex = /<<<ACTION:(CREATE_BOT|DELEGATE)\s*([\s\S]*?)>>>/g;
+  const blockRegex = /<<<ACTION:(CREATE_BOT|DELEGATE|GROUP_DELEGATE)\s*([\s\S]*?)>>>/g;
 
   let match;
   while ((match = blockRegex.exec(text)) !== null) {
@@ -118,6 +119,15 @@ export function parseActionBlocks(rawText) {
     .trim();
 
   return { visibleText, actions };
+}
+
+export function stripStreamingActionTags(rawText) {
+  const text = String(rawText || '');
+  return text
+    .replace(/<<<ACTION:[\s\S]*?>>>/g, '')
+    .replace(/<<<ACTION:[\s\S]*$/g, '')
+    .replace(/<{1,3}$/g, '')
+    .trimEnd();
 }
 
 export function parseCreateBotIntent(text) {
@@ -227,12 +237,14 @@ function pickMockSpecialists(entities, userText) {
   return picked.slice(0, 2);
 }
 
-function parseGroupMentions(entities, group, userText) {
+function resolveGroupMembers(entities, group) {
   const nonGroup = entities.filter((e) => e.kind !== 'group');
   const memberSet = new Set(Array.isArray(group?.members) ? group.members : []);
   const scoped = memberSet.size > 0 ? nonGroup.filter((e) => memberSet.has(e.id)) : nonGroup;
-  const candidates = scoped.length > 0 ? scoped : nonGroup;
+  return scoped.length > 0 ? scoped : nonGroup;
+}
 
+function parseExplicitGroupMentions(candidates, userText) {
   const found = [];
   const seen = new Set();
   const mentionRegex = /@([A-Za-z0-9\u4e00-\u9fa5_-]{1,20})/g;
@@ -250,18 +262,65 @@ function parseGroupMentions(entities, group, userText) {
       found.push(hit);
     }
   }
+  return found;
+}
 
-  if (found.length > 0) return found;
+function pickBestGroupSpecialist(specialists, userText) {
+  if (!Array.isArray(specialists) || specialists.length === 0) return null;
+  const textLower = String(userText || '').toLowerCase();
+  if (!textLower.trim()) return null;
 
-  const defaults = [];
-  const chief = candidates.find((b) => b.id === 'chief');
-  if (chief) defaults.push(chief);
-  const firstSpec = candidates.find((b) => b.id !== 'chief');
-  if (firstSpec) defaults.push(firstSpec);
-  if (defaults.length === 0 && candidates[0]) {
-    defaults.push(candidates[0]);
+  const scored = specialists.map((bot) => {
+    let score = 0;
+    const nameLower = String(bot.name || '').toLowerCase();
+    const idLower = String(bot.id || '').toLowerCase();
+    if (nameLower && textLower.includes(nameLower)) score += 12;
+    if (idLower && textLower.includes(idLower)) score += 10;
+    for (const kw of splitKeywords(bot.keywords)) {
+      if (kw.length >= 2 && textLower.includes(kw.toLowerCase())) {
+        score += 6;
+      }
+    }
+    for (const token of splitKeywords(bot.role)) {
+      if (token.length >= 2 && textLower.includes(token.toLowerCase())) {
+        score += 4;
+      }
+    }
+    return { bot, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored[0]?.score > 0 ? scored[0].bot : null;
+}
+
+function resolveGroupDelegateTasks(rawTasks, groupSpecialists, fallbackBrief) {
+  if (!Array.isArray(rawTasks) || !Array.isArray(groupSpecialists) || groupSpecialists.length === 0) {
+    return [];
   }
-  return defaults;
+  const validTasks = [];
+  const seen = new Set();
+  for (const raw of rawTasks) {
+    if (!raw || typeof raw !== 'object') continue;
+    const key = String(raw.botId || raw.id || raw.name || '').trim();
+    if (!key) continue;
+    const keyLower = key.toLowerCase();
+    const target = groupSpecialists.find(
+      (b) =>
+        b.id === key ||
+        b.id.toLowerCase() === keyLower ||
+        String(b.name || '').toLowerCase() === keyLower ||
+        String(b.short || '').toLowerCase() === keyLower
+    );
+    if (target && !seen.has(target.id)) {
+      seen.add(target.id);
+      validTasks.push({
+        bot: target,
+        brief: String(raw.brief || fallbackBrief || '').trim(),
+      });
+      if (validTasks.length >= 3) break;
+    }
+  }
+  return validTasks;
 }
 
 function generateMockSpecialistReply(bot, briefOrQuestion, lang = 'en') {
@@ -460,6 +519,15 @@ export function createOrchestrator({
     }
     if (!isShuttingDown) {
       broadcastEntity(bot.id);
+    }
+  }
+
+  function persistGroupBotConversationId(groupId, botId, conversationId) {
+    if (!groupId || !botId || !conversationId) return;
+    try {
+      db.setGroupBotConversationId?.(groupId, botId, conversationId);
+    } catch (err) {
+      if (!isClosedDbError(err)) throw err;
     }
   }
 
@@ -680,7 +748,11 @@ export function createOrchestrator({
     return `Official agy ACP binary was not detected. Make sure Antigravity CLI (agy) is installed and signed in, or switch "${bot.name}" to a Local OpenAI-compatible model in Settings/Routing.`;
   }
 
-  async function buildPromptWithAttachments(baseText, attachments = [], { engine = 'acp', lang = 'en' } = {}) {
+  async function buildPromptWithAttachments(
+    baseText,
+    attachments = [],
+    { engine = 'acp', lang = 'en', routerMode = false } = {}
+  ) {
     if (!Array.isArray(attachments) || attachments.length === 0) {
       return baseText;
     }
@@ -718,18 +790,32 @@ export function createOrchestrator({
       (att) =>
         `- ${att.name} (${att.mimeType || 'file'}, ${Number(att.size || 0)} bytes): ${att.path}`
     );
-    const header = isZh
-      ? '[用户上传的本地附件]（请按需直接调用 read_file 查看以下绝对路径的图片或文件内容）：'
-      : '[Attached Local Files] (call read_file on these absolute paths to inspect images or documents as needed):';
+    const header = routerMode
+      ? isZh
+        ? '[用户上传的本地附件]（若文字已足以判断派给哪位专员，请勿调用 read_file，直接输出 GROUP_DELEGATE，附件会自动转交目标专员；仅当无文字线索或你亲自作答时才读取）：'
+        : '[Attached Local Files] (if text already identifies the right specialist, do NOT call read_file—emit GROUP_DELEGATE immediately and attachments will be forwarded to them; only read if routing is ambiguous or you answer directly):'
+      : isZh
+        ? '[用户上传的本地附件]（请按需直接调用 read_file 查看以下绝对路径的图片或文件内容）：'
+        : '[Attached Local Files] (call read_file on these absolute paths to inspect images or documents as needed):';
     return `${baseText}\n\n${header}\n${lines.join('\n')}`;
   }
 
-  async function invokeLiveEngine({ run = null, bot, systemPrompt, history = [], userPrompt, signal, onProgress }) {
+  async function invokeLiveEngine({
+    run = null,
+    bot,
+    systemPrompt,
+    history = [],
+    userPrompt,
+    signal,
+    onProgress,
+    persistConversationId = null,
+    routerMode = false,
+  }) {
     const engine = normalizeEngineKind(bot?.engine);
     const lang = getActiveLang();
     const effectiveUserPrompt =
       run?.attachments?.length
-        ? await buildPromptWithAttachments(userPrompt, run.attachments, { engine, lang })
+        ? await buildPromptWithAttachments(userPrompt, run.attachments, { engine, lang, routerMode })
         : userPrompt;
 
     if (engine === 'local') {
@@ -767,6 +853,11 @@ export function createOrchestrator({
       throw new EngineUnavailableError(formatAcpUnavailableMessage(bot, lang));
     }
 
+    const saveConversationId =
+      typeof persistConversationId === 'function'
+        ? persistConversationId
+        : (cid) => persistBotConversationId(bot, cid);
+
     let res;
     try {
       res = await runAcpTurn({
@@ -787,11 +878,11 @@ export function createOrchestrator({
         signal,
       });
     } catch (err) {
-      persistBotConversationId(bot, err?.partialProgress?.conversationId);
+      saveConversationId(err?.partialProgress?.conversationId);
       throw err;
     }
 
-    persistBotConversationId(bot, res?.conversationId);
+    saveConversationId(res?.conversationId);
 
     return {
       text: String(res?.text || '').trim(),
@@ -1307,7 +1398,7 @@ export function createOrchestrator({
             thinking: prog?.thinking || '',
             steps: prog?.steps || [],
             usage: prog?.usage || null,
-            partialText: prog?.partialText || '',
+            partialText: stripStreamingActionTags(prog?.partialText || ''),
             model: prog?.model || chief.model,
           });
         },
@@ -1452,25 +1543,188 @@ export function createOrchestrator({
     );
   }
 
+  async function executeGroupMemberTurn({
+    run,
+    group,
+    responder,
+    groupMembers,
+    entities,
+    userText,
+    dispatchBrief = '',
+    signal,
+    lang,
+  }) {
+    const isZh = lang === 'zh';
+    const turnStartedAt = Date.now();
+    run.botId = responder.id;
+    run.botName = responder.name;
+    run.label = isZh
+      ? `${responder.name} 正在 ${group.name} 发言...`
+      : `${responder.name} replying in ${group.name}...`;
+    broadcastRunStatus(run, {
+      status: 'running',
+      botId: responder.id,
+      botName: responder.name,
+      label: run.label,
+      thinking: '',
+      steps: [],
+      toolCalls: [],
+      partialText: '',
+    });
+
+    let replyText = '';
+    let responderReasoning = null;
+    let hadError = false;
+
+    if (mockEngine) {
+      await sleep(75, signal);
+      replyText = generateMockGroupReply(responder, group, dispatchBrief || userText, lang);
+    } else {
+      const entityMap = new Map(entities.map((e) => [e.id, e]));
+      const recentMessages = getTurnHistory(group.id, run, 12)
+        .filter((m) => m.type !== 'routing_trace')
+        .map((m) => ({
+          ...m,
+          senderName: m.senderId ? entityMap.get(m.senderId)?.name || m.senderId : isZh ? '用户' : 'User',
+        }));
+
+      const engine = normalizeEngineKind(responder.engine);
+      const systemPrompt = buildGroupSystemPrompt(group, responder, recentMessages, lang, {
+        members: groupMembers,
+        dispatchBrief,
+        mode: 'responder',
+      });
+
+      const groupConvId =
+        engine === 'acp' ? db.getGroupBotConversationId?.(group.id, responder.id) || null : null;
+      const scopedBot =
+        engine === 'acp'
+          ? {
+              ...responder,
+              id: `${group.id}::${responder.id}`,
+              agyConversationId: groupConvId,
+            }
+          : responder;
+
+      const turnUserPrompt =
+        engine === 'acp'
+          ? buildGroupTurnUserPrompt({
+              group,
+              responderBot: responder,
+              recentMessages,
+              userText,
+              members: groupMembers,
+              dispatchBrief,
+              mode: 'responder',
+              lang,
+            })
+          : userText;
+
+      try {
+        const res = await invokeLiveEngine({
+          run,
+          bot: scopedBot,
+          systemPrompt,
+          history: [],
+          userPrompt: turnUserPrompt,
+          signal,
+          persistConversationId: (cid) => persistGroupBotConversationId(group.id, responder.id, cid),
+          onProgress: (prog) => {
+            const isTool = prog?.status === 'tool_use' || Boolean(prog?.toolCalls?.length);
+            broadcastRunStatus(run, {
+              status: isTool ? 'tool_calling' : 'streaming',
+              botId: responder.id,
+              botName: responder.name,
+              label: buildProgressLabel(responder.name, prog, lang),
+              toolCalls: prog?.toolCalls || [],
+              thinking: prog?.thinking || '',
+              steps: prog?.steps || [],
+              usage: prog?.usage || null,
+              partialText: stripStreamingActionTags(prog?.partialText || ''),
+              model: prog?.model || responder.model,
+            });
+          },
+        });
+        replyText =
+          parseActionBlocks(res.text).visibleText ||
+          (isZh ? `${responder.name} 已收到。` : `${responder.name} noted.`);
+        responderReasoning = buildReasoningMeta(res, turnStartedAt);
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+        hadError = true;
+        replyText =
+          err instanceof EngineUnavailableError
+            ? err.message
+            : `${responder.name} error: ${err?.message || String(err)}`;
+      }
+    }
+
+    if (signal.aborted) {
+      return { ok: false, aborted: true, replyText: '' };
+    }
+
+    emitMessage(
+      {
+        threadId: group.id,
+        role: 'bot',
+        senderId: responder.id,
+        type: 'text',
+        text: replyText,
+        meta: {
+          ...(hadError ? { error: true } : {}),
+          ...(responderReasoning ? { reasoning: responderReasoning } : {}),
+        },
+      },
+      {
+        incrementUnread: true,
+        updatePreview: true,
+        previewOverride: `${responder.name}: ${previewText(replyText, 44)}`,
+      }
+    );
+
+    return { ok: !hadError, aborted: false, replyText };
+  }
+
   async function runGroupTurn(run, group, userText, signal) {
     const lang = getActiveLang();
     const isZh = lang === 'zh';
     const entities = db.listEntities();
-    const responders = parseGroupMentions(entities, group, userText);
+    const groupMembers = resolveGroupMembers(entities, group);
+    if (groupMembers.length === 0) return;
 
-    for (const responder of responders) {
-      if (signal.aborted) break;
+    const explicitMentions = parseExplicitGroupMentions(groupMembers, userText);
+    if (explicitMentions.length > 0) {
+      for (const responder of explicitMentions) {
+        if (signal.aborted) break;
+        await executeGroupMemberTurn({
+          run,
+          group,
+          responder,
+          groupMembers,
+          entities,
+          userText,
+          signal,
+          lang,
+        });
+      }
+      return;
+    }
 
+    const chief = groupMembers.find((m) => m.id === 'chief' || m.kind === 'chief') || null;
+    const groupSpecialists = groupMembers.filter((m) => m.id !== 'chief' && m.kind !== 'chief');
+
+    // No @mention and Chief + >=1 specialist exist in the group: Chief acts as Group Dispatcher
+    if (chief && groupSpecialists.length > 0) {
       const turnStartedAt = Date.now();
-      run.botId = responder.id;
-      run.botName = responder.name;
+      run.botId = chief.id;
+      run.botName = chief.name;
       run.label = isZh
-        ? `${responder.name} 正在 ${group.name} 发言...`
-        : `${responder.name} replying in ${group.name}...`;
+        ? `${chief.name} 正在评估群内分工...`
+        : `${chief.name} routing in ${group.name}...`;
       broadcastRunStatus(run, {
         status: 'running',
-        botId: responder.id,
-        botName: responder.name,
+        botId: chief.id,
+        botName: chief.name,
         label: run.label,
         thinking: '',
         steps: [],
@@ -1478,70 +1732,225 @@ export function createOrchestrator({
         partialText: '',
       });
 
-      let replyText = '';
-      let responderReasoning = null;
+      let rawReply = '';
+      let chiefRes = null;
+
       if (mockEngine) {
-        await sleep(75, signal);
-        replyText = generateMockGroupReply(responder, group, userText, lang);
+        await sleep(60, signal);
+        const matched = pickBestGroupSpecialist(groupSpecialists, userText);
+        if (matched) {
+          rawReply = `<<<ACTION:GROUP_DELEGATE ${JSON.stringify({
+            tasks: [{ botId: matched.id, brief: userText }],
+          })}>>>`;
+        } else {
+          rawReply = generateMockGroupReply(chief, group, userText, lang);
+        }
       } else {
         const entityMap = new Map(entities.map((e) => [e.id, e]));
-        const recentMessages = getTurnHistory(group.id, run, 12).map((m) => ({
-          ...m,
-          senderName: m.senderId ? entityMap.get(m.senderId)?.name || m.senderId : (isZh ? '用户' : 'User'),
-        }));
-        const systemPrompt = buildGroupSystemPrompt(group, responder, recentMessages, lang);
+        const recentMessages = getTurnHistory(group.id, run, 12)
+          .filter((m) => m.type !== 'routing_trace')
+          .map((m) => ({
+            ...m,
+            senderName: m.senderId ? entityMap.get(m.senderId)?.name || m.senderId : isZh ? '用户' : 'User',
+          }));
+
+        const systemPrompt = buildGroupSystemPrompt(group, chief, recentMessages, lang, {
+          members: groupMembers,
+          mode: 'chief_router',
+        });
+        const turnUserPrompt = buildGroupTurnUserPrompt({
+          group,
+          responderBot: chief,
+          recentMessages,
+          userText,
+          members: groupMembers,
+          mode: 'chief_router',
+          lang,
+        });
+        const chiefGroupConvId = db.getGroupBotConversationId?.(group.id, chief.id) || null;
+        const scopedChief = {
+          ...chief,
+          id: `${group.id}::${chief.id}`,
+          agyConversationId: chiefGroupConvId,
+        };
+
         try {
-          const res = await invokeLiveEngine({
+          chiefRes = await invokeLiveEngine({
             run,
-            bot: responder,
+            bot: scopedChief,
             systemPrompt,
             history: [],
-            userPrompt: userText,
+            userPrompt: turnUserPrompt,
             signal,
+            routerMode: true,
+            persistConversationId: (cid) => persistGroupBotConversationId(group.id, chief.id, cid),
             onProgress: (prog) => {
               const isTool = prog?.status === 'tool_use' || Boolean(prog?.toolCalls?.length);
               broadcastRunStatus(run, {
                 status: isTool ? 'tool_calling' : 'streaming',
-                botId: responder.id,
-                botName: responder.name,
-                label: buildProgressLabel(responder.name, prog, lang),
+                botId: chief.id,
+                botName: chief.name,
+                label: buildProgressLabel(chief.name, prog, lang),
                 toolCalls: prog?.toolCalls || [],
                 thinking: prog?.thinking || '',
                 steps: prog?.steps || [],
                 usage: prog?.usage || null,
-                partialText: prog?.partialText || '',
-                model: prog?.model || responder.model,
+                partialText: stripStreamingActionTags(prog?.partialText || ''),
+                model: prog?.model || chief.model,
               });
             },
           });
-          replyText = parseActionBlocks(res.text).visibleText || (isZh ? `${responder.name} 已收到。` : `${responder.name} noted.`);
-          responderReasoning = buildReasoningMeta(res, turnStartedAt);
+          rawReply = chiefRes.text;
         } catch (err) {
           if (isAbortError(err)) throw err;
-          replyText =
+          const errMsg =
             err instanceof EngineUnavailableError
               ? err.message
-              : `${responder.name} error: ${err?.message || String(err)}`;
+              : `${chief.name} error: ${err?.message || String(err)}`;
+          emitMessage(
+            {
+              threadId: group.id,
+              role: 'bot',
+              senderId: chief.id,
+              type: 'text',
+              text: errMsg,
+              meta: { error: true },
+            },
+            {
+              incrementUnread: true,
+              updatePreview: true,
+              previewOverride: `${chief.name}: ${previewText(errMsg, 44)}`,
+            }
+          );
+          return;
         }
       }
 
-      if (signal.aborted) break;
+      if (signal.aborted) return;
 
+      const { visibleText, actions } = parseActionBlocks(rawReply);
+      const delegateAction =
+        actions.find((a) => a.type === 'GROUP_DELEGATE') ||
+        actions.find((a) => a.type === 'DELEGATE');
+      const validTasks = delegateAction
+        ? resolveGroupDelegateTasks(
+            delegateAction.payload?.tasks || delegateAction.payload?.targets,
+            groupSpecialists,
+            userText
+          )
+        : [];
+
+      if (validTasks.length > 0) {
+        const botNames = validTasks.map((t) => t.bot.name);
+        const summaryTitle = isZh
+          ? `已派发给 ${botNames.join(' + ')}`
+          : `Dispatched to ${botNames.join(' + ')}`;
+        const traceSteps = [
+          {
+            botId: chief.id,
+            label: isZh
+              ? `${chief.name} 路由判定 → ${botNames.join('、')}`
+              : `${chief.name} routed -> ${botNames.join(', ')}`,
+            done: true,
+          },
+          ...validTasks.map((t) => ({
+            botId: t.bot.id,
+            label: isZh
+              ? `${t.bot.name}：${previewText(t.brief || userText, 56)}`
+              : `${t.bot.name}: ${previewText(t.brief || userText, 56)}`,
+            done: false,
+          })),
+        ];
+        const traceMeta = {
+          summaryTitle,
+          open: false,
+          steps: traceSteps,
+        };
+
+        const { message: traceMsg } = emitMessage(
+          {
+            threadId: group.id,
+            role: 'bot',
+            senderId: chief.id,
+            type: 'routing_trace',
+            text: summaryTitle,
+            meta: traceMeta,
+          },
+          { incrementUnread: false, updatePreview: false }
+        );
+
+        const updateTrace = () => {
+          const updated = db.updateMessage(traceMsg.id, {
+            meta: { ...traceMeta, steps: traceSteps.map((s) => ({ ...s })) },
+          });
+          sseHub.broadcast('message_updated', {
+            threadId: group.id,
+            message: updated || { ...traceMsg, meta: traceMeta },
+          });
+        };
+
+        for (let idx = 0; idx < validTasks.length; idx += 1) {
+          if (signal.aborted) break;
+          const task = validTasks[idx];
+          const outcome = await executeGroupMemberTurn({
+            run,
+            group,
+            responder: task.bot,
+            groupMembers,
+            entities,
+            userText,
+            dispatchBrief: task.brief,
+            signal,
+            lang,
+          });
+          if (signal.aborted) break;
+          traceSteps[idx + 1].done = true;
+          if (!outcome.ok) {
+            traceSteps[idx + 1].error = true;
+          }
+          updateTrace();
+        }
+        return;
+      }
+
+      // Chief chose to answer directly (no specialist matched or executive decision)
+      const chiefReply = visibleText || (isZh ? `${chief.name} 已收到。` : `${chief.name} noted.`);
+      const chiefReasoning = chiefRes ? buildReasoningMeta(chiefRes, turnStartedAt) : null;
       emitMessage(
         {
           threadId: group.id,
           role: 'bot',
-          senderId: responder.id,
+          senderId: chief.id,
           type: 'text',
-          text: replyText,
-          meta: responderReasoning ? { reasoning: responderReasoning } : {},
+          text: chiefReply,
+          meta: chiefReasoning ? { reasoning: chiefReasoning } : {},
         },
         {
           incrementUnread: true,
           updatePreview: true,
-          previewOverride: `${responder.name}: ${previewText(replyText, 44)}`,
+          previewOverride: `${chief.name}: ${previewText(chiefReply, 44)}`,
         }
       );
+      return;
+    }
+
+    // No @mention and either no Chief in group or only 1 member: pick single best specialist
+    const soleResponder =
+      groupMembers.length === 1
+        ? groupMembers[0]
+        : pickBestGroupSpecialist(groupMembers, userText) || groupMembers[0];
+
+    if (soleResponder && !signal.aborted) {
+      await executeGroupMemberTurn({
+        run,
+        group,
+        responder: soleResponder,
+        groupMembers,
+        entities,
+        userText,
+        signal,
+        lang,
+      });
     }
   }
 

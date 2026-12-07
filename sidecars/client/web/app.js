@@ -2869,7 +2869,9 @@
           : Array.isArray(msg.steps)
             ? msg.steps
             : [];
-        const doneCount = steps.filter((s) => s.done || s.status === 'done' || s.status === 'completed').length;
+        const doneCount = steps.filter(
+          (s) => s.done || s.error || s.status === 'done' || s.status === 'completed' || s.status === 'error' || s.status === 'failed'
+        ).length;
         const running = steps.length > 0 && doneCount < steps.length;
         const msgKey = String(msg.id ?? msg.createdAt ?? meta.summaryTitle ?? 'trace');
         const defaultOpen = meta.open !== undefined ? Boolean(meta.open) : running;

@@ -301,6 +301,15 @@ export function createDatabase(dataDir = resolveDataDir()) {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS group_bot_sessions (
+      group_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      bot_id TEXT NOT NULL,
+      agy_conversation_id TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (group_id, session_id, bot_id)
+    );
   `);
 
   const botCols = db.prepare('PRAGMA table_info(bots)').all();
@@ -855,6 +864,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
     try {
       stmtDeleteThreadMessages.run(existing.id);
       stmtDeleteBotSessions.run(existing.id);
+      db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ? OR bot_id = ?').run(existing.id, existing.id);
       const res = stmtDeleteBot.run(existing.id);
 
       if (existing.kind !== 'group') {
@@ -1232,6 +1242,10 @@ export function createDatabase(dataDir = resolveDataDir()) {
         new Date().toISOString(),
         activeSess.id
       );
+      db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ? AND session_id = ?').run(
+        String(id),
+        activeSess.id
+      );
     }
     return getEntity(id);
   }
@@ -1243,6 +1257,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
     try {
       const clearedSeq = nextSyncSeq();
       db.prepare('DELETE FROM messages WHERE thread_id = ? AND session_id = ?').run(tid, activeSess.id);
+      db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ? AND session_id = ?').run(tid, activeSess.id);
       stmtResetConversation.run(tid);
       db.prepare("UPDATE bot_sessions SET agy_conversation_id = NULL, title = '', context_used = 0, updated_at = ? WHERE id = ?").run(
         new Date().toISOString(),
@@ -1257,6 +1272,53 @@ export function createDatabase(dataDir = resolveDataDir()) {
       throw err;
     }
     return getEntity(tid);
+  }
+
+  function getGroupBotConversationId(groupId, botId) {
+    const gid = String(groupId || '').trim();
+    const bid = String(botId || '').trim();
+    if (!gid || !bid) return null;
+    const activeSess = ensureActiveSession(gid);
+    if (!activeSess?.id) return null;
+    const row = db
+      .prepare('SELECT agy_conversation_id FROM group_bot_sessions WHERE group_id = ? AND session_id = ? AND bot_id = ?')
+      .get(gid, activeSess.id, bid);
+    return row?.agy_conversation_id || null;
+  }
+
+  function setGroupBotConversationId(groupId, botId, conversationId) {
+    const gid = String(groupId || '').trim();
+    const bid = String(botId || '').trim();
+    if (!gid || !bid) return null;
+    const activeSess = ensureActiveSession(gid);
+    if (!activeSess?.id) return null;
+    const cleanCid = conversationId ? String(conversationId).trim() : '';
+    if (!cleanCid) {
+      db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ? AND session_id = ? AND bot_id = ?').run(
+        gid,
+        activeSess.id,
+        bid
+      );
+      return null;
+    }
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO group_bot_sessions (group_id, session_id, bot_id, agy_conversation_id, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(group_id, session_id, bot_id) DO UPDATE SET
+        agy_conversation_id = excluded.agy_conversation_id,
+        updated_at = excluded.updated_at
+    `).run(gid, activeSess.id, bid, cleanCid, nowIso);
+    return cleanCid;
+  }
+
+  function clearGroupBotSessions(groupId, sessionId = null) {
+    const gid = String(groupId || '').trim();
+    if (!gid) return 0;
+    const info = sessionId
+      ? db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ? AND session_id = ?').run(gid, String(sessionId))
+      : db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ?').run(gid);
+    return Number(info?.changes || 0);
   }
 
   function rowToBotSession(row) {
@@ -1437,6 +1499,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
     db.exec('BEGIN');
     try {
       db.prepare('DELETE FROM messages WHERE thread_id = ? AND session_id = ?').run(tid, sid);
+      db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ? AND session_id = ?').run(tid, sid);
       db.prepare('DELETE FROM bot_sessions WHERE id = ?').run(sid);
       db.exec('COMMIT');
       return { deleted: true };
@@ -1691,6 +1754,9 @@ export function createDatabase(dataDir = resolveDataDir()) {
     markRead,
     resetBotConversation,
     clearThreadMessages,
+    getGroupBotConversationId,
+    setGroupBotConversationId,
+    clearGroupBotSessions,
     listBotSessions,
     createNewBotSession,
     activateBotSession,

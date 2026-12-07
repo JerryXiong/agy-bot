@@ -21,10 +21,16 @@ import {
   writeBotPromptFile,
 } from '../server/prompts.mjs';
 import { createDatabase, normalizeEngineKind, resolveDataDir } from '../server/db.mjs';
-import { createOrchestrator, parseActionBlocks, parseCreateBotIntent } from '../server/orchestrator.mjs';
+import {
+  createOrchestrator,
+  parseActionBlocks,
+  parseCreateBotIntent,
+  stripStreamingActionTags,
+} from '../server/orchestrator.mjs';
 import { startServer } from '../main.mjs';
 import {
   buildAcpChildEnv,
+  closeAcpClient,
   createAcpClient,
   mapAcpModelId,
   normalizeAcpProxyConfig,
@@ -2901,5 +2907,225 @@ test('db.mjs resolveDataDir defaults to ~/.agy-bot/data and migrates legacy plug
     if (prevOverride === undefined) delete process.env.AGY_BOT_DATA_DIR;
     else process.env.AGY_BOT_DATA_DIR = prevOverride;
     await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('orchestrator.mjs isolates group ACP sessions from 1-on-1 DMs, injects group history into prompts, and routes via Chief dispatch status card', async () => {
+  // Verify streaming action tag stripping & GROUP_DELEGATE parsing first
+  assert.equal(
+    stripStreamingActionTags('Hello <<<ACTION:GROUP_DELEGATE {"tasks":[{"botId":"b1"}]'),
+    'Hello'
+  );
+  assert.equal(stripStreamingActionTags('<<<ACTION:GROUP_DELEGATE {"tasks":[]}>>>'), '');
+  assert.equal(stripStreamingActionTags('Draft <<'), 'Draft');
+  const parsedGroupAct = parseActionBlocks(
+    '<<<ACTION:GROUP_DELEGATE {"tasks":[{"botId":"bot_travel","brief":"Plan HK hotel"}]}>>>'
+  );
+  assert.equal(parsedGroupAct.visibleText, '');
+  assert.equal(parsedGroupAct.actions.length, 1);
+  assert.equal(parsedGroupAct.actions[0].type, 'GROUP_DELEGATE');
+
+  const tmpDir = await createTempDir('agy-bot-group-routing-');
+  const mockAcpBin = path.join(tmpDir, 'mock-acp-group.mjs');
+  const logFile = path.join(tmpDir, 'acp-group.jsonl');
+
+  await fs.writeFile(
+    mockAcpBin,
+    `import fs from 'node:fs';
+const logPath = ${JSON.stringify(logFile)};
+const record = (obj) => fs.appendFileSync(logPath, JSON.stringify(obj) + '\\n');
+let buf = '';
+let seq = 0;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+
+process.stdin.on('data', (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    record(msg);
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === 'session/new') {
+      seq += 1;
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'grp-sess-' + seq } });
+    } else if (msg.method === 'session/resume' || msg.method === 'session/load') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params?.sessionId } });
+    } else if (msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/prompt') {
+      const sid = msg.params?.sessionId;
+      const text = String(msg.params?.prompt?.[0]?.text || '');
+      const latest = text.split('[用户最新消息]').pop() || text;
+      let reply = 'ok:' + sid;
+      if (text.includes('[群聊调度上下文') && latest.includes('香港住哪')) {
+        reply = '<<<ACTION:GROUP_DELEGATE {"tasks":[{"botId":"bot_travel","brief":"结合航班截图和汇丰进度推荐香港高性价比安全住宿"}]}>>>';
+      } else if (text.includes('[群聊调度上下文') && latest.includes('帮我拍个板')) {
+        reply = '综合来看直接周三去周五回最稳。';
+      } else if (text.includes('你的身份：内容官')) {
+        reply = '内容官收到汇丰参考编号 ND7RQ55G，属在港线上激活通道。';
+      } else if (text.includes('你的身份：行程官')) {
+        reply = '行程官建议优先东涌福朋喜来登或诺富特东荟城，离机场近且方便次日早班机。';
+      }
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } } },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    }
+  }
+});
+`
+  );
+
+  const prevBin = process.env.AGY_BOT_ACP_BIN;
+  const prevArgs = process.env.AGY_BOT_ACP_ARGS;
+  let db = null;
+  let orch = null;
+
+  try {
+    await closeAcpClient();
+    process.env.AGY_BOT_ACP_BIN = process.execPath;
+    process.env.AGY_BOT_ACP_ARGS = JSON.stringify([mockAcpBin]);
+
+    db = createDatabase(tmpDir);
+    db.setSetting('ui_lang', 'zh');
+    db.updateBot('chief', { agyConversationId: 'dm-chief-sess' });
+    db.createBot({
+      id: 'bot_content',
+      name: '内容官',
+      role: '自媒体内容推荐',
+      keywords: '内容官, 自媒体, 推特',
+      engine: 'acp',
+      model: 'gemini-4-hydrogen-high',
+      agyConversationId: 'dm-content-sess',
+    });
+    db.createBot({
+      id: 'bot_travel',
+      name: '行程官',
+      role: '负责日程管理',
+      keywords: '行程官, 机票, 酒店, 住宿',
+      engine: 'acp',
+      model: 'gemini-4-hydrogen-high',
+      agyConversationId: 'dm-travel-sess',
+    });
+    // Reproduce exact member ordering where 内容官 is listed BEFORE Chief and 行程官
+    const grp = db.createGroup({
+      id: 'grp_hk',
+      name: '香港之行',
+      members: ['bot_content', 'chief', 'bot_travel'],
+    });
+
+    const sseEvents = [];
+    orch = createOrchestrator({
+      db,
+      dataDir: tmpDir,
+      sseHub: { broadcast: (event, data) => sseEvents.push({ event, data }) },
+      mockEngine: false,
+    });
+
+    const waitForRunDone = async (runId) => {
+      for (let i = 0; i < 150; i += 1) {
+        if (sseEvents.some((e) => e.event === 'run_status' && e.data?.runId === runId && e.data?.status === 'done')) {
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      throw new Error(`Timed out waiting for run ${runId}`);
+    };
+
+    // 1. Explicit @内容官: only 内容官 replies, using an isolated group session (NOT dm-content-sess)
+    const r1 = orch.handleUserMessage(grp.id, '@内容官 汇丰参考编号 ND7RQ55G 怎么激活？', { lang: 'zh' });
+    await waitForRunDone(r1.runId);
+
+    const msgsAfter1 = db.getMessages(grp.id);
+    const botMsgs1 = msgsAfter1.filter((m) => m.role === 'bot');
+    assert.equal(botMsgs1.length, 1);
+    assert.equal(botMsgs1[0].senderId, 'bot_content');
+    assert.equal(db.getEntity('bot_content').agyConversationId, 'dm-content-sess');
+    const contentGrpSess = db.getGroupBotConversationId(grp.id, 'bot_content');
+    assert.ok(contentGrpSess && contentGrpSess !== 'dm-content-sess');
+
+    // 2. Unmentioned message: Chief evaluates & delegates to 行程官 via routing_trace card ONLY (no duplicate Chief text, no 内容官!)
+    const r2 = orch.handleUserMessage(grp.id, '我在香港住哪比较合适，性价比高的，安全的。', { lang: 'zh' });
+    await waitForRunDone(r2.runId);
+
+    const msgsAfter2 = db.getMessages(grp.id).slice(msgsAfter1.length);
+    const botMsgs2 = msgsAfter2.filter((m) => m.role === 'bot');
+    assert.equal(botMsgs2.length, 2, 'Should emit exactly 1 routing_trace card + 1 specialist reply');
+    assert.equal(botMsgs2[0].type, 'routing_trace');
+    assert.equal(botMsgs2[0].senderId, 'chief');
+    assert.equal(botMsgs2[0].meta?.summaryTitle, '已派发给 行程官');
+    assert.equal(botMsgs2[0].meta?.steps?.every((s) => s.done), true);
+    assert.equal(botMsgs2[1].type, 'text');
+    assert.equal(botMsgs2[1].senderId, 'bot_travel');
+    assert.match(botMsgs2[1].text, /行程官建议/);
+
+    // Verify zero Chief prose message and zero 内容官 message on Turn 2
+    assert.equal(botMsgs2.some((m) => m.senderId === 'chief' && m.type === 'text'), false);
+    assert.equal(botMsgs2.some((m) => m.senderId === 'bot_content'), false);
+
+    // Verify all 1-on-1 DM sessions remain strictly untouched while group sessions are stored separately
+    assert.equal(db.getEntity('chief').agyConversationId, 'dm-chief-sess');
+    assert.equal(db.getEntity('bot_travel').agyConversationId, 'dm-travel-sess');
+    assert.ok(db.getGroupBotConversationId(grp.id, 'chief') && db.getGroupBotConversationId(grp.id, 'chief') !== 'dm-chief-sess');
+    assert.ok(db.getGroupBotConversationId(grp.id, 'bot_travel') && db.getGroupBotConversationId(grp.id, 'bot_travel') !== 'dm-travel-sess');
+
+    // Verify ACP session/prompt payloads actually carried group history (including earlier @内容官 ND7RQ55G)
+    const rawLog = (await fs.readFile(logFile, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    const prompts = rawLog.filter((m) => m.method === 'session/prompt').map((m) => String(m.params?.prompt?.[0]?.text || ''));
+    const chiefRouterPrompt = prompts.find((p) => p.includes('[群聊调度上下文') && p.includes('香港住哪'));
+    const travelPrompt = prompts.find((p) => p.includes('你的身份：行程官'));
+    assert.ok(chiefRouterPrompt && chiefRouterPrompt.includes('ND7RQ55G'), 'Chief router must see earlier @内容官 group message');
+    assert.ok(travelPrompt && travelPrompt.includes('ND7RQ55G'), 'Delegated 行程官 must see earlier group history');
+    assert.ok(travelPrompt && travelPrompt.includes('首席派单要求：结合航班截图和汇丰进度推荐香港高性价比安全住宿'));
+
+    // Verify raw <<<ACTION:GROUP_DELEGATE>>> was never leaked into run_status partialText
+    const leakedStatus = sseEvents.some(
+      (e) => e.event === 'run_status' && String(e.data?.partialText || '').includes('<<<ACTION:')
+    );
+    assert.equal(leakedStatus, false);
+
+    // 3. Unmentioned executive question: Chief answers directly with ZERO extra specialist dragged in
+    const countBefore3 = db.getMessages(grp.id).length;
+    const r3 = orch.handleUserMessage(grp.id, '整体你帮我拍个板吧', { lang: 'zh' });
+    await waitForRunDone(r3.runId);
+    const botMsgs3 = db.getMessages(grp.id).slice(countBefore3).filter((m) => m.role === 'bot');
+    assert.equal(botMsgs3.length, 1);
+    assert.equal(botMsgs3[0].senderId, 'chief');
+    assert.equal(botMsgs3[0].type, 'text');
+    assert.match(botMsgs3[0].text, /周三去周五回/);
+
+    // 4. Clearing group thread clears isolated group_bot_sessions without touching 1-on-1 DM sessions
+    orch.clearThread(grp.id);
+    assert.equal(db.getGroupBotConversationId(grp.id, 'chief'), null);
+    assert.equal(db.getGroupBotConversationId(grp.id, 'bot_travel'), null);
+    assert.equal(db.getEntity('chief').agyConversationId, 'dm-chief-sess');
+    assert.equal(db.getEntity('bot_travel').agyConversationId, 'dm-travel-sess');
+
+    // 5. Group without Chief picks ONLY the single best-matched specialist (never 2 overlapping replies)
+    const noChiefGrp = db.createGroup({
+      id: 'grp_no_chief',
+      name: '专员群',
+      members: ['bot_content', 'bot_travel'],
+    });
+    const r4 = orch.handleUserMessage(noChiefGrp.id, '帮我选一家香港酒店', { lang: 'zh' });
+    await waitForRunDone(r4.runId);
+    const noChiefBotMsgs = db.getMessages(noChiefGrp.id).filter((m) => m.role === 'bot');
+    assert.equal(noChiefBotMsgs.length, 1);
+    assert.equal(noChiefBotMsgs[0].senderId, 'bot_travel');
+  } finally {
+    await orch?.shutdown?.();
+    await closeAcpClient();
+    try { db?.close?.(); } catch {}
+    if (prevBin === undefined) delete process.env.AGY_BOT_ACP_BIN;
+    else process.env.AGY_BOT_ACP_BIN = prevBin;
+    if (prevArgs === undefined) delete process.env.AGY_BOT_ACP_ARGS;
+    else process.env.AGY_BOT_ACP_ARGS = prevArgs;
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
