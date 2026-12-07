@@ -3,6 +3,11 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Optional local (gitignored) overrides, e.g. AGY_MAC_PUBLISH_DIR for local Nginx/LAN distribution
+if [[ -f "$ROOT_DIR/scripts/build-macos.local.env" ]]; then
+  # shellcheck disable=SC1091
+  source "$ROOT_DIR/scripts/build-macos.local.env"
+fi
 APPLE_DIR="$ROOT_DIR/clients/apple"
 DIST_DIR="$ROOT_DIR/dist"
 APP_NAME="AgyBot"
@@ -135,3 +140,80 @@ hdiutil create -volname "Agy Bot ${VERSION}" -srcfolder "$DMG_STAGE" -ov -format
 echo "Done!"
 echo "  App: $APP_BUNDLE"
 echo "  DMG: $DMG_PATH ($(du -h "$DMG_PATH" | awk '{print $1}'))"
+
+if [[ -n "${AGY_MAC_PUBLISH_DIR:-}" ]]; then
+  mkdir -p "$AGY_MAC_PUBLISH_DIR"
+  DMG_BASENAME="$(basename "$DMG_PATH")"
+  LATEST_BASENAME="${APP_NAME}-latest-${ARCH}.dmg"
+  cp -f "$DMG_PATH" "$AGY_MAC_PUBLISH_DIR/$DMG_BASENAME"
+  cp -f "$DMG_PATH" "$AGY_MAC_PUBLISH_DIR/$LATEST_BASENAME"
+
+  DMG_SIZE="$(du -h "$DMG_PATH" | awk '{print $1}')"
+  DMG_SHA256="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
+  BUILD_TIME="$(date '+%Y-%m-%d %H:%M:%S %Z')"
+  GIT_REV="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
+
+  # Generate lightweight static download index for LAN / Tailscale browser access
+  DMG_ROWS=""
+  while IFS= read -r fname; do
+    [[ -z "$fname" ]] && continue
+    fsize="$(du -h "$AGY_MAC_PUBLISH_DIR/$fname" | awk '{print $1}')"
+    fmtime="$(stat -f '%Sm' -t '%Y-%m-%d %H:%M' "$AGY_MAC_PUBLISH_DIR/$fname" 2>/dev/null || echo '')"
+    DMG_ROWS="${DMG_ROWS}<li><a href=\"./${fname}\">${fname}</a> <span>${fsize} · ${fmtime}</span></li>"
+  done < <(ls -1t "$AGY_MAC_PUBLISH_DIR"/*.dmg 2>/dev/null | xargs -n1 basename)
+
+  cat > "$AGY_MAC_PUBLISH_DIR/index.html" <<HTML
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agy Bot macOS Downloads</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; max-width: 640px; margin: 48px auto; padding: 0 20px; color: #0f172a; background: #f8fafc; line-height: 1.5; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 22px 24px; box-shadow: 0 2px 10px rgba(15,23,42,.04); margin-bottom: 18px; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  .meta { font-size: 13px; color: #64748b; margin-bottom: 16px; }
+  .btn { display: inline-block; background: #2563eb; color: #fff; text-decoration: none; font-weight: 600; padding: 10px 18px; border-radius: 9px; font-size: 14px; }
+  .btn:hover { background: #1d4ed8; }
+  .btn-sec { background: #f1f5f9; color: #0f172a; margin-left: 8px; }
+  .btn-sec:hover { background: #e2e8f0; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 10px 12px; border-radius: 8px; font-size: 12px; overflow-x: auto; }
+  .sha { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #64748b; word-break: break-all; margin-top: 10px; }
+  ul { list-style: none; padding: 0; margin: 8px 0 0; }
+  li { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid #f1f5f9; font-size: 13px; }
+  li:last-child { border-bottom: none; }
+  li a { color: #2563eb; text-decoration: none; font-family: ui-monospace, Menlo, monospace; }
+  li span { color: #64748b; font-size: 12px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Agy Bot for macOS · v${VERSION}</h1>
+    <div class="meta">Arch: ${ARCH} · Size: ${DMG_SIZE} · Commit: <code>${GIT_REV}</code> · Built: ${BUILD_TIME}</div>
+    <div>
+      <a class="btn" href="./${DMG_BASENAME}">Download ${DMG_BASENAME}</a>
+      <a class="btn btn-sec" href="./${LATEST_BASENAME}">Latest Link</a>
+    </div>
+    <div class="sha">SHA-256: ${DMG_SHA256}</div>
+  </div>
+  <div class="card">
+    <strong>First-time install on another Mac (ad-hoc signed):</strong>
+    <pre>xattr -cr /Applications/AgyBot.app &amp;&amp; open /Applications/AgyBot.app</pre>
+    <strong>All Builds</strong>
+    <ul>${DMG_ROWS}</ul>
+  </div>
+</body>
+</html>
+HTML
+
+  echo "Published to: $AGY_MAC_PUBLISH_DIR"
+  echo "  File:   $AGY_MAC_PUBLISH_DIR/$DMG_BASENAME"
+  echo "  Latest: $AGY_MAC_PUBLISH_DIR/$LATEST_BASENAME"
+  if [[ -n "${AGY_MAC_PUBLISH_URL:-}" ]]; then
+    echo "  LAN URL:       ${AGY_MAC_PUBLISH_URL}"
+  fi
+  if [[ -n "${AGY_MAC_PUBLISH_TAILSCALE_URL:-}" ]]; then
+    echo "  Tailscale URL: ${AGY_MAC_PUBLISH_TAILSCALE_URL}"
+  fi
+fi

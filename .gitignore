@@ -12,3 +12,4 @@ clients/apple/.build/
 clients/apple/.swiftpm/
 *.app
 *.dmg
+*.local.env
