@@ -53,7 +53,19 @@ Zero external npm dependencies. Built with pure Node.js ESM (`node:sqlite` WAL p
 
 ## Installation
 
-### Option 1: Git Clone Directly into Antigravity Plugins (Recommended)
+### Native macOS Desktop App (macOS 14+ Apple Silicon, Recommended)
+
+Download `AgyBot-v*.dmg` from [GitHub Releases](https://github.com/JerryXiong/agy-bot/releases/latest) (or build from source via `bash scripts/build-macos-app.sh`) and drag **`AgyBot.app`** into **`/Applications`**.
+
+- **Standalone or Shared Engine**: `AgyBot.app` bundles the full Sidecar engine out of the box (no Antigravity IDE plugin required). If the `v0.3.2+` Antigravity plugin is already running on `:8790`, the app automatically shares it without spawning a duplicate process.
+- **First Launch / Overwrite Install (macOS Gatekeeper)**: Because the open-source DMG is ad-hoc signed (`codesign --sign -`, not Apple-notarized), macOS may display *"Apple could not verify 'AgyBot' is free of malware"* after downloading via a browser. Click **Done** (do **not** click Move to Trash), then run once in Terminal:
+  ```bash
+  xattr -cr /Applications/AgyBot.app && open /Applications/AgyBot.app
+  ```
+  *(Alternatively: **System Settings → Privacy & Security → Open Anyway**.)*
+- **Remote Pairing & Engine Settings**: Open **Settings (`⌘,`) → Pairing** on your host Mac to generate a QR code / 12-character code (`agybot://pair?...`) for another Mac over Tailscale HTTPS, and use **Settings → Models** to check Gemini ACP status or configure local/custom OpenAI-compatible endpoints.
+
+### Option 1: Git Clone Directly into Antigravity Plugins (IDE Aux Pane)
 
 Clone the repository directly into your Antigravity global plugins directory (supports one-command `git pull` upgrades later):
 
@@ -90,26 +102,20 @@ agy plugin validate ~/.gemini/config/plugins/agy-bot --strict
 
 Enable **Agy Bot** in Antigravity Customizations (or ask the Antigravity agent `"Open Agy Bot"`). The panel docks in the Aux Pane and also runs as a full standalone window at `http://127.0.0.1:8790`.
 
-## Updating (Preserving Your Data)
+## Updating & Migrating from `v0.2.x` (Preserving Your Data)
 
-Plugin code (`~/.gemini/config/plugins/agy-bot/`) and user data (`~/.gemini/antigravity/sidecar_data/agy-bot/client/data/` — containing `agy-bot.db`, `avatars/`, `uploads/`, and `prompts/`) are stored in separate directories. SQLite schema migrations run automatically on startup.
+Starting in **`v0.3.2`**, persistent user data (`agy-bot.db`, `avatars/`, `uploads/`, and `prompts/`) lives in an independent user-owned directory: **`~/.agy-bot/data/`** — uninstalling or reinstalling the Antigravity plugin will no longer delete your bots or chat history.
 
-- **Installed via `git clone` (recommended)**:
+- **Migrating from `v0.2.x` Plugin (Zero Data Loss)**:
+  > **Important**: Always install and launch `v0.3.2+` (either `AgyBot.app` or an in-place plugin update) **before** uninstalling your old `v0.2.x` plugin. On first boot, `v0.3.2` automatically copies `~/.gemini/antigravity/sidecar_data/agy-bot/client/data/` into `~/.agy-bot/data/`. Uninstalling the legacy plugin first causes Antigravity to delete the old sandbox data directory.
+  - **Switching to Standalone macOS App**: Open `AgyBot.app` first → confirm your bots/chats appear (auto-migrated to `~/.agy-bot/data/`) → uninstall the legacy `v0.2.x` plugin → click **Re-check :8790** (or restart `AgyBot.app`).
+  - **Keeping IDE Plugin + macOS App**: Upgrade the plugin in-place (`git pull` or extract `.zip` over `~/.gemini/config/plugins/agy-bot`), click **Restart**, then open `AgyBot.app` to share `:8790`.
+- **Installed via `git clone`**:
   ```bash
   cd ~/.gemini/config/plugins/agy-bot && git pull
   ```
   Then click **Restart** in the Agy Bot header. Your bots, chat history, avatars, and local LLM settings stay intact.
 - **Installed via Release `.zip`**: Extract the new release archive directly over `~/.gemini/config/plugins/agy-bot/` (`unzip -o agy-bot-v*.zip -d ~/.gemini/config/plugins/agy-bot`), then click **Restart**.
-- **Reinstalling via `agy plugin uninstall` + `install`**: Back up your data folder before uninstalling (stop the sidecar first so SQLite WAL flushes cleanly):
-  ```bash
-  cp -a ~/.gemini/antigravity/sidecar_data/agy-bot/client/data /tmp/agy-bot-data-backup
-  agy plugin uninstall agy-bot
-  agy plugin install /path/to/agy-bot
-  # Restore if uninstall cleared sidecar data:
-  mkdir -p ~/.gemini/antigravity/sidecar_data/agy-bot/client
-  cp -a /tmp/agy-bot-data-backup ~/.gemini/antigravity/sidecar_data/agy-bot/client/data
-  rm -rf /tmp/agy-bot-data-backup
-  ```
 
 ## Local OpenAI-Compatible Models
 
@@ -122,10 +128,10 @@ Plugin code (`~/.gemini/config/plugins/agy-bot/`) and user data (`~/.gemini/anti
 
 </details>
 
-1. Create or select any specialist bot, then open **Settings / Routing** in the top-right header (Chief stays on Official ACP).
-2. Under **Local OpenAI Endpoint Config**, click a preset (**oMLX :8000**, **LM Studio :1234**, **Ollama :11434**, or **Custom OpenAI API**), adjust the port/URL if needed, and optionally enter an API key.
-3. Click **Save & Test Connection** to discover loaded chat models live.
-4. Switch any specialist bot's engine between **Official Antigravity ACP (Cloud)** and **Local OpenAI-Compatible API**.
+1. In the **macOS App**, open **Settings (`⌘,`) → Models** (or in the Web UI, select a specialist bot and open **Settings / Routing** in the top-right header; Chief stays on Official ACP).
+2. Choose a preset (**oMLX :8000**, **LM Studio :1234**, **Ollama :11434**, or **Custom OpenAI API** for any local or remote `https://.../v1` OpenAI-compatible provider), adjust the Base URL if needed, and optionally enter an API key.
+3. Click **Save & Test** to discover available chat models live.
+4. Switch any specialist bot's engine between **Official Antigravity ACP (Cloud)** and **OpenAI-Compatible API**.
 
 You can also override defaults via environment variables (`LOCAL_LLM_URL`, `LOCAL_LLM_API_KEY`, `AGY_BOT_ACP_BIN`, `AGY_BOT_STANDALONE_PORT`, `AGY_BOT_ALLOWED_HOSTS`, `AGY_BOT_UPSTREAM_PROXY`).
 

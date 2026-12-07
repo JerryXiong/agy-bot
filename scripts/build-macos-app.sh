@@ -162,6 +162,13 @@ if [[ -n "${AGY_MAC_PUBLISH_DIR:-}" ]]; then
     DMG_ROWS="${DMG_ROWS}<li><a href=\"./${fname}\">${fname}</a> <span>${fsize} · ${fmtime}</span></li>"
   done < <(ls -1t "$AGY_MAC_PUBLISH_DIR"/*.dmg 2>/dev/null | xargs -n1 basename)
 
+  CURL_UPDATE_SECTION=""
+  if [[ -n "${AGY_MAC_PUBLISH_URL:-}" ]]; then
+    CLEAN_BASE_URL="${AGY_MAC_PUBLISH_URL%/}"
+    CURL_CMD="curl -fsSL ${CLEAN_BASE_URL}/${LATEST_BASENAME} -o /tmp/AgyBot.dmg &amp;&amp; hdiutil attach /tmp/AgyBot.dmg -nobrowse -quiet -mountpoint /tmp/agy_mnt &amp;&amp; osascript -e 'tell application \"AgyBot\" to quit' 2&gt;/dev/null; rm -rf /Applications/AgyBot.app &amp;&amp; cp -R /tmp/agy_mnt/AgyBot.app /Applications/ &amp;&amp; hdiutil detach /tmp/agy_mnt -quiet &amp;&amp; rm -f /tmp/AgyBot.dmg &amp;&amp; open /Applications/AgyBot.app"
+    CURL_UPDATE_SECTION="<div class=\"cmd-head\"><strong>Zero-Quarantine 1-Line Update (curl, skips Gatekeeper prompt):</strong><button class=\"copy-btn\" onclick=\"copyCode('cmd-curl', this)\">Copy</button></div><pre id=\"cmd-curl\">${CURL_CMD}</pre>"
+  fi
+
   cat > "$AGY_MAC_PUBLISH_DIR/index.html" <<HTML
 <!doctype html>
 <html lang="en">
@@ -170,7 +177,7 @@ if [[ -n "${AGY_MAC_PUBLISH_DIR:-}" ]]; then
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Agy Bot macOS Downloads</title>
 <style>
-  body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; max-width: 640px; margin: 48px auto; padding: 0 20px; color: #0f172a; background: #f8fafc; line-height: 1.5; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; max-width: 680px; margin: 44px auto; padding: 0 20px; color: #0f172a; background: #f8fafc; line-height: 1.5; }
   .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 22px 24px; box-shadow: 0 2px 10px rgba(15,23,42,.04); margin-bottom: 18px; }
   h1 { font-size: 20px; margin: 0 0 6px; }
   .meta { font-size: 13px; color: #64748b; margin-bottom: 16px; }
@@ -178,7 +185,12 @@ if [[ -n "${AGY_MAC_PUBLISH_DIR:-}" ]]; then
   .btn:hover { background: #1d4ed8; }
   .btn-sec { background: #f1f5f9; color: #0f172a; margin-left: 8px; }
   .btn-sec:hover { background: #e2e8f0; }
-  pre { background: #0f172a; color: #e2e8f0; padding: 10px 12px; border-radius: 8px; font-size: 12px; overflow-x: auto; }
+  .cmd-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; font-size: 13.5px; }
+  .cmd-head:first-child { margin-top: 0; }
+  .copy-btn { border: 1px solid #cbd5e1; background: #f8fafc; color: #0f172a; border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer; font-weight: 500; }
+  .copy-btn:hover { background: #e2e8f0; }
+  .hint { font-size: 12px; color: #64748b; margin: 4px 0 10px; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 10px 12px; border-radius: 8px; font-size: 12px; overflow-x: auto; margin: 6px 0 12px; }
   .sha { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #64748b; word-break: break-all; margin-top: 10px; }
   ul { list-style: none; padding: 0; margin: 8px 0 0; }
   li { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid #f1f5f9; font-size: 13px; }
@@ -198,11 +210,27 @@ if [[ -n "${AGY_MAC_PUBLISH_DIR:-}" ]]; then
     <div class="sha">SHA-256: ${DMG_SHA256}</div>
   </div>
   <div class="card">
-    <strong>First-time install on another Mac (ad-hoc signed):</strong>
-    <pre>xattr -cr /Applications/AgyBot.app &amp;&amp; open /Applications/AgyBot.app</pre>
+    <div class="cmd-head">
+      <strong>Browser DMG Install / Overwrite (clear macOS Gatekeeper quarantine):</strong>
+      <button class="copy-btn" onclick="copyCode('cmd-xattr', this)">Copy</button>
+    </div>
+    <pre id="cmd-xattr">xattr -cr /Applications/AgyBot.app &amp;&amp; open /Applications/AgyBot.app</pre>
+    <div class="hint">If macOS shows "Apple could not verify AgyBot", click <b>Done</b> (not Move to Trash) and run the command above once — or allow via System Settings &rarr; Privacy &amp; Security &rarr; Open Anyway.</div>
+    ${CURL_UPDATE_SECTION}
     <strong>All Builds</strong>
     <ul>${DMG_ROWS}</ul>
   </div>
+<script>
+function copyCode(id, btn) {
+  const txt = document.getElementById(id)?.textContent || '';
+  if (!txt) return;
+  navigator.clipboard.writeText(txt).then(() => {
+    const prev = btn.textContent;
+    btn.textContent = 'Copied';
+    setTimeout(() => { btn.textContent = prev; }, 1400);
+  });
+}
+</script>
 </body>
 </html>
 HTML

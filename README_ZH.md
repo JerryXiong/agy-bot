@@ -53,7 +53,19 @@
 
 ## 安装方法
 
-### 方式一：直接克隆到 Antigravity 插件目录（推荐）
+### 原生 macOS 桌面客户端（macOS 14+ Apple Silicon，推荐）
+
+前往 [GitHub Releases](https://github.com/JerryXiong/agy-bot/releases/latest) 下载 `AgyBot-v*.dmg`（或本地源码执行 `bash scripts/build-macos-app.sh` 自行构建），将 **`AgyBot.app`** 拖入 **`/Applications`**。
+
+- **独立运行 / 插件共用**：客户端内置完整 Sidecar 引擎（`:8790`），**不再强制依赖 Antigravity IDE 插件**；如果本机已安装 `v0.3.2+` 插件，会自动探测并复用 `:8790`，零重复进程。
+- **首次打开或浏览器覆盖安装放行（macOS Gatekeeper）**：由于开源版 DMG 采用本地 ad-hoc 签名（未做 Apple 公证），通过浏览器下载后首次启动或覆盖安装时，macOS 可能提示 *“Apple 无法验证 AgyBot 是否包含恶意软件”*。请点击 **完成（Done）**（切勿点移到废纸篓），然后在终端执行一次：
+  ```bash
+  xattr -cr /Applications/AgyBot.app && open /Applications/AgyBot.app
+  ```
+  *（也可前往 **系统设置 → 隐私与安全性** 底部点击 **仍要打开**。）*
+- **远程配对与引擎配置**：在宿主机客户端打开 **设置（`⌘,`）→ 远程配对** 一键生成二维码/12 位配对码供其他 Mac 通过 Tailscale HTTPS 接入；在 **设置 → 模型与引擎** 可查看本机 Gemini ACP 连接状态，并配置 oMLX / LM Studio / Ollama 或任意自定义 OpenAI 兼容 API。
+
+### 方式一：直接克隆到 Antigravity 插件目录（IDE 侧边栏）
 
 将仓库直接克隆到 Antigravity 全局插件目录（后续升级可直接一行 `git pull`）：
 
@@ -90,26 +102,20 @@ agy plugin validate ~/.gemini/config/plugins/agy-bot --strict
 
 之后在 Antigravity 插件设置中启用 **Agy Bot**（或在对话中让 Agent 打开 Agy Bot）即可停靠右侧边栏使用，同时在 `http://127.0.0.1:8790` 提供完整双栏大窗体验。
 
-## 无损升级（保留数据库与头像）
+## 无损升级与 `v0.2.x` 老用户迁移（保留数据库与头像）
 
-插件代码目录（`~/.gemini/config/plugins/agy-bot/`）与用户数据目录（`~/.gemini/antigravity/sidecar_data/agy-bot/client/data/`，内含 `agy-bot.db`、`avatars/`、`uploads/`、`prompts/`）相互隔离，且启动时自动兼容迁移旧版表结构。
+从 **`v0.3.2`** 起，所有用户数据（`agy-bot.db`、`avatars/`、`uploads/`、`prompts/`）永久迁出插件沙盒，统一存放在独立的 **`~/.agy-bot/data/`** 目录，今后卸载或重装 Antigravity 插件都不会再丢失数据。
 
-- **通过 `git clone` 安装（最推荐）**：
+- **从 `v0.2.x` 旧插件迁移（零数据丢失）**：
+  > **重要红线**：请务必**先安装并打开一次 `v0.3.2+`（Mac 客户端或原地升级插件）**，确认历史专员与聊天记录已出现后，再卸载旧版插件！首次启动时 `v0.3.2` 会自动把旧沙盒数据（`~/.gemini/antigravity/sidecar_data/agy-bot/client/data/`）无损拷贝到 `~/.agy-bot/data/`；若先卸载旧插件，Antigravity 会清空旧沙盒目录。
+  - **纯切换至 Mac 客户端**：先装并打开 `AgyBot.app` → 确认专员与历史记录完整（已自动迁至 `~/.agy-bot/data/`）→ 卸载旧版 `v0.2.x` 插件 → 点击顶部提示条的「重新检测 :8790」（或重启客户端）。
+  - **继续保留 IDE 插件 + 搭配 Mac 客户端**：先原地升级插件（`git pull` 或解压新版 `.zip` 覆盖 `~/.gemini/config/plugins/agy-bot`）并点击 **重启**，再打开 `AgyBot.app` 自动共享 `:8790`。
+- **通过 `git clone` 安装**：
   ```bash
   cd ~/.gemini/config/plugins/agy-bot && git pull
   ```
   拉取完成后在面板右上角点一下 **重启**，所有 Bot、聊天记录、自定义头像与本地模型配置均自动保留。
 - **通过 Release `.zip` 安装**：直接将新版压缩包解压覆盖到 `~/.gemini/config/plugins/agy-bot/`（`unzip -o agy-bot-v*.zip -d ~/.gemini/config/plugins/agy-bot`），随后点击 **重启** 即可。
-- **通过 `agy plugin uninstall` + `install` 重装**：先备份数据目录再卸载（建议先关闭/停止 sidecar 确保 SQLite WAL 落盘）：
-  ```bash
-  cp -a ~/.gemini/antigravity/sidecar_data/agy-bot/client/data /tmp/agy-bot-data-backup
-  agy plugin uninstall agy-bot
-  agy plugin install /path/to/agy-bot
-  # 若卸载清理了数据目录，将备份恢复回原位：
-  mkdir -p ~/.gemini/antigravity/sidecar_data/agy-bot/client
-  cp -a /tmp/agy-bot-data-backup ~/.gemini/antigravity/sidecar_data/agy-bot/client/data
-  rm -rf /tmp/agy-bot-data-backup
-  ```
 
 ## 本机 OpenAI 兼容模型配置
 
@@ -122,10 +128,10 @@ agy plugin validate ~/.gemini/config/plugins/agy-bot --strict
 
 </details>
 
-1. 新建或选中任意专员 Bot，点击右上角 **档案/路由** 打开侧边抽屉（首席执行官默认锁定使用官方 ACP）。
-2. 在 **本机 OpenAI 兼容端点配置** 区域点击快捷预设（**oMLX :8000**、**LM Studio :1234**、**Ollama :11434** 或 **Custom OpenAI API**），按需修改端口或填写可选 API Key。
-3. 点击 **保存并测试连通** 自动探测已加载的本地对话模型。
-4. 随后可为任意专员单独切换引擎（官方 ACP 云端 vs 本机 OpenAI 兼容端点）。
+1. 在 **macOS 客户端**打开 **设置（`⌘,`）→ 模型与引擎**（或在 Web 端选中任意专员 Bot 后点右上角 **档案/路由**；首席执行官默认锁定使用官方 ACP）。
+2. 在 **OpenAI 兼容模型**区域点击快捷预设（**oMLX :8000**、**LM Studio :1234**、**Ollama :11434** 或 **Custom OpenAI API**，支持本机推理服务与任意远程 `https://.../v1` OpenAI 兼容接口），按需修改地址并填写 API Key。
+3. 点击 **保存并测试连接** 自动探测可用模型列表。
+4. 随后可为任意专员单独切换引擎（官方 ACP 云端 vs OpenAI 兼容接口）。
 
 也支持环境变量覆盖：`LOCAL_LLM_URL`、`LOCAL_LLM_API_KEY`、`AGY_BOT_ACP_BIN`、`AGY_BOT_STANDALONE_PORT`、`AGY_BOT_ALLOWED_HOSTS`、`AGY_BOT_UPSTREAM_PROXY`。
 
