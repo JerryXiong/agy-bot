@@ -266,3 +266,73 @@ test('plugin manifests and codebase contain zero hardcoded secrets or personal t
   const personalPortAndEnv = `${engineLocalRaw}\n${appJsRaw}\n${readmeRaw}\n${readmeZhRaw}`;
   assert.doesNotMatch(personalPortAndEnv, /8012|OMLX_API_KEY|OMLX_URL/);
 });
+
+test('renderMarkdownSegment uses unified block classification and always terminates on edge-case lines', async () => {
+  const appJs = await fs.readFile(path.join(WEB_DIR, 'app.js'), 'utf8');
+  const start = appJs.indexOf('  function formatInlineMarkdown(rawLine) {');
+  const end = appJs.indexOf('\n  function formatTodayDivider(', start);
+  assert.ok(start !== -1 && end !== -1, 'markdown parser block must be extractable');
+
+  const fnCode = appJs.slice(start, end);
+  const sandbox = {
+    IMAGE_EXT_RE: /\.(png|jpe?g|webp|gif|svg|avif)$/i,
+    decodeFileUri: (s) => s.replace(/^file:\/\//, ''),
+    escapeHtml: (s) =>
+      String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;'),
+  };
+  vm.runInNewContext(`${fnCode}\nthis.formatMessageText = formatMessageText;`, sandbox);
+
+  // Empty ordered/unordered list items that previously triggered an infinite loop
+  const olHtml = sandbox.formatMessageText('1. first\n8. \n9. next');
+  assert.match(olHtml, /<ol class="md-list md-ol"><li class="">first<\/li><li class=""><\/li><li class="">next<\/li><\/ol>/);
+
+  const ulHtml = sandbox.formatMessageText('- \n  *   \n• item');
+  assert.match(ulHtml, /<ul class="md-list md-ul"><li class=""><\/li><li class="md-li-sub"><\/li><li class="">item<\/li><\/ul>/);
+
+  // Horizontal rule inside a list closes the list instead of being swallowed as a bullet
+  const hrInList = sandbox.formatMessageText('- item\n- - - -\n- next');
+  assert.match(hrInList, /<ul class="md-list md-ul"><li class="">item<\/li><\/ul><hr class="md-hr" \/><ul class="md-list md-ul"><li class="">next<\/li><\/ul>/);
+
+  // Heading-like markers without body stay safe paragraphs
+  const emptyHeading = sandbox.formatMessageText('### \n####\n8.\n| orphan |');
+  assert.match(emptyHeading, /<p>### <br>####<br>8\.<br>\| orphan \|<\/p>/);
+
+  // Exhaustive pairwise fuzz matrix across tricky markdown prefixes must always terminate fast
+  const edgeLines = [
+    '',
+    ' ',
+    '-',
+    '- ',
+    '  -   ',
+    '* ',
+    '• ',
+    '1.',
+    '1. ',
+    '8. ',
+    '12) ',
+    '>',
+    '> ',
+    '#',
+    '### ',
+    '---',
+    '- - - -',
+    '* * *',
+    '| a | b |',
+    '| --- | --- |',
+    'plain text',
+  ];
+  const t0 = performance.now();
+  for (const a of edgeLines) {
+    for (const b of edgeLines) {
+      const out = sandbox.formatMessageText(`${a}\n${b}`);
+      assert.equal(typeof out, 'string');
+    }
+  }
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 200, `Pairwise markdown fuzz matrix should finish quickly, took ${elapsedMs.toFixed(1)}ms`);
+});

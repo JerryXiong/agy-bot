@@ -374,35 +374,64 @@
     return /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*(?:\s*:?-{3,}:?\s*)?\|?\s*$/.test(line);
   }
 
+  function classifyMarkdownLine(lines, idx) {
+    const line = lines[idx];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      return { kind: 'blank' };
+    }
+    if (/^([-*_])(?:\s*\1){2,}$/.test(trimmed) && !trimmed.includes('|')) {
+      return { kind: 'hr' };
+    }
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      return { kind: 'heading', level: hMatch[1].length, content: hMatch[2] };
+    }
+    if (trimmed.includes('|') && idx + 1 < lines.length && isTableSeparator(lines[idx + 1])) {
+      return { kind: 'table' };
+    }
+    if (trimmed.startsWith('>')) {
+      return { kind: 'quote', content: trimmed.replace(/^>\s?/, '') };
+    }
+    const ulMatch = line.match(/^(\s*)([-*•])\s+(.*)$/);
+    if (ulMatch) {
+      return { kind: 'ul', nested: ulMatch[1].length >= 2, content: ulMatch[3] };
+    }
+    const olMatch = line.match(/^(\s*)(\d+)[.)]\s+(.*)$/);
+    if (olMatch) {
+      return { kind: 'ol', nested: olMatch[1].length >= 2, content: olMatch[3] };
+    }
+    return { kind: 'paragraph' };
+  }
+
   function renderMarkdownSegment(segment) {
     const lines = String(segment || '').replace(/\r\n?/g, '\n').split('\n');
     const out = [];
     let i = 0;
 
     while (i < lines.length) {
-      const line = lines[i];
-      const trimmed = line.trim();
+      const prevI = i;
+      const block = classifyMarkdownLine(lines, i);
 
-      if (!trimmed) {
+      if (block.kind === 'blank') {
         i += 1;
         continue;
       }
 
-      if (/^(?:[-*_])\s*(?:[-*_])\s*(?:[-*_])+$/.test(trimmed) && !trimmed.includes('|')) {
+      if (block.kind === 'hr') {
         out.push('<hr class="md-hr" />');
         i += 1;
         continue;
       }
 
-      const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
-      if (hMatch) {
-        const level = hMatch[1].length;
-        out.push(`<h${level} class="md-h md-h${level}">${formatInlineMarkdown(hMatch[2])}</h${level}>`);
+      if (block.kind === 'heading') {
+        out.push(`<h${block.level} class="md-h md-h${block.level}">${formatInlineMarkdown(block.content)}</h${block.level}>`);
         i += 1;
         continue;
       }
 
-      if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      if (block.kind === 'table') {
         const headers = splitTableRow(lines[i]);
         i += 2;
         const rows = [];
@@ -425,38 +454,36 @@
         continue;
       }
 
-      if (trimmed.startsWith('>')) {
+      if (block.kind === 'quote') {
         const quoteLines = [];
-        while (i < lines.length && lines[i].trim().startsWith('>')) {
-          quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
+        while (i < lines.length) {
+          const curBlock = classifyMarkdownLine(lines, i);
+          if (curBlock.kind !== 'quote') break;
+          quoteLines.push(curBlock.content);
           i += 1;
         }
         out.push(`<blockquote class="md-quote">${quoteLines.map((q) => formatInlineMarkdown(q)).join('<br>')}</blockquote>`);
         continue;
       }
 
-      const ulMatch = line.match(/^(\s*)([-*•])\s+(.+)$/);
-      if (ulMatch) {
+      if (block.kind === 'ul') {
         const items = [];
         while (i < lines.length) {
-          const m = lines[i].match(/^(\s*)([-*•])\s+(.+)$/);
-          if (!m) break;
-          const nested = m[1].length >= 2;
-          items.push(`<li class="${nested ? 'md-li-sub' : ''}">${formatInlineMarkdown(m[3])}</li>`);
+          const curBlock = classifyMarkdownLine(lines, i);
+          if (curBlock.kind !== 'ul') break;
+          items.push(`<li class="${curBlock.nested ? 'md-li-sub' : ''}">${formatInlineMarkdown(curBlock.content)}</li>`);
           i += 1;
         }
         out.push(`<ul class="md-list md-ul">${items.join('')}</ul>`);
         continue;
       }
 
-      const olMatch = line.match(/^(\s*)(\d+)[.)]\s+(.+)$/);
-      if (olMatch) {
+      if (block.kind === 'ol') {
         const items = [];
         while (i < lines.length) {
-          const m = lines[i].match(/^(\s*)(\d+)[.)]\s+(.+)$/);
-          if (!m) break;
-          const nested = m[1].length >= 2;
-          items.push(`<li class="${nested ? 'md-li-sub' : ''}">${formatInlineMarkdown(m[3])}</li>`);
+          const curBlock = classifyMarkdownLine(lines, i);
+          if (curBlock.kind !== 'ol') break;
+          items.push(`<li class="${curBlock.nested ? 'md-li-sub' : ''}">${formatInlineMarkdown(curBlock.content)}</li>`);
           i += 1;
         }
         out.push(`<ol class="md-list md-ol">${items.join('')}</ol>`);
@@ -464,25 +491,16 @@
       }
 
       const paraLines = [];
-      while (i < lines.length) {
-        const cur = lines[i];
-        const curTrim = cur.trim();
-        if (
-          !curTrim ||
-          /^(#{1,4})\s+/.test(curTrim) ||
-          curTrim.startsWith('>') ||
-          /^(\s*)([-*•])\s+/.test(cur) ||
-          /^(\s*)(\d+)[.)]\s+/.test(cur) ||
-          (/^(?:[-*_])\s*(?:[-*_])\s*(?:[-*_])+$/.test(curTrim) && !curTrim.includes('|')) ||
-          (curTrim.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
-        ) {
-          break;
-        }
-        paraLines.push(cur);
+      while (i < lines.length && classifyMarkdownLine(lines, i).kind === 'paragraph') {
+        paraLines.push(lines[i]);
         i += 1;
       }
       if (paraLines.length) {
         out.push(`<p>${paraLines.map((l) => formatInlineMarkdown(l)).join('<br>')}</p>`);
+      }
+
+      if (i === prevI) {
+        i += 1;
       }
     }
 
