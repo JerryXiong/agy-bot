@@ -549,8 +549,10 @@ struct ChatPaneView: View {
                         store: store,
                         entity: entity,
                         onStreamingGrew: {
-                            if scrollTracker.isNearBottom(threshold: 120) {
-                                proxy.scrollTo("bottom_anchor", anchor: .bottom)
+                            if scrollTracker.isNearBottom(threshold: 320) {
+                                DispatchQueue.main.async {
+                                    scrollTracker.scrollToBottomClamped()
+                                }
                             }
                         }
                     )
@@ -563,19 +565,49 @@ struct ChatPaneView: View {
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
             }
-            .defaultScrollAnchor(messages.isEmpty && !hasActiveRun ? .top : .bottom)
             .id(entity.id)
+            .onAppear {
+                guard !messages.isEmpty || hasActiveRun else { return }
+                proxy.scrollTo("bottom_anchor", anchor: .bottom)
+                DispatchQueue.main.async {
+                    scrollTracker.scrollToBottomClamped()
+                }
+            }
             .onChange(of: messages.last?.id) { _, _ in
                 let isUserSent = messages.last?.isUser == true
-                if isUserSent || scrollTracker.isNearBottom(threshold: 160) {
-                    withAnimation(.easeOut(duration: 0.14)) {
-                        proxy.scrollTo("bottom_anchor", anchor: .bottom)
+                let shouldStick = isUserSent || scrollTracker.isNearBottom(threshold: 320)
+                if shouldStick {
+                    proxy.scrollTo("bottom_anchor", anchor: .bottom)
+                    DispatchQueue.main.async {
+                        scrollTracker.scrollToBottomClamped()
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                        scrollTracker.scrollToBottomClamped()
+                    }
+                } else {
+                    DispatchQueue.main.async {
+                        scrollTracker.clampIfOvershot()
                     }
                 }
             }
             .onChange(of: activeRunId) { oldId, newId in
-                if oldId == nil, newId != nil, scrollTracker.isNearBottom(threshold: 160) {
+                if oldId == nil, newId != nil, scrollTracker.isNearBottom(threshold: 240) {
                     proxy.scrollTo("bottom_anchor", anchor: .bottom)
+                    DispatchQueue.main.async {
+                        scrollTracker.scrollToBottomClamped()
+                    }
+                } else if oldId != nil, newId == nil {
+                    let wasNear = scrollTracker.isNearBottom(threshold: 320)
+                    DispatchQueue.main.async {
+                        if wasNear {
+                            scrollTracker.scrollToBottomClamped()
+                        } else {
+                            scrollTracker.clampIfOvershot()
+                        }
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                        scrollTracker.clampIfOvershot()
+                    }
                 }
             }
         }
@@ -625,6 +657,39 @@ private final class ScrollPositionTracker {
             return (bounds.maxY - visible.maxY) <= threshold
         } else {
             return (visible.minY - bounds.minY) <= threshold
+        }
+    }
+
+    /// Directly scrolls NSClipView to the exact clamped bottom of documentView after layout settles,
+    /// preventing macOS LazyVStack from ever stranding visibleRect in blank space past document bounds.
+    func scrollToBottomClamped() {
+        guard let scrollView, let docView = scrollView.documentView else { return }
+        docView.layoutSubtreeIfNeeded()
+        let bounds = docView.bounds
+        let visHeight = scrollView.contentView.bounds.height
+        let targetY: CGFloat
+        if docView.isFlipped {
+            targetY = max(bounds.minY, bounds.maxY - visHeight)
+        } else {
+            targetY = bounds.minY
+        }
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
+    func clampIfOvershot() {
+        guard let scrollView, let docView = scrollView.documentView else { return }
+        docView.layoutSubtreeIfNeeded()
+        let bounds = docView.bounds
+        let vis = scrollView.documentVisibleRect
+        let overshot: Bool
+        if docView.isFlipped {
+            overshot = vis.maxY > bounds.maxY + 2 || vis.minY < bounds.minY - 2
+        } else {
+            overshot = vis.minY < bounds.minY - 2 || vis.maxY > bounds.maxY + 2
+        }
+        if overshot {
+            scrollToBottomClamped()
         }
     }
 }

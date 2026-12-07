@@ -774,11 +774,31 @@ public final class AppStore {
 
         case .messageAdded(let threadId, var message):
             if message.threadId.isEmpty { message.threadId = threadId }
+            let isBotFinal = !message.isUser && !message.isRoutingTrace && !message.isStreaming
+            if isBotFinal {
+                // Atomically retire the matching live streaming run in the same MainActor tick so
+                // LiveRunStreamSection and the final MessageBubbleView never stack double-height.
+                let matchingRunIds = activeRuns.values
+                    .filter { run in
+                        run.threadId == threadId
+                            && !run.isQueued
+                            && (message.senderId == nil || run.botId == nil || run.botId == message.senderId)
+                    }
+                    .map(\.runId)
+                if !matchingRunIds.isEmpty {
+                    for rid in matchingRunIds {
+                        activeRuns.removeValue(forKey: rid)
+                        pendingRunUpdates.removeValue(forKey: rid)
+                        lastRunCommitAt.removeValue(forKey: rid)
+                        runPromptPreviews.removeValue(forKey: rid)
+                    }
+                    syncRunningThreadIndex()
+                }
+            }
             upsertMessageInMemory(message)
             try? await cacheStore?.upsertMessage(message)
             if message.updatedSeq > syncCursor { syncCursor = message.updatedSeq }
 
-            let isBotFinal = !message.isUser && !message.isRoutingTrace && !message.isStreaming
             if isBotFinal && !notifiedMessageIds.contains(message.id) {
                 notifiedMessageIds.insert(message.id)
                 let viewing = isWindowFocused && selectedThreadId == threadId
