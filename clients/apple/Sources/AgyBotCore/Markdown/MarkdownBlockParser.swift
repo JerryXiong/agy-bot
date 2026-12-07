@@ -64,9 +64,31 @@ public final class MarkdownBlockCache: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [CacheKey: [MarkdownBlock]] = [:]
     private var order: [CacheKey] = []
+    private var imagePathEntries: [CacheKey: [String]] = [:]
+    private var imagePathOrder: [CacheKey] = []
 
     public init(capacity: Int = 256) {
         self.capacity = max(16, capacity)
+    }
+
+    public func localImagePaths(for markdown: String) -> [String] {
+        guard markdown.contains("/") else { return [] }
+        let key = CacheKey(markdown)
+        if let hit = lock.withLock({ imagePathEntries[key] }) {
+            return hit
+        }
+        let extracted = MarkdownBlockParser.extractLocalImagePaths(from: markdown)
+        lock.withLock {
+            if imagePathEntries[key] == nil {
+                imagePathOrder.append(key)
+                if imagePathOrder.count > capacity, let evicted = imagePathOrder.first {
+                    imagePathOrder.removeFirst()
+                    imagePathEntries.removeValue(forKey: evicted)
+                }
+            }
+            imagePathEntries[key] = extracted
+        }
+        return extracted
     }
 
     public func blocks(for markdown: String) -> [MarkdownBlock] {

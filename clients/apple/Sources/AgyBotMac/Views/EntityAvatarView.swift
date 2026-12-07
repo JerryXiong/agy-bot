@@ -19,11 +19,12 @@ struct EntityAvatarView: View {
     @State private var pulse = false
 
     var body: some View {
+        let displayImage = loadedImage ?? AuthenticatedImageCache.shared.cachedAvatar(path: entity.avatarUrl)
         ZStack {
             if entity.kind == .group && entity.avatarUrl.isEmpty {
                 groupCollage
-            } else if let loadedImage {
-                Image(nsImage: loadedImage)
+            } else if let displayImage {
+                Image(nsImage: displayImage)
                     .resizable()
                     .scaledToFill()
                     .frame(width: size, height: size)
@@ -47,7 +48,11 @@ struct EntityAvatarView: View {
         .frame(width: size, height: size)
         .task(id: entity.avatarUrl) {
             guard !entity.avatarUrl.isEmpty else {
-                loadedImage = nil
+                if loadedImage != nil { loadedImage = nil }
+                return
+            }
+            if let hit = AuthenticatedImageCache.shared.cachedAvatar(path: entity.avatarUrl) {
+                if loadedImage !== hit { loadedImage = hit }
                 return
             }
             loadedImage = await AuthenticatedImageCache.shared.loadAvatar(

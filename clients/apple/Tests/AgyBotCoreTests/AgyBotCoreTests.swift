@@ -187,6 +187,8 @@ final class AgyBotCoreTests: XCTestCase {
 
         let extracted = MarkdownBlockParser.extractLocalImagePaths(from: md)
         XCTAssertEqual(extracted, ["/Users/demo/output/chart.png"])
+        XCTAssertEqual(cache.localImagePaths(for: md), ["/Users/demo/output/chart.png"])
+        XCTAssertEqual(cache.localImagePaths(for: "Plain message without paths"), [])
     }
 
     // MARK: - SSE Frame Parser

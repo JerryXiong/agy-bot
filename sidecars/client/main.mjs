@@ -32,7 +32,7 @@ import {
   setAcpProxyConfigGetter,
   validateProxyUrl,
 } from './server/engine-acp.mjs';
-import { computeEntityContextUsage } from './server/context-usage.mjs';
+import { computeEntityContextUsage, inferContextWindow, readTranscriptContextUsage } from './server/context-usage.mjs';
 import {
   LOCAL_LLM_PRESETS,
   resolveLocalConfig,
@@ -500,6 +500,25 @@ export async function startServer(opts = {}) {
 
   function resolveCloudEngineKind() {
     return isAcpAvailable() ? 'acp' : 'none';
+  }
+
+  function enrichEntity(entity, { localModelsList = null, recentMessages = null } = {}) {
+    if (!entity || entity.kind === 'group') return entity;
+    const list =
+      recentMessages ??
+      (entity.engine === 'local' ? db.getMessages(entity.id, { limit: 20 }) : []);
+    const lastMsgUsage = list.length
+      ? [...list].reverse().find((m) => m?.meta?.reasoning?.usage)?.meta?.reasoning?.usage || null
+      : null;
+    return {
+      ...entity,
+      contextUsage: computeEntityContextUsage(entity, {
+        liveAcpUsage: getAcpSessionContextUsage(entity.agyConversationId),
+        localModels: localModelsList || [],
+        lastMessageUsage: lastMsgUsage,
+        recentMessages: list,
+      }),
+    };
   }
 
   let primaryPort = 0;
@@ -1307,21 +1326,12 @@ export async function startServer(opts = {}) {
         const localCfg = getLocalLlmConfig();
         const localLlm = await listLocalModels({ config: localCfg });
         const localModelsList = Array.isArray(localLlm?.models) ? localLlm.models : [];
-        const entities = rawEntities.map((entity) => {
-          const list = messagesByThread[entity.id] || [];
-          const lastMsgUsage = [...list]
-            .reverse()
-            .find((m) => m?.meta?.reasoning?.usage)?.meta?.reasoning?.usage || null;
-          return {
-            ...entity,
-            contextUsage: computeEntityContextUsage(entity, {
-              liveAcpUsage: getAcpSessionContextUsage(entity.agyConversationId),
-              localModels: localModelsList,
-              lastMessageUsage: lastMsgUsage,
-              recentMessages: list,
-            }),
-          };
-        });
+        const entities = rawEntities.map((entity) =>
+          enrichEntity(entity, {
+            localModelsList,
+            recentMessages: messagesByThread[entity.id] || [],
+          })
+        );
         const acpProxy = await resolveEffectiveAcpProxy(getAcpProxyConfig());
         const cloudEngine = resolveCloudEngineKind();
         sendJson(res, 200, {
@@ -1384,22 +1394,7 @@ export async function startServer(opts = {}) {
         }
 
         const delta = db.getSyncDelta({ since, limit });
-        const enrichedEntities = (delta.entities || []).map((entity) => {
-          const recentMsgs = entity.engine === 'local' && entity.kind !== 'group'
-            ? db.getMessages(entity.id, { limit: 20 })
-            : [];
-          const lastMsgUsage = recentMsgs.length
-            ? ([...recentMsgs].reverse().find((m) => m?.meta?.reasoning?.usage)?.meta?.reasoning?.usage || null)
-            : null;
-          return {
-            ...entity,
-            contextUsage: computeEntityContextUsage(entity, {
-              liveAcpUsage: getAcpSessionContextUsage(entity.agyConversationId),
-              lastMessageUsage: lastMsgUsage,
-              recentMessages: recentMsgs,
-            }),
-          };
-        });
+        const enrichedEntities = (delta.entities || []).map((entity) => enrichEntity(entity));
         sendJson(res, 200, {
           serverInstanceId: sseHub.getServerInstanceId(),
           latestEventId: sseHub.getLatestEventId(),
@@ -1572,12 +1567,7 @@ export async function startServer(opts = {}) {
           return;
         }
         const updatedRaw = db.resetBotConversation(botId) || db.getEntity(botId);
-        const updated = {
-          ...updatedRaw,
-          contextUsage: computeEntityContextUsage(updatedRaw, {
-            liveAcpUsage: getAcpSessionContextUsage(updatedRaw?.agyConversationId),
-          }),
-        };
+        const updated = enrichEntity(updatedRaw);
         sseHub.broadcast('entity_updated', { entity: updated });
         sendJson(res, 200, { ok: true, bot: updated, entity: updated });
         return;
@@ -1593,17 +1583,26 @@ export async function startServer(opts = {}) {
           return;
         }
         if (method === 'GET') {
+          const activeCtx = enrichEntity(existing)?.contextUsage || null;
           const sessions = db.listBotSessions(botId).map((s) => {
-            const liveCtx = s.isActive
-              ? computeEntityContextUsage(existing, {
-                  liveAcpUsage: getAcpSessionContextUsage(existing.agyConversationId),
-                })
-              : null;
-            return {
-              ...s,
-              contextUsed: liveCtx?.used ?? s.contextUsed,
-              contextWindow: liveCtx?.windowSize ?? s.contextWindow,
-            };
+            if (s.isActive && activeCtx) {
+              return {
+                ...s,
+                contextUsed: activeCtx.used ?? s.contextUsed,
+                contextWindow: activeCtx.windowSize ?? s.contextWindow,
+              };
+            }
+            if ((!s.contextUsed || s.contextUsed <= 0) && s.agyConversationId) {
+              const tx = readTranscriptContextUsage(s.agyConversationId);
+              if (tx && tx.used > 0) {
+                return {
+                  ...s,
+                  contextUsed: tx.used,
+                  contextWindow: s.contextWindow || inferContextWindow({ model: tx.model || existing.model, engine: 'acp' }),
+                };
+              }
+            }
+            return s;
           });
           sendJson(res, 200, { ok: true, botId, sessions });
           return;
@@ -1614,17 +1613,12 @@ export async function startServer(opts = {}) {
               orchestrator.cancelRun(active.runId);
             }
           }
-          const prevCtx = computeEntityContextUsage(existing, {
-            liveAcpUsage: getAcpSessionContextUsage(existing.agyConversationId),
-          });
+          const prevCtx = enrichEntity(existing)?.contextUsage || null;
           const created = db.createNewBotSession(botId, {
             contextUsed: prevCtx?.used || 0,
             contextWindow: prevCtx?.windowSize || 0,
           });
-          const updatedEntity = {
-            ...created.entity,
-            contextUsage: computeEntityContextUsage(created.entity),
-          };
+          const updatedEntity = enrichEntity(created.entity);
           sseHub.broadcast('thread_cleared', { threadId: botId, entity: updatedEntity });
           sseHub.broadcast('entity_updated', { entity: updatedEntity });
           sendJson(res, 201, {
@@ -1653,9 +1647,7 @@ export async function startServer(opts = {}) {
             orchestrator.cancelRun(active.runId);
           }
         }
-        const curCtx = computeEntityContextUsage(existing, {
-          liveAcpUsage: getAcpSessionContextUsage(existing.agyConversationId),
-        });
+        const curCtx = enrichEntity(existing)?.contextUsage || null;
         const switched = db.activateBotSession(botId, sessionId, {
           currentContextUsed: curCtx?.used || 0,
           currentContextWindow: curCtx?.windowSize || 0,
@@ -1664,12 +1656,7 @@ export async function startServer(opts = {}) {
           sendJson(res, 404, { error: 'Session not found' });
           return;
         }
-        const updatedEntity = {
-          ...switched.entity,
-          contextUsage: computeEntityContextUsage(switched.entity, {
-            liveAcpUsage: getAcpSessionContextUsage(switched.entity.agyConversationId),
-          }),
-        };
+        const updatedEntity = enrichEntity(switched.entity);
         sseHub.broadcast('entity_updated', { entity: updatedEntity });
         sendJson(res, 200, {
           ok: true,
@@ -1735,7 +1722,7 @@ export async function startServer(opts = {}) {
           await deleteAvatarFileIfManaged(existing.avatarUrl);
 
           const avatarUrl = `/api/avatars/${filename}`;
-          const updated = db.updateBot(botId, { avatarUrl }) || db.getEntity(botId);
+          const updated = enrichEntity(db.updateBot(botId, { avatarUrl }) || db.getEntity(botId));
           sseHub.broadcast('entity_updated', { entity: updated });
           sendJson(res, 200, { ok: true, avatarUrl, bot: updated, entity: updated });
           return;
@@ -1743,7 +1730,7 @@ export async function startServer(opts = {}) {
 
         if (method === 'DELETE') {
           await deleteAvatarFileIfManaged(existing.avatarUrl);
-          const updated = db.updateBot(botId, { avatarUrl: '' }) || db.getEntity(botId);
+          const updated = enrichEntity(db.updateBot(botId, { avatarUrl: '' }) || db.getEntity(botId));
           sseHub.broadcast('entity_updated', { entity: updated });
           sendJson(res, 200, { ok: true, bot: updated, entity: updated });
           return;
@@ -1836,8 +1823,9 @@ export async function startServer(opts = {}) {
             const lang = db.getSetting('ui_lang', 'en') === 'zh' ? 'zh' : 'en';
             await Promise.resolve(writeBotPromptFile(dataDir, updated, lang));
           }
-          sseHub.broadcast('entity_updated', { entity: updated });
-          sendJson(res, 200, { bot: updated, entity: updated, sessionReset });
+          const enrichedUpdated = enrichEntity(updated);
+          sseHub.broadcast('entity_updated', { entity: enrichedUpdated });
+          sendJson(res, 200, { bot: enrichedUpdated, entity: enrichedUpdated, sessionReset });
           return;
         }
 
@@ -2071,7 +2059,7 @@ export async function startServer(opts = {}) {
           sendJson(res, 404, { error: 'Thread not found' });
           return;
         }
-        const updated = db.markRead(threadId) || db.getEntity(threadId);
+        const updated = enrichEntity(db.markRead(threadId) || db.getEntity(threadId));
         sseHub.broadcast('entity_updated', { entity: updated });
         sendJson(res, 200, { ok: true, entity: updated });
         return;

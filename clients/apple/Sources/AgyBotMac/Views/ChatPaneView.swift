@@ -476,7 +476,7 @@ struct ChatPaneView: View {
 
         return ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     if pagination.hasMoreBefore {
                         HStack {
                             Spacer()
@@ -548,9 +548,8 @@ struct ChatPaneView: View {
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
             }
-            .onChange(of: entity.id) { _, _ in
-                proxy.scrollTo("bottom_anchor", anchor: .bottom)
-            }
+            .defaultScrollAnchor(messages.isEmpty && !hasActiveRun ? .top : .bottom)
+            .id(entity.id)
             .onChange(of: messages.last?.id) { _, _ in
                 let isUserSent = messages.last?.isUser == true
                 if isUserSent || scrollTracker.isNearBottom(threshold: 160) {

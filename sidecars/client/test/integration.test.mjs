@@ -1363,6 +1363,16 @@ test('v0.3.1 native client protocol: QR pairing, token auth, remote enforcement,
     assert.equal(logoutRes.status, 200);
     assert.match(String(logoutRes.headers['set-cookie'] || ''), /Max-Age=0/i);
 
+    // 10b. POST /api/threads/chief/read always returns enriched entity.contextUsage (never wipes context meter to 0%)
+    const markReadRes = await rawHttpRequest('/api/threads/chief/read', {
+      method: 'POST',
+      headers: { ...bearerHeaders, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(markReadRes.status, 200);
+    assert.ok(markReadRes.body?.entity?.contextUsage, 'markRead must preserve contextUsage on entity payload');
+    assert.ok(markReadRes.body.entity.contextUsage.windowSize >= 4096);
+
     // 11. Host revokes iOS token -> live SSE gets auth_revoked & closes, next REST returns 401
     const revokeRes = await apiJson(baseUrl, `/api/auth/tokens/${encodeURIComponent(iosTokenId)}`, {
       method: 'DELETE',

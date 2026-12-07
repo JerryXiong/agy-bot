@@ -10,8 +10,7 @@ struct MarkdownContentView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let blocks = MarkdownBlockCache.shared.blocks(for: text)
-        let segments = MarkdownSegment.group(blocks)
+        let (fingerprint, segments) = RichTextRenderCache.shared.segments(for: text)
         VStack(alignment: .leading, spacing: isUserBubble ? 5 : 10) {
             ForEach(segments) { segment in
                 switch segment.kind {
@@ -19,7 +18,8 @@ struct MarkdownContentView: View {
                     SelectableRichTextView(
                         blocks: proseBlocks,
                         renderKey: RichTextRenderKey(
-                            signature: segment.signature,
+                            textFingerprint: fingerprint,
+                            segmentId: segment.id,
                             fontSize: fontSize,
                             isDark: colorScheme == .dark,
                             isUserBubble: isUserBubble,
@@ -35,7 +35,8 @@ struct MarkdownContentView: View {
                 case .blockQuote(let nested):
                     BlockQuoteCardView(
                         blocks: nested,
-                        signature: segment.signature,
+                        textFingerprint: fingerprint,
+                        segmentId: segment.id,
                         fontSize: fontSize,
                         isUserBubble: isUserBubble
                     )
@@ -69,6 +70,20 @@ struct MarkdownContentView: View {
 
 // MARK: - Block Grouping (Merge consecutive prose blocks for continuous drag selection)
 
+private struct TextFingerprint: Hashable {
+    let utf8Count: Int
+    let hashKey: Int
+    let prefix: String
+    let suffix: String
+
+    init(_ text: String) {
+        self.utf8Count = text.utf8.count
+        self.hashKey = text.hashValue
+        self.prefix = String(text.prefix(32))
+        self.suffix = String(text.suffix(32))
+    }
+}
+
 private struct MarkdownSegment: Identifiable {
     enum Kind {
         case prose([MarkdownBlock])
@@ -79,7 +94,6 @@ private struct MarkdownSegment: Identifiable {
     }
 
     let id: String
-    let signature: String
     let kind: Kind
 
     static func group(_ blocks: [MarkdownBlock]) -> [MarkdownSegment] {
@@ -89,8 +103,7 @@ private struct MarkdownSegment: Identifiable {
         func flushProse() {
             guard !pendingProse.isEmpty else { return }
             let firstId = pendingProse[0].id
-            let sig = signatureForBlocks(pendingProse)
-            result.append(MarkdownSegment(id: "prose_\(firstId)", signature: sig, kind: .prose(pendingProse)))
+            result.append(MarkdownSegment(id: "prose_\(firstId)", kind: .prose(pendingProse)))
             pendingProse.removeAll(keepingCapacity: true)
         }
 
@@ -100,25 +113,20 @@ private struct MarkdownSegment: Identifiable {
                 pendingProse.append(block)
             case .blockQuote(let nested):
                 flushProse()
-                let sig = signatureForBlocks(nested)
-                result.append(MarkdownSegment(id: block.id, signature: sig, kind: .blockQuote(nested)))
+                result.append(MarkdownSegment(id: block.id, kind: .blockQuote(nested)))
             case .codeBlock(let lang, let code, let tokens):
                 flushProse()
-                result.append(MarkdownSegment(id: block.id, signature: code, kind: .codeBlock(language: lang, code: code, tokens: tokens)))
+                result.append(MarkdownSegment(id: block.id, kind: .codeBlock(language: lang, code: code, tokens: tokens)))
             case .table(let headers, let alignments, let rows):
                 flushProse()
-                result.append(MarkdownSegment(id: block.id, signature: block.id, kind: .table(headers: headers, alignments: alignments, rows: rows)))
+                result.append(MarkdownSegment(id: block.id, kind: .table(headers: headers, alignments: alignments, rows: rows)))
             case .thematicBreak:
                 flushProse()
-                result.append(MarkdownSegment(id: block.id, signature: "hr", kind: .thematicBreak))
+                result.append(MarkdownSegment(id: block.id, kind: .thematicBreak))
             }
         }
         flushProse()
         return result
-    }
-
-    private static func signatureForBlocks(_ blocks: [MarkdownBlock]) -> String {
-        MarkdownNSAttributedBuilder.plainText(for: blocks)
     }
 }
 
@@ -126,7 +134,8 @@ private struct MarkdownSegment: Identifiable {
 
 private struct BlockQuoteCardView: View {
     let blocks: [MarkdownBlock]
-    let signature: String
+    let textFingerprint: TextFingerprint
+    let segmentId: String
     let fontSize: FontSizeLevel
     let isUserBubble: Bool
 
@@ -139,7 +148,8 @@ private struct BlockQuoteCardView: View {
             SelectableRichTextView(
                 blocks: blocks,
                 renderKey: RichTextRenderKey(
-                    signature: signature,
+                    textFingerprint: textFingerprint,
+                    segmentId: segmentId,
                     fontSize: fontSize,
                     isDark: colorScheme == .dark,
                     isUserBubble: isUserBubble,
@@ -204,15 +214,120 @@ private struct BlockQuoteCardView: View {
     }
 }
 
-// MARK: - Native AppKit Multi-Paragraph Selectable Rich Text View
+// MARK: - Global MainActor Rich-Text Layout & Segment Cache (0ms Thread Switch)
 
-private struct RichTextRenderKey: Equatable {
-    let signature: String
+private struct RichTextRenderKey: Hashable {
+    let textFingerprint: TextFingerprint
+    let segmentId: String
     let fontSize: FontSizeLevel
     let isDark: Bool
     let isUserBubble: Bool
     let isQuote: Bool
 }
+
+@MainActor
+private final class RichTextRenderCache {
+    static let shared = RichTextRenderCache()
+
+    private struct SizeCacheKey: Hashable {
+        let renderKey: RichTextRenderKey
+        let widthBucket: Int
+    }
+
+    private var segmentCache: [TextFingerprint: [MarkdownSegment]] = [:]
+    private var segmentOrder: [TextFingerprint] = []
+
+    private var attributedCache: [RichTextRenderKey: NSAttributedString] = [:]
+    private var attributedOrder: [RichTextRenderKey] = []
+
+    private var sizeCache: [SizeCacheKey: CGSize] = [:]
+
+    // Single reusable offscreen TextKit 1 scratch engine — zero allocations per width probe
+    private let scratchStorage = NSTextStorage()
+    private let scratchLayoutManager = NSLayoutManager()
+    private let scratchContainer = NSTextContainer(size: NSSize(width: 492, height: CGFloat.greatestFiniteMagnitude))
+
+    private init() {
+        scratchContainer.lineFragmentPadding = 0
+        scratchContainer.widthTracksTextView = false
+        scratchLayoutManager.addTextContainer(scratchContainer)
+        scratchStorage.addLayoutManager(scratchLayoutManager)
+    }
+
+    func segments(for markdown: String) -> (TextFingerprint, [MarkdownSegment]) {
+        let fp = TextFingerprint(markdown)
+        if let hit = segmentCache[fp] {
+            return (fp, hit)
+        }
+        let blocks = MarkdownBlockCache.shared.blocks(for: markdown)
+        let grouped = MarkdownSegment.group(blocks)
+        segmentOrder.append(fp)
+        if segmentOrder.count > 400, let oldest = segmentOrder.first {
+            segmentOrder.removeFirst()
+            segmentCache.removeValue(forKey: oldest)
+        }
+        segmentCache[fp] = grouped
+        return (fp, grouped)
+    }
+
+    func attributedString(
+        for key: RichTextRenderKey,
+        blocks: [MarkdownBlock],
+        colorScheme: ColorScheme
+    ) -> NSAttributedString {
+        if let hit = attributedCache[key] {
+            return hit
+        }
+        let built = MarkdownNSAttributedBuilder.build(
+            blocks: blocks,
+            fontSize: key.fontSize,
+            colorScheme: colorScheme,
+            isUserBubble: key.isUserBubble,
+            isQuote: key.isQuote
+        )
+        attributedOrder.append(key)
+        if attributedOrder.count > 512, let oldest = attributedOrder.first {
+            attributedOrder.removeFirst()
+            attributedCache.removeValue(forKey: oldest)
+        }
+        attributedCache[key] = built
+        return built
+    }
+
+    func measure(key: RichTextRenderKey, attributed: NSAttributedString, maxWidth: CGFloat) -> CGSize {
+        guard attributed.length > 0 else { return .zero }
+        let clampedW = max(1, maxWidth)
+        let bucket = Int((clampedW * 2).rounded())
+        let sizeKey = SizeCacheKey(renderKey: key, widthBucket: bucket)
+        if let hit = sizeCache[sizeKey] {
+            return hit
+        }
+
+        scratchContainer.containerSize = NSSize(width: clampedW, height: .greatestFiniteMagnitude)
+        scratchStorage.setAttributedString(attributed)
+        scratchLayoutManager.ensureLayout(for: scratchContainer)
+
+        let glyphRange = scratchLayoutManager.glyphRange(for: scratchContainer)
+        var maxLineW: CGFloat = 0
+        if glyphRange.length > 0 {
+            scratchLayoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, _, _ in
+                if usedRect.width > maxLineW {
+                    maxLineW = usedRect.width
+                }
+            }
+        }
+        let used = scratchLayoutManager.usedRect(for: scratchContainer)
+        let size = CGSize(width: maxLineW > 0 ? maxLineW : used.width, height: used.height)
+
+        if sizeCache.count > 2400 {
+            sizeCache.removeAll(keepingCapacity: true)
+        }
+        sizeCache[sizeKey] = size
+        return size
+    }
+}
+
+// MARK: - Native AppKit Multi-Paragraph Selectable Rich Text View
 
 private struct SelectableRichTextView: NSViewRepresentable {
     let blocks: [MarkdownBlock]
@@ -273,7 +388,7 @@ private struct SelectableRichTextView: NSViewRepresentable {
                 measureW = naturalCap
             } else if w <= 1 {
                 // 0 / minimum probe: allow SwiftUI HStack/VStack to shrink cleanly instead of locking to 680pt
-                let tiny = context.coordinator.measure(attributed, maxWidth: 64)
+                let tiny = RichTextRenderCache.shared.measure(key: renderKey, attributed: attributed, maxWidth: 64)
                 return CGSize(width: max(1, min(64, ceil(tiny.width) + 2)), height: max(minHeight, ceil(tiny.height) + 2))
             } else {
                 measureW = w
@@ -283,7 +398,7 @@ private struct SelectableRichTextView: NSViewRepresentable {
             measureW = naturalCap
         }
 
-        let measured = context.coordinator.measure(attributed, maxWidth: measureW)
+        let measured = RichTextRenderCache.shared.measure(key: renderKey, attributed: attributed, maxWidth: measureW)
         let tightW = min(measureW, ceil(measured.width) + 2)
         let finalW: CGFloat
         if hugContentWidth || proposedW == nil || proposedW == .infinity {
@@ -298,14 +413,11 @@ private struct SelectableRichTextView: NSViewRepresentable {
     private func applyContent(to tv: NonScrollingRichTextView, coordinator: Coordinator) {
         guard coordinator.lastRenderKey != renderKey else { return }
         coordinator.lastRenderKey = renderKey
-        coordinator.sizeCache.removeAll(keepingCapacity: true)
 
-        let attributed = MarkdownNSAttributedBuilder.build(
+        let attributed = RichTextRenderCache.shared.attributedString(
+            for: renderKey,
             blocks: blocks,
-            fontSize: fontSize,
-            colorScheme: colorScheme,
-            isUserBubble: isUserBubble,
-            isQuote: isQuote
+            colorScheme: colorScheme
         )
         coordinator.attributedString = attributed
         tv.textStorage?.setAttributedString(attributed)
@@ -322,40 +434,6 @@ private struct SelectableRichTextView: NSViewRepresentable {
     final class Coordinator {
         var lastRenderKey: RichTextRenderKey?
         var attributedString: NSAttributedString?
-        var sizeCache: [Int: CGSize] = [:]
-
-        /// Pure offscreen TextKit 1 measurement cached by rounded width; NEVER mutates the live NSTextView.
-        func measure(_ attributed: NSAttributedString, maxWidth: CGFloat) -> CGSize {
-            let bucket = Int((max(1, maxWidth) * 2).rounded())
-            if let cached = sizeCache[bucket] {
-                return cached
-            }
-            guard attributed.length > 0 else { return .zero }
-            let storage = NSTextStorage(attributedString: attributed)
-            let lm = NSLayoutManager()
-            let tc = NSTextContainer(size: NSSize(width: max(1, maxWidth), height: .greatestFiniteMagnitude))
-            tc.lineFragmentPadding = 0
-            lm.addTextContainer(tc)
-            storage.addLayoutManager(lm)
-            lm.ensureLayout(for: tc)
-
-            let glyphRange = lm.glyphRange(for: tc)
-            var maxLineW: CGFloat = 0
-            if glyphRange.length > 0 {
-                lm.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, _, _ in
-                    if usedRect.width > maxLineW {
-                        maxLineW = usedRect.width
-                    }
-                }
-            }
-            let used = lm.usedRect(for: tc)
-            let size = CGSize(width: maxLineW > 0 ? maxLineW : used.width, height: used.height)
-            if sizeCache.count > 8 {
-                sizeCache.removeAll(keepingCapacity: true)
-            }
-            sizeCache[bucket] = size
-            return size
-        }
     }
 }
 

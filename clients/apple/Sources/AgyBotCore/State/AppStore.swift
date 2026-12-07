@@ -792,10 +792,10 @@ public final class AppStore {
             notifyUnreadBadge()
 
         case .entityUpdated(let entity):
-            upsertEntityInMemory(entity)
-            try? await cacheStore?.upsertEntity(entity)
-            if isWindowFocused && selectedThreadId == entity.id && entity.unread > 0 {
-                Task { await markThreadRead(entity.id) }
+            let merged = upsertEntityInMemory(entity)
+            try? await cacheStore?.upsertEntity(merged)
+            if isWindowFocused && selectedThreadId == merged.id && merged.unread > 0 {
+                Task { await markThreadRead(merged.id) }
             }
             notifyUnreadBadge()
 
@@ -1393,13 +1393,23 @@ public final class AppStore {
 
     // MARK: - Internal State Mutators
 
-    private func upsertEntityInMemory(_ entity: Entity) {
+    @discardableResult
+    private func upsertEntityInMemory(_ entity: Entity) -> Entity {
+        var merged = entity
         if let idx = entities.firstIndex(where: { $0.id == entity.id }) {
-            entities[idx] = entity
+            let existing = entities[idx]
+            // Preserve valid contextUsage when receiving partial entity updates (e.g. markRead/pin)
+            if merged.contextUsage == nil,
+               merged.agyConversationId == existing.agyConversationId,
+               merged.clearedSeq == existing.clearedSeq {
+                merged.contextUsage = existing.contextUsage
+            }
+            entities[idx] = merged
         } else {
-            entities.append(entity)
+            entities.append(merged)
         }
         entities = Entity.sortRoster(entities)
+        return merged
     }
 
     private func upsertMessageInMemory(_ msg: ChatMessage) {

@@ -19,6 +19,16 @@ final class AuthenticatedImageCache {
         cache.object(forKey: key as NSString)
     }
 
+    func cachedAvatar(path: String) -> NSImage? {
+        guard !path.isEmpty else { return nil }
+        return cache.object(forKey: "avatar::\(path)" as NSString)
+    }
+
+    func cachedMedia(absPath: String) -> NSImage? {
+        guard !absPath.isEmpty else { return nil }
+        return cache.object(forKey: "media::\(absPath)" as NSString)
+    }
+
     func loadAvatar(path: String, client: AgyBotAPIClient?) async -> NSImage? {
         guard !path.isEmpty, let client else { return nil }
         let key = "avatar::\(path)"

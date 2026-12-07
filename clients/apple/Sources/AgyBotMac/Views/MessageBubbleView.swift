@@ -131,7 +131,7 @@ struct MessageBubbleView: View {
                     )
                 }
 
-                let inlineImages = MarkdownBlockParser.extractLocalImagePaths(from: message.text)
+                let inlineImages = MarkdownBlockCache.shared.localImagePaths(for: message.text)
                 if !inlineImages.isEmpty {
                     inlineImageGrid(inlineImages)
                 }
@@ -409,10 +409,11 @@ struct RemoteThumbnailView: View {
     @State private var failed = false
 
     var body: some View {
+        let displayImage = image ?? AuthenticatedImageCache.shared.cachedMedia(absPath: absPath)
         Button(action: onTap) {
             ZStack {
-                if let image {
-                    Image(nsImage: image)
+                if let displayImage {
+                    Image(nsImage: displayImage)
                         .resizable()
                         .scaledToFill()
                         .frame(maxWidth: 240, maxHeight: 168)
@@ -432,6 +433,11 @@ struct RemoteThumbnailView: View {
         }
         .buttonStyle(.plain)
         .task(id: absPath) {
+            if let hit = AuthenticatedImageCache.shared.cachedMedia(absPath: absPath) {
+                if image !== hit { image = hit }
+                failed = false
+                return
+            }
             let loaded = await AuthenticatedImageCache.shared.loadMedia(absPath: absPath, client: client)
             image = loaded
             failed = loaded == nil
