@@ -123,7 +123,7 @@ struct AgyBotMacApp: App {
         Settings {
             SettingsView(store: store)
                 .preferredColorScheme(store.appearance.preferredColorScheme)
-                .frame(width: 560, height: 420)
+                .frame(width: 620, height: 520)
         }
     }
 
@@ -229,6 +229,7 @@ private struct MenuBarStatusLabel: View {
 private struct MenuBarContentView: View {
     @Bindable var store: AppStore
     let summonWindow: () -> Void
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         Button(store.t(.menuOpenChief)) {
@@ -282,6 +283,12 @@ private struct MenuBarContentView: View {
         }
 
         Divider()
+
+        Button("\(store.t(.settings))...") {
+            NSApp.activate(ignoringOtherApps: true)
+            openSettings()
+        }
+        .keyboardShortcut(",")
 
         Button(store.t(.menuQuit)) {
             NSApp.terminate(nil)

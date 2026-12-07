@@ -9,7 +9,6 @@ struct ChatPaneView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var showModelPopover = false
-    @State private var showFontSizePopover = false
     @State private var showSessionsPopover = false
     @State private var isDropTargeted = false
     @State private var scrollTracker = ScrollPositionTracker()
@@ -148,40 +147,6 @@ struct ChatPaneView: View {
                     .buttonStyle(.plain)
                     .help("\(store.t(.newSessionAction)) (/new)")
                 }
-
-                Button {
-                    showFontSizePopover.toggle()
-                } label: {
-                    Text("Aa")
-                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(
-                            (showFontSizePopover || store.fontSize != .standard)
-                                ? AgyTheme.accent(colorScheme)
-                                : .secondary
-                        )
-                        .frame(width: 28, height: 28)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(showFontSizePopover ? AgyTheme.accent(colorScheme).opacity(0.14) : Color.clear)
-                        )
-                }
-                .buttonStyle(.plain)
-                .help(store.t(.fontSizeTooltip))
-                .popover(isPresented: $showFontSizePopover, arrowEdge: .bottom) {
-                    fontSizePopover
-                }
-
-                Button {
-                    store.appearance = (colorScheme == .dark) ? .light : .dark
-                } label: {
-                    Image(systemName: colorScheme == .dark ? "sun.max" : "moon")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(store.t(.toggleThemeTooltip))
 
                 Button {
                     store.showInspector.toggle()
@@ -408,91 +373,6 @@ struct ChatPaneView: View {
         }
         .padding(12)
         .frame(width: 310)
-    }
-
-    private var fontSizePopover: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(store.t(.fontSizeLabel))
-                    .font(.system(size: 12, weight: .semibold))
-                Spacer()
-                Text("\(String(format: "%.1f", store.fontSize.bodySize)) pt")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 4) {
-                ForEach(FontSizeLevel.allCases, id: \.self) { level in
-                    let isSelected = store.fontSize == level
-                    Button {
-                        store.fontSize = level
-                    } label: {
-                        Text(fontSizeLabel(for: level))
-                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? .white : .primary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(isSelected ? AgyTheme.accent(colorScheme) : Color.primary.opacity(0.06))
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            HStack(spacing: 6) {
-                Button {
-                    store.decreaseFontSize()
-                } label: {
-                    Image(systemName: "minus")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 26, height: 22)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
-                }
-                .buttonStyle(.plain)
-                .disabled(store.fontSize == .compact)
-
-                Button {
-                    store.resetFontSize()
-                } label: {
-                    Text("⌘0")
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    store.increaseFontSize()
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 26, height: 22)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
-                }
-                .buttonStyle(.plain)
-                .disabled(store.fontSize == .large)
-
-                Spacer()
-                Text("⌘- / ⌘+")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(12)
-        .frame(width: 248)
-    }
-
-    private func fontSizeLabel(for level: FontSizeLevel) -> String {
-        switch level {
-        case .compact: return store.t(.fontSizeCompact)
-        case .standard: return store.t(.fontSizeStandard)
-        case .comfortable: return store.t(.fontSizeComfortable)
-        case .large: return store.t(.fontSizeLarge)
-        }
     }
 
     private var quickModelSwitcherPopover: some View {

@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import AgyBotCore
 
 struct RosterSidebarView: View {
@@ -6,6 +7,7 @@ struct RosterSidebarView: View {
     @State private var searchText = ""
     @State private var showAcpDiagPopover = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openSettings) private var openSettings
 
     private var filteredEntities: [Entity] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -40,6 +42,19 @@ struct RosterSidebarView: View {
                         store.showOnboardingSheet = true
                     } label: {
                         Label(store.t(.addServer), systemImage: "plus.circle")
+                    }
+                    if store.isLocalHostConnected {
+                        Button {
+                            openSettingsTab(.pairing)
+                        } label: {
+                            Label(store.t(.pairingPairAnotherDevice), systemImage: "qrcode")
+                        }
+                    }
+                    Divider()
+                    Button {
+                        openSettingsTab(nil)
+                    } label: {
+                        Label("\(store.t(.settings))...", systemImage: "gearshape")
                     }
                 } label: {
                     HStack(spacing: 7) {
@@ -218,39 +233,67 @@ struct RosterSidebarView: View {
 
     private var acpStatusFooterBar: some View {
         let info = acpStatusSummary
-        return Button {
-            showAcpDiagPopover.toggle()
-            Task { await store.refreshServerHealth() }
-        } label: {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(info.color)
-                    .frame(width: 7.5, height: 7.5)
-                Text(info.label)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if let badge = originBadgeText {
-                    Text(badge)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.primary.opacity(0.06)))
+        return HStack(spacing: 4) {
+            Button {
+                showAcpDiagPopover.toggle()
+                Task { await store.refreshServerHealth() }
+            } label: {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(info.color)
+                        .frame(width: 7.5, height: 7.5)
+                    Text(info.label)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let badge = originBadgeText {
+                        Text(badge)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.primary.opacity(0.06)))
+                    }
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
                 }
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(.tertiary)
+                .padding(.leading, 12)
+                .padding(.trailing, 6)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .popover(isPresented: $showAcpDiagPopover, arrowEdge: .top) {
+                acpDiagnosticsPopover
+            }
+
+            Divider()
+                .frame(height: 16)
+                .overlay(AgyTheme.hairline(colorScheme))
+
+            Button {
+                openSettingsTab(nil)
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("\(store.t(.settings)) (⌘,)")
+            .padding(.trailing, 6)
         }
-        .buttonStyle(.plain)
-        .popover(isPresented: $showAcpDiagPopover, arrowEdge: .top) {
-            acpDiagnosticsPopover
+    }
+
+    private func openSettingsTab(_ tab: SettingsTab?) {
+        if let tab {
+            store.settingsTab = tab
         }
+        NSApp.activate(ignoringOtherApps: true)
+        openSettings()
     }
 
     private var acpDiagnosticsPopover: some View {

@@ -210,6 +210,11 @@ final class AgyBotCoreTests: XCTestCase {
         XCTAssertNil(parser.feedLine("data: {\"reason\":\"token_revoked\"}"))
         let revokedFrame = parser.feedLine("")
         XCTAssertEqual(SSEFrameParser.decodeEvent(from: revokedFrame!), .authRevoked)
+
+        XCTAssertNil(parser.feedLine("event: auth_tokens_updated"))
+        XCTAssertNil(parser.feedLine("data: {\"reason\":\"paired\",\"deviceId\":\"dev_1\"}"))
+        let tokensFrame = parser.feedLine("")
+        XCTAssertEqual(SSEFrameParser.decodeEvent(from: tokensFrame!), .authTokensUpdated)
     }
 
     // MARK: - GRDB LocalCacheStore
@@ -344,14 +349,14 @@ final class AgyBotCoreTests: XCTestCase {
         XCTAssertTrue((health.capabilities ?? []).contains("bot_sessions"))
         XCTAssertTrue((health.capabilities ?? []).contains("context_usage"))
 
-        // 1. Mint a pairing code from host loopback, parse agybot://pair URI, exchange for Bearer token
-        var pairReq = URLRequest(url: baseURL.appendingPathComponent("api/pairing/codes"))
-        pairReq.httpMethod = "POST"
-        pairReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        pairReq.httpBody = Data("{}".utf8)
-        let (pairData, _) = try await URLSession.shared.data(for: pairReq)
-        struct PairCodeRes: Decodable { let code: String; let uri: String }
-        let pairRes = try JSONDecoder().decode(PairCodeRes.self, from: pairData)
+        // 1. Fetch host pairing info, mint pairing code via native client API, parse URI, exchange for Bearer token
+        let pairInfo = try await hostClient.fetchPairingInfo()
+        XCTAssertFalse(pairInfo.hostName.isEmpty)
+        XCTAssertEqual(pairInfo.protocolVersion, 1)
+
+        let pairRes = try await hostClient.createPairingCode(label: "Swift E2E Mac")
+        XCTAssertTrue(pairRes.ok)
+        XCTAssertNotNil(pairRes.expiresAtDate)
         let parsedURI = try PairingURIParser.parse(pairRes.uri)
         XCTAssertEqual(parsedURI.code, pairRes.code)
 
@@ -362,6 +367,9 @@ final class AgyBotCoreTests: XCTestCase {
         )
         XCTAssertTrue(exchanged.token.hasPrefix("agy_tok_"))
         XCTAssertEqual(exchanged.device.name, "Swift E2E Mac")
+
+        let devicesBeforeRevoke = try await hostClient.listPairedDevices()
+        XCTAssertTrue(devicesBeforeRevoke.contains(where: { $0.id == exchanged.device.id && $0.active }))
 
         // 2. Authenticated native client bootstrap, binary upload, media download, send & SSE stream
         let authedClient = AgyBotAPIClient(baseURL: baseURL, token: exchanged.token)
@@ -450,5 +458,10 @@ final class AgyBotCoreTests: XCTestCase {
         let updated = try await authedClient.updateBot(id: botId, patch: BotUpdatePatch(role: "Lead QA"))
         XCTAssertEqual(updated.resolvedEntity?.role, "Lead QA")
         try await authedClient.deleteBot(id: botId)
+
+        // Revoke paired device via host API
+        try await hostClient.revokePairedDevice(id: exchanged.device.id)
+        let devicesAfterRevoke = try await hostClient.listPairedDevices()
+        XCTAssertFalse(devicesAfterRevoke.contains(where: { $0.id == exchanged.device.id && $0.active }))
     }
 }

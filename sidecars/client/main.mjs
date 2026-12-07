@@ -354,7 +354,7 @@ export async function startServer(opts = {}) {
   const AVATARS_DIR = path.join(dataDir, 'avatars');
   const UPLOADS_DIR = path.join(dataDir, 'uploads');
 
-  let appVersion = '0.2.3';
+  let appVersion = '0.3.2';
   try {
     const manifestRaw = await fs.readFile(PLUGIN_MANIFEST_PATH, 'utf8');
     const parsedManifest = JSON.parse(manifestRaw);

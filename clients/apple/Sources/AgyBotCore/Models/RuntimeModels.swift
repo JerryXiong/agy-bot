@@ -669,6 +669,124 @@ public struct MessagesPageResponse: Codable, Sendable, Equatable {
     public var latestSeq: Int
 }
 
+public enum SettingsTab: String, CaseIterable, Sendable, Hashable {
+    case appearance
+    case pairing
+    case servers
+    case general
+    case about
+}
+
+public struct PairingCandidate: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var id: String { "\(source):\(url)" }
+    public var url: String
+    public var source: String
+    public var recommended: Bool?
+
+    public init(url: String, source: String, recommended: Bool? = nil) {
+        self.url = url
+        self.source = source
+        self.recommended = recommended
+    }
+}
+
+public struct PairingInfoResponse: Codable, Sendable, Equatable {
+    public var hostName: String
+    public var recommendedUrl: String?
+    public var tailscaleServeConfigured: Bool
+    public var tailscaleDnsName: String?
+    public var candidates: [PairingCandidate]
+    public var authMode: String?
+    public var protocolVersion: Int?
+    public var version: String?
+
+    public init(
+        hostName: String = "",
+        recommendedUrl: String? = nil,
+        tailscaleServeConfigured: Bool = false,
+        tailscaleDnsName: String? = nil,
+        candidates: [PairingCandidate] = [],
+        authMode: String? = nil,
+        protocolVersion: Int? = nil,
+        version: String? = nil
+    ) {
+        self.hostName = hostName
+        self.recommendedUrl = recommendedUrl
+        self.tailscaleServeConfigured = tailscaleServeConfigured
+        self.tailscaleDnsName = tailscaleDnsName
+        self.candidates = candidates
+        self.authMode = authMode
+        self.protocolVersion = protocolVersion
+        self.version = version
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case hostName, recommendedUrl, tailscaleServeConfigured, tailscaleDnsName
+        case candidates, authMode, protocolVersion, version
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hostName = (try? c.decode(String.self, forKey: .hostName)) ?? ""
+        recommendedUrl = try? c.decodeIfPresent(String.self, forKey: .recommendedUrl)
+        tailscaleServeConfigured = (try? c.decode(Bool.self, forKey: .tailscaleServeConfigured)) ?? false
+        tailscaleDnsName = try? c.decodeIfPresent(String.self, forKey: .tailscaleDnsName)
+        candidates = (try? c.decode([PairingCandidate].self, forKey: .candidates)) ?? []
+        authMode = try? c.decodeIfPresent(String.self, forKey: .authMode)
+        protocolVersion = try? c.decodeIfPresent(Int.self, forKey: .protocolVersion)
+        version = try? c.decodeIfPresent(String.self, forKey: .version)
+    }
+}
+
+public struct PairingCodeResponse: Codable, Sendable, Equatable, Identifiable {
+    public var ok: Bool
+    public var id: String
+    public var code: String
+    public var uri: String
+    public var qrSvg: String?
+    public var url: String
+    public var hostName: String
+    public var expiresAt: String
+    public var ttlSeconds: Int
+
+    public init(
+        ok: Bool = true,
+        id: String,
+        code: String,
+        uri: String,
+        qrSvg: String? = nil,
+        url: String,
+        hostName: String,
+        expiresAt: String,
+        ttlSeconds: Int
+    ) {
+        self.ok = ok
+        self.id = id
+        self.code = code
+        self.uri = uri
+        self.qrSvg = qrSvg
+        self.url = url
+        self.hostName = hostName
+        self.expiresAt = expiresAt
+        self.ttlSeconds = ttlSeconds
+    }
+
+    public var expiresAtDate: Date? {
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let parsed = withFrac.date(from: expiresAt) {
+            return parsed
+        }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: expiresAt)
+    }
+}
+
+public struct AuthTokensListResponse: Codable, Sendable, Equatable {
+    public var tokens: [PairedDevice]
+}
+
 public struct PairingServerMeta: Codable, Sendable, Equatable {
     public var version: String?
     public var protocolVersion: Int?

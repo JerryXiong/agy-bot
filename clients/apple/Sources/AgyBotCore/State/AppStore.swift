@@ -98,6 +98,13 @@ public final class AppStore {
 
     public var showOnboardingSheet: Bool = false
     public var onboardingInitialURI: ParsedPairingURI?
+    public var settingsTab: SettingsTab = .appearance
+    public var hostPairingInfo: PairingInfoResponse?
+    public var activePairingCode: PairingCodeResponse?
+    public var pairedDevices: [PairedDevice] = []
+    public var isLoadingPairingInfo: Bool = false
+    public var isGeneratingPairingCode: Bool = false
+    public var pairingError: String?
     public var showInspector: Bool = false
     public var showCreateSheet: Bool = false
     public var lightboxImagePath: String?
@@ -216,6 +223,11 @@ public final class AppStore {
     public var activePort: Int? {
         guard let urlStr = activeProfile?.baseURL, let url = URL(string: urlStr) else { return nil }
         return url.port
+    }
+
+    public var isLocalHostConnected: Bool {
+        guard apiClient != nil else { return false }
+        return sidecarOrigin == .managedBuiltIn || sidecarOrigin == .externalPlugin || serverHealth?.isLocalHost == true
     }
 
     public func messages(for threadId: String) -> [ChatMessage] {
@@ -476,6 +488,10 @@ public final class AppStore {
         self.apiClient = client
         self.serverCapabilities.removeAll()
         self.serverHealth = nil
+        self.hostPairingInfo = nil
+        self.activePairingCode = nil
+        self.pairedDevices = []
+        self.pairingError = nil
         self.activeRuns.removeAll()
         self.pendingRunUpdates.removeAll()
         self.lastRunCommitAt.removeAll()
@@ -825,6 +841,11 @@ public final class AppStore {
             connectionStatus = .authRequired(t(.authRevokedNotice))
             showOnboardingSheet = true
 
+        case .authTokensUpdated:
+            if isLocalHostConnected {
+                Task { await self.handleHostTokensUpdated() }
+            }
+
         case .superseded(let reason):
             if reason != "replaced" {
                 connectionStatus = .reconnecting
@@ -840,6 +861,74 @@ public final class AppStore {
     }
 
     // MARK: - Pairing & Profile Management
+
+    public func refreshHostPairingData() async {
+        guard let apiClient, isLocalHostConnected else {
+            hostPairingInfo = nil
+            pairedDevices = []
+            pairingError = nil
+            return
+        }
+        isLoadingPairingInfo = true
+        pairingError = nil
+        defer { isLoadingPairingInfo = false }
+        do {
+            async let infoTask = apiClient.fetchPairingInfo()
+            async let devicesTask = apiClient.listPairedDevices()
+            let (info, devices) = try await (infoTask, devicesTask)
+            self.hostPairingInfo = info
+            self.pairedDevices = devices
+        } catch {
+            self.pairingError = error.localizedDescription
+        }
+    }
+
+    public func generateHostPairingCode(url: String? = nil, label: String? = nil, ttlSeconds: Int = 300) async {
+        guard let apiClient, isLocalHostConnected else { return }
+        isGeneratingPairingCode = true
+        pairingError = nil
+        defer { isGeneratingPairingCode = false }
+        do {
+            let codeRes = try await apiClient.createPairingCode(
+                url: url,
+                hostName: hostPairingInfo?.hostName,
+                label: label,
+                ttlSeconds: ttlSeconds
+            )
+            self.activePairingCode = codeRes
+        } catch {
+            self.pairingError = error.localizedDescription
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func revokePairedDevice(id: String) async {
+        guard let apiClient, isLocalHostConnected else { return }
+        do {
+            try await apiClient.revokePairedDevice(id: id)
+            pairedDevices = try await apiClient.listPairedDevices()
+            showToast(t(.pairingRevokedToast))
+        } catch {
+            pairingError = error.localizedDescription
+            showToast(error.localizedDescription)
+        }
+    }
+
+    private func handleHostTokensUpdated() async {
+        guard let apiClient, isLocalHostConnected else { return }
+        let previousActiveIds = Set(pairedDevices.filter(\.active).map(\.id))
+        do {
+            let updated = try await apiClient.listPairedDevices()
+            let newlyPaired = updated.filter { $0.active && !previousActiveIds.contains($0.id) }
+            self.pairedDevices = updated
+            if let newest = newlyPaired.first {
+                self.activePairingCode = nil
+                showToast(t(.pairingNewDeviceToast, vars: ["name": newest.name]))
+            }
+        } catch {
+            // Silent ignore on background refresh
+        }
+    }
 
     public func handleIncomingURL(_ url: URL) {
         guard let parsed = try? PairingURIParser.parse(url.absoluteString) else { return }

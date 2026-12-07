@@ -249,6 +249,45 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case voiceStopTooltip
     case voicePermissionDenied
     case voiceNoMicrophoneDevice
+    case settingsPairing
+    case settingsServers
+    case settingsGeneral
+    case settingsAbout
+    case openWebConsole
+    case fontSizePreviewText
+    case fontSizeShortcutHint
+    case pairingPairAnotherDevice
+    case pairingHostTitle
+    case pairingHostSubtitle
+    case pairingTailscaleReady
+    case pairingLoopbackOnly
+    case pairingTailscaleCommandHint
+    case pairingEndpointLabel
+    case pairingDeviceLabel
+    case pairingDevicePlaceholder
+    case pairingGenerateBtn
+    case pairingRegenerateBtn
+    case pairingCopyCode
+    case pairingCopyUri
+    case pairingExpiresIn
+    case pairingExpired
+    case pairingDevicesTitle
+    case pairingNoDevices
+    case pairingRevokeBtn
+    case pairingRevokedToast
+    case pairingNewDeviceToast
+    case pairingRemoteOnlyHint
+    case pairingNotConnectedHint
+    case pairingLocalhostWarning
+    case aboutSubtitle
+    case aboutAppVersion
+    case aboutEngineVersion
+    case aboutEngineMode
+    case aboutProtocolVersion
+    case aboutAcpCli
+    case aboutArchitecture
+    case aboutCopyDiagnostics
+    case aboutDiagnosticsCopied
 }
 
 public enum L10n {
@@ -437,6 +476,45 @@ public enum L10n {
         .voiceStopTooltip: "Stop voice input",
         .voicePermissionDenied: "Allow Microphone & Speech Recognition in System Settings -> Privacy & Security.",
         .voiceNoMicrophoneDevice: "No microphone input detected. Connect a mic, headset, or iPhone Continuity Microphone.",
+        .settingsPairing: "Pairing",
+        .settingsServers: "Servers",
+        .settingsGeneral: "General",
+        .settingsAbout: "About",
+        .openWebConsole: "Open Web Console",
+        .fontSizePreviewText: "The quick brown fox jumps over the lazy dog. 敏捷的AI助手团队实时协作。",
+        .fontSizeShortcutHint: "Shortcuts: ⌘- smaller · ⌘+ larger · ⌘0 reset",
+        .pairingPairAnotherDevice: "Pair Another Device...",
+        .pairingHostTitle: "Pair Remote Devices",
+        .pairingHostSubtitle: "Generate a one-time pairing code or QR code so another Mac or mobile device can securely connect to this host.",
+        .pairingTailscaleReady: "Tailscale HTTPS Ready",
+        .pairingLoopbackOnly: "Localhost Only (Tailscale Serve Not Detected)",
+        .pairingTailscaleCommandHint: "Run once on this Mac to expose HTTPS inside your Tailnet:",
+        .pairingEndpointLabel: "Host Address",
+        .pairingDeviceLabel: "Device Label (Optional)",
+        .pairingDevicePlaceholder: "e.g. MacBook Pro, iPhone",
+        .pairingGenerateBtn: "Generate Pairing Code",
+        .pairingRegenerateBtn: "Regenerate",
+        .pairingCopyCode: "Copy Code",
+        .pairingCopyUri: "Copy Pairing URI",
+        .pairingExpiresIn: "Expires in {time}",
+        .pairingExpired: "Expired — regenerate to pair",
+        .pairingDevicesTitle: "Paired Devices",
+        .pairingNoDevices: "No remote devices paired yet.",
+        .pairingRevokeBtn: "Revoke",
+        .pairingRevokedToast: "Device access revoked",
+        .pairingNewDeviceToast: "Paired device: {name}",
+        .pairingRemoteOnlyHint: "You are currently connected to a remote host ({name}). For security, generating pairing codes is only allowed on the host Mac itself.",
+        .pairingNotConnectedHint: "Start or connect to the local Agy Bot engine first to generate pairing codes.",
+        .pairingLocalhostWarning: "Using http://127.0.0.1 only works on this Mac. Configure Tailscale Serve or enter a reachable HTTPS URL for remote devices.",
+        .aboutSubtitle: "Native macOS Multi-Agent IM Workbench",
+        .aboutAppVersion: "macOS Client",
+        .aboutEngineVersion: "Sidecar Engine",
+        .aboutEngineMode: "Active Mode",
+        .aboutProtocolVersion: "Protocol",
+        .aboutAcpCli: "ACP CLI",
+        .aboutArchitecture: "Architecture",
+        .aboutCopyDiagnostics: "Copy Diagnostics",
+        .aboutDiagnosticsCopied: "Diagnostics copied to clipboard",
     ]
 
     public static let zh: [L10nKey: String] = [
@@ -624,6 +702,45 @@ public enum L10n {
         .voiceStopTooltip: "停止语音输入",
         .voicePermissionDenied: "请在「系统设置 -> 隐私与安全性」中允许 Agy Bot 使用麦克风与语音识别。",
         .voiceNoMicrophoneDevice: "未检测到麦克风输入设备（Mac Studio 需外接麦克风、蓝牙耳机或使用 iPhone 连续互通麦克风）。",
+        .settingsPairing: "远程配对",
+        .settingsServers: "服务器",
+        .settingsGeneral: "通用",
+        .settingsAbout: "关于",
+        .openWebConsole: "在浏览器打开控制台",
+        .fontSizePreviewText: "敏捷的 AI 助手团队实时协作，支持 Markdown 代码高亮与长上下文对话。",
+        .fontSizeShortcutHint: "快捷键：⌘- 缩小 · ⌘+ 放大 · ⌘0 恢复默认",
+        .pairingPairAnotherDevice: "配对其他设备...",
+        .pairingHostTitle: "配对远程设备",
+        .pairingHostSubtitle: "生成一次性配对码与二维码，让你的另一台 Mac（如 MBP）或移动设备通过 Tailscale 安全接入本机。",
+        .pairingTailscaleReady: "Tailscale HTTPS 已就绪",
+        .pairingLoopbackOnly: "仅本机环回（未检测到 Tailscale Serve）",
+        .pairingTailscaleCommandHint: "在本机终端运行一次即可在 Tailnet 内开启 HTTPS 映射：",
+        .pairingEndpointLabel: "远程访问地址",
+        .pairingDeviceLabel: "设备备注（可选）",
+        .pairingDevicePlaceholder: "例如：MacBook Pro、iPhone",
+        .pairingGenerateBtn: "生成配对码",
+        .pairingRegenerateBtn: "重新生成",
+        .pairingCopyCode: "复制配对码",
+        .pairingCopyUri: "复制配对链接",
+        .pairingExpiresIn: "{time} 后失效",
+        .pairingExpired: "配对码已过期，请重新生成",
+        .pairingDevicesTitle: "已配对设备",
+        .pairingNoDevices: "暂无已配对的远程设备。",
+        .pairingRevokeBtn: "吊销",
+        .pairingRevokedToast: "已吊销该设备访问权限",
+        .pairingNewDeviceToast: "新设备已完成配对：{name}",
+        .pairingRemoteOnlyHint: "当前正连接至远程宿主机（{name}）。出于安全限制，生成新配对码仅支持在宿主机本机的「设置 -> 远程配对」中操作。",
+        .pairingNotConnectedHint: "请先启动或连接到本机 Agy Bot 引擎后再生成配对码。",
+        .pairingLocalhostWarning: "当前地址为本机 127.0.0.1，其他设备无法直连。请先开启 Tailscale Serve 或填入可访问的 HTTPS 地址。",
+        .aboutSubtitle: "原生 macOS 多智能体协同工作台",
+        .aboutAppVersion: "客户端版本",
+        .aboutEngineVersion: "引擎版本",
+        .aboutEngineMode: "当前模式",
+        .aboutProtocolVersion: "协议版本",
+        .aboutAcpCli: "ACP 路径",
+        .aboutArchitecture: "运行架构",
+        .aboutCopyDiagnostics: "复制诊断信息",
+        .aboutDiagnosticsCopied: "诊断信息已复制到剪贴板",
     ]
 
     public static func text(_ key: L10nKey, lang: AppLanguage, vars: [String: String] = [:]) -> String {

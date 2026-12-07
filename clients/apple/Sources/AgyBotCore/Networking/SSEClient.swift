@@ -56,6 +56,7 @@ public enum SSEEvent: Sendable, Equatable {
     case permissionResolved(SSEPermissionResolvedPayload)
     case superseded(reason: String)
     case authRevoked
+    case authTokensUpdated
     case disconnected(errorDescription: String?)
     case unknown(name: String, eventId: Int?)
 }
@@ -123,6 +124,8 @@ public struct SSEFrameParser: Sendable {
             return .ping
         case "auth_revoked":
             return .authRevoked
+        case "auth_tokens_updated":
+            return .authTokensUpdated
         case "superseded":
             let payload = try? decoder.decode(SSESupersededPayload.self, from: data)
             return .superseded(reason: payload?.reason ?? "max_clients")

@@ -283,6 +283,56 @@ public actor AgyBotAPIClient {
         return try await performJSON(req, as: PairingExchangeResponse.self)
     }
 
+    public func fetchPairingInfo() async throws -> PairingInfoResponse {
+        let req = try makeRequest(method: "GET", path: "/api/pairing/info", timeout: 10)
+        return try await performJSON(req, as: PairingInfoResponse.self)
+    }
+
+    public func createPairingCode(
+        url: String? = nil,
+        hostName: String? = nil,
+        label: String? = nil,
+        ttlSeconds: Int? = nil
+    ) async throws -> PairingCodeResponse {
+        struct Payload: Encodable {
+            let url: String?
+            let hostName: String?
+            let label: String?
+            let ttlSeconds: Int?
+        }
+        let cleanUrl = url?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanHost = hostName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = try encoder.encode(
+            Payload(
+                url: (cleanUrl?.isEmpty == false) ? cleanUrl : nil,
+                hostName: (cleanHost?.isEmpty == false) ? cleanHost : nil,
+                label: (cleanLabel?.isEmpty == false) ? cleanLabel : nil,
+                ttlSeconds: ttlSeconds
+            )
+        )
+        let req = try makeRequest(
+            method: "POST",
+            path: "/api/pairing/codes",
+            body: body,
+            contentType: "application/json",
+            timeout: 10
+        )
+        return try await performJSON(req, as: PairingCodeResponse.self)
+    }
+
+    public func listPairedDevices() async throws -> [PairedDevice] {
+        let req = try makeRequest(method: "GET", path: "/api/auth/tokens", timeout: 10)
+        let res = try await performJSON(req, as: AuthTokensListResponse.self)
+        return res.tokens
+    }
+
+    public func revokePairedDevice(id: String) async throws {
+        let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let req = try makeRequest(method: "DELETE", path: "/api/auth/tokens/\(encodedId)", timeout: 10)
+        _ = try await performRaw(req)
+    }
+
     // MARK: - Bootstrap, Sync & Pagination
 
     public func bootstrap(messagesLimit: Int = 50) async throws -> BootstrapResponse {
