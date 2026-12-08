@@ -102,7 +102,19 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case permissionTitle
     case permissionDetails
     case permissionApprove
+    case permissionAlwaysAllow
+    case permissionWillRemember
     case permissionReject
+    case settingsAutoGrants
+    case permGrantsEmpty
+    case permGrantsUnsupported
+    case permGrantsClearAll
+    case permGrantRevoke
+    case permGrantHits
+    case permGrantScopeGlobal
+    case permGrantScopeThread
+    case permGrantRevokedToast
+    case permGrantsClearedToast
     case createTitle
     case createTabBot
     case createTabGroup
@@ -372,7 +384,19 @@ public enum L10n {
         .permissionTitle: "Tool Permission Required",
         .permissionDetails: "Parameters",
         .permissionApprove: "Allow",
+        .permissionAlwaysAllow: "Always Allow {tool}",
+        .permissionWillRemember: "Will remember: {tool}",
         .permissionReject: "Reject",
+        .settingsAutoGrants: "Auto-Approved Tools",
+        .permGrantsEmpty: "No tools have been set to Always Allow yet.",
+        .permGrantsUnsupported: "Connected Sidecar version does not support persistent tool grants.",
+        .permGrantsClearAll: "Clear All Grants",
+        .permGrantRevoke: "Revoke",
+        .permGrantHits: "{n} auto-approved",
+        .permGrantScopeGlobal: "Global",
+        .permGrantScopeThread: "Thread",
+        .permGrantRevokedToast: "Tool auto-grant revoked",
+        .permGrantsClearedToast: "All tool auto-grants cleared",
         .createTitle: "Create Bot or Group",
         .createTabBot: "Specialist Bot",
         .createTabGroup: "Group Chat",
@@ -641,7 +665,19 @@ public enum L10n {
         .permissionTitle: "需要确认工具权限",
         .permissionDetails: "调用参数",
         .permissionApprove: "允许",
+        .permissionAlwaysAllow: "始终允许 {tool}",
+        .permissionWillRemember: "将记住授权：{tool}",
         .permissionReject: "拒绝",
+        .settingsAutoGrants: "自动授权工具",
+        .permGrantsEmpty: "暂未设置始终允许的工具。",
+        .permGrantsUnsupported: "当前连接的 Sidecar 版本暂不支持持久化工具授权。",
+        .permGrantsClearAll: "清空全部授权",
+        .permGrantRevoke: "撤销",
+        .permGrantHits: "已自动放行 {n} 次",
+        .permGrantScopeGlobal: "全局",
+        .permGrantScopeThread: "当前会话",
+        .permGrantRevokedToast: "已撤销工具自动授权",
+        .permGrantsClearedToast: "已清空所有工具自动授权",
         .createTitle: "新建专员或群组",
         .createTabBot: "垂直专员",
         .createTabGroup: "协作群组",

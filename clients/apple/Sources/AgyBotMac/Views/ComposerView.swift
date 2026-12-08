@@ -66,12 +66,6 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if slashQuery != nil && !slashCandidates.isEmpty {
-                slashCommandPopover
-            } else if mentionQuery != nil && !mentionCandidates.isEmpty {
-                mentionPopover
-            }
-
             if !store.pendingAttachments.isEmpty || store.isUploadingAttachment {
                 pendingAttachmentsBar
             }
@@ -253,6 +247,15 @@ struct ComposerView: View {
                     )
             )
             .shadow(color: .black.opacity(colorScheme == .dark ? 0.22 : 0.05), radius: 8, y: 2)
+        }
+        .overlay(alignment: .topLeading) {
+            if slashQuery != nil && !slashCandidates.isEmpty {
+                slashCommandPopover
+                    .alignmentGuide(.top) { d in d[.bottom] + 8 }
+            } else if mentionQuery != nil && !mentionCandidates.isEmpty {
+                mentionPopover
+                    .alignmentGuide(.top) { d in d[.bottom] + 8 }
+            }
         }
         .padding(.horizontal, 18)
         .padding(.top, 8)

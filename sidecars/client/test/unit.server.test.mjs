@@ -22,6 +22,14 @@ import {
 } from '../server/prompts.mjs';
 import { createDatabase, normalizeEngineKind, resolveDataDir } from '../server/db.mjs';
 import {
+  extractPermissionSignature,
+  isAlwaysAllowOption,
+  isRejectOption,
+  pickAllowOption,
+  pickOnceEquivalentOption,
+  tokenizeSimpleCommand,
+} from '../server/permission-grants.mjs';
+import {
   createOrchestrator,
   parseActionBlocks,
   parseCreateBotIntent,
@@ -3141,5 +3149,187 @@ process.stdin.on('data', (chunk) => {
     if (prevArgs === undefined) delete process.env.AGY_BOT_ACP_ARGS;
     else process.env.AGY_BOT_ACP_ARGS = prevArgs;
     await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('permission-grants.mjs extracts fail-closed signatures and picks Sidecar-authoritative options', () => {
+  // Safe plugin CLI commands
+  const gcal = extractPermissionSignature({
+    name: 'run_command',
+    kind: 'execute',
+    rawInput: { CommandLine: 'gcalendar events list --from 2026-12-08' },
+  });
+  assert.equal(gcal.grantable, true);
+  assert.equal(gcal.signature, 'cmd:gcalendar');
+  assert.equal(gcal.displayLabel, 'gcalendar');
+  assert.equal(gcal.matchKind, 'cmd');
+
+  const gmailEnv = extractPermissionSignature({
+    name: 'run_command',
+    rawInput: { CommandLine: 'AGY_ACCOUNT=work gmail search "from:foo subject:(a OR b)"' },
+  });
+  assert.equal(gmailEnv.grantable, true);
+  assert.equal(gmailEnv.signature, 'cmd:gmail');
+
+  const safeQuoted = extractPermissionSignature({
+    name: 'run_command',
+    rawInput: { CommandLine: 'gcalendar mutate create --description "Line 1\\nLine 2" --title "A && B" --note "Cost: \\$50"' },
+  });
+  assert.equal(safeQuoted.grantable, true);
+  assert.equal(safeQuoted.signature, 'cmd:gcalendar');
+
+  const absPath = extractPermissionSignature({
+    name: 'run_command',
+    rawInput: { CommandLine: '/opt/homebrew/bin/gcalendar list' },
+  });
+  assert.equal(absPath.grantable, true);
+  assert.equal(absPath.signature, 'cmd_path:/opt/homebrew/bin/gcalendar');
+
+  // Multi-purpose CLI subcommand scoping
+  const ghPr = extractPermissionSignature({
+    name: 'run_command',
+    rawInput: { CommandLine: 'gh pr view 12' },
+  });
+  assert.equal(ghPr.grantable, true);
+  assert.equal(ghPr.signature, 'cmd:gh:pr');
+  assert.equal(ghPr.displayLabel, 'gh pr');
+
+  assert.equal(
+    extractPermissionSignature({ name: 'run_command', rawInput: { CommandLine: 'gh --version' } }).grantable,
+    false
+  );
+
+  // Fail-closed compound / injection / unsafe env / disallowed binary rejections
+  const unsafeCmds = [
+    'gcalendar list && rm -rf /',
+    'gcalendar list || true',
+    'gcalendar list; whoami',
+    'gmail list | cat',
+    'gcalendar list > /tmp/out',
+    'gcalendar list < /etc/passwd',
+    'gcalendar list\nrm -rf /',
+    '$SHELL -c "rm -rf /"',
+    "gcalendar $'\\x3b'id",
+    'gcalendar "`id`"',
+    'gcalendar "$(id)"',
+    'gcalendar "${IFS}"',
+    'gcalendar\\;rm',
+    '"PATH=/tmp" gcalendar',
+    'PATH=/tmp gcalendar list',
+    'NODE_OPTIONS=--require=/tmp/evil.js gcalendar list',
+    'bash -c "gcalendar list"',
+    '/bin/bash -c "gcalendar list"',
+    'python3 -c "import os"',
+    'find . -exec rm {} +',
+    'cp a b',
+    'open /Applications/Calculator.app',
+    'rm -rf /tmp/test',
+    'sudo gcalendar list',
+    'agy plugin install evil',
+    './gcalendar list',
+    '/opt/homebrew/bin/gcalendar/ list',
+    'gcalendar "unclosed',
+  ];
+  for (const cmd of unsafeCmds) {
+    const res = extractPermissionSignature({ name: 'run_command', rawInput: { CommandLine: cmd } });
+    assert.equal(res.grantable, false, `Expected command to be rejected: ${cmd}`);
+  }
+  assert.equal(tokenizeSimpleCommand('gcalendar\x00list').ok, false);
+
+  // MCP tool
+  const mcp = extractPermissionSignature({
+    name: 'call_mcp_tool',
+    rawInput: { ServerName: 'google-calendar', ToolName: 'create_event' },
+  });
+  assert.equal(mcp.grantable, true);
+  assert.equal(mcp.signature, 'mcp:google-calendar/create_event');
+
+  // Read-only safe tool allowlist vs mutating/unknown tool rejection
+  const readTool = extractPermissionSignature({ name: 'read_file', kind: 'read', rawInput: { Path: '/tmp/a.txt' } });
+  assert.equal(readTool.grantable, true);
+  assert.equal(readTool.signature, 'tool:read_file');
+
+  assert.equal(
+    extractPermissionSignature({ name: 'write_file', kind: 'edit', rawInput: { Path: '~/.zshrc' } }).grantable,
+    false
+  );
+  assert.equal(
+    extractPermissionSignature({ name: 'execute_command', kind: 'other', rawInput: { cmd: 'rm -rf /' } }).grantable,
+    false
+  );
+
+  // Option selection: allow_once preferred over allow_always for Sidecar revocability
+  const opts = [
+    { optionId: 'allow_always', name: 'Always', kind: 'allow_always' },
+    { optionId: 'allow_once', name: 'Once', kind: 'allow_once' },
+    { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+  ];
+  assert.equal(pickAllowOption(opts)?.optionId, 'allow_once');
+  assert.equal(pickOnceEquivalentOption(opts, 'allow_always'), 'allow_once');
+  assert.equal(isAlwaysAllowOption(opts, 'allow_always'), true);
+  assert.equal(isRejectOption(opts, 'reject_once'), true);
+  assert.equal(pickAllowOption([])?.optionId, 'allow_once');
+  assert.equal(pickAllowOption([{ optionId: 'reject_once', kind: 'reject_once' }]), null);
+});
+
+test('db.mjs permission_grants CRUD preserves id/hitCount on conflict, respects scope, and cleans up on deleteBot', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-bot-grants-db-'));
+  const db = createDatabase(tmpDir);
+  try {
+    const g1 = db.upsertPermissionGrant({
+      signature: 'cmd:gcalendar',
+      scope: 'global',
+      scopeId: '',
+      toolName: 'run_command',
+      displayLabel: 'gcalendar',
+      matchKind: 'cmd',
+      sampleDetail: 'gcalendar events list',
+    });
+    assert.ok(g1.id.startsWith('grant_'));
+    assert.equal(g1.hitCount, 0);
+
+    assert.equal(db.touchPermissionGrantHit(g1.id), true);
+    const g1Updated = db.upsertPermissionGrant({
+      signature: 'cmd:gcalendar',
+      scope: 'global',
+      scopeId: '',
+      toolName: 'run_command',
+      displayLabel: 'gcalendar',
+      matchKind: 'cmd',
+      sampleDetail: 'gcalendar mutate create',
+    });
+    assert.equal(g1Updated.id, g1.id);
+    assert.equal(g1Updated.hitCount, 1);
+    assert.equal(g1Updated.sampleDetail, 'gcalendar mutate create');
+
+    // Empty threadId matches global cleanly; thread-scoped overrides global for matching thread
+    assert.equal(db.findMatchingPermissionGrant('cmd:gcalendar', '')?.id, g1.id);
+    const bot = db.createBot({ id: 'bot_scoped', name: 'Scoped', role: 'Tester' });
+    const gThread = db.upsertPermissionGrant({
+      signature: 'cmd:gcalendar',
+      scope: 'thread',
+      scopeId: bot.id,
+      toolName: 'run_command',
+      displayLabel: 'gcalendar',
+      matchKind: 'cmd',
+      sampleDetail: 'gcalendar thread',
+    });
+    assert.equal(db.findMatchingPermissionGrant('cmd:gcalendar', bot.id)?.id, gThread.id);
+    assert.equal(db.findMatchingPermissionGrant('cmd:gcalendar', 'chief')?.id, g1.id);
+
+    // Deleting bot removes thread-scoped grants but keeps global grants
+    assert.equal(db.deleteBot(bot.id), true);
+    assert.equal(db.getPermissionGrant(gThread.id), null);
+    assert.ok(db.getPermissionGrant(g1.id));
+
+    assert.equal(db.deletePermissionGrant(g1.id), true);
+    assert.equal(db.deletePermissionGrant(g1.id), false);
+
+    db.upsertPermissionGrant({ signature: 'cmd:gmail', displayLabel: 'gmail' });
+    assert.equal(db.clearPermissionGrants(), 1);
+    assert.deepEqual(db.listPermissionGrants(), []);
+  } finally {
+    db.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });

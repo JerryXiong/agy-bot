@@ -125,6 +125,7 @@
     activeRuns: new Map(),
     terminalRunIds: new Set(),
     pendingPermissions: new Map(),
+    permissionGrants: [],
     pendingAttachments: [],
     traceOpenOverrides: new Map(),
     sseConnected: false,
@@ -2512,6 +2513,23 @@
     return title || t('permDefaultDetail');
   }
 
+  function isAlwaysAllowPermissionOption(opt) {
+    const text = `${String(opt?.kind || '')} ${String(opt?.optionId || '')}`.toLowerCase();
+    return text.includes('allow_always') && !/reject|deny|cancel/i.test(text);
+  }
+
+  function pickAllowPermissionOptionId(opts) {
+    const valid = (Array.isArray(opts) ? opts : []).filter((opt) => {
+      const text = `${String(opt?.kind || '')} ${String(opt?.optionId || '')}`.toLowerCase();
+      return opt?.optionId && !/reject|deny|cancel/i.test(text);
+    });
+    const onceOpt = valid.find((opt) => /allow_once/i.test(`${opt.kind || ''} ${opt.optionId || ''}`));
+    if (onceOpt) return onceOpt.optionId;
+    const otherAllow = valid.find((opt) => !isAlwaysAllowPermissionOption(opt));
+    if (otherAllow) return otherAllow.optionId;
+    return valid[0]?.optionId || 'allow_once';
+  }
+
   function renderPermissionDock() {
     if (!permissionDockEl) return;
     const list = Array.from(state.pendingPermissions.values()).filter(
@@ -2532,6 +2550,9 @@
                 { optionId: 'allow_once', name: t('permAllowOnce'), kind: 'allow_once' },
                 { optionId: 'reject_once', name: t('permReject'), kind: 'reject_once' },
               ];
+        const preview = perm.grantPreview && perm.grantPreview.signature ? perm.grantPreview : null;
+        const hasAlwaysOpt = opts.some((opt) => isAlwaysAllowPermissionOption(opt));
+        const alwaysAllowOptId = pickAllowPermissionOptionId(opts);
         return `
           <div class="permission-card" data-perm-id="${escapeHtml(perm.id)}">
             <div class="permission-head">
@@ -2542,13 +2563,24 @@
             <div class="permission-actions">
               ${opts
                 .map((opt) => {
-                  const kind = String(opt.kind || opt.optionId || '').toLowerCase();
-                  const cls = kind.includes('reject') || kind.includes('deny') ? 'reject' : 'allow';
-                  return `<button type="button" class="permission-opt-btn ${cls}" data-perm-id="${escapeHtml(perm.id)}" data-opt-id="${escapeHtml(opt.optionId)}">${escapeHtml(opt.name || opt.optionId)}</button>`;
+                  const kind = `${String(opt.kind || '')} ${String(opt.optionId || '')}`.toLowerCase();
+                  const cls = kind.includes('reject') || kind.includes('deny') || kind.includes('cancel') ? 'reject' : 'allow';
+                  const rememberAttr = preview && isAlwaysAllowPermissionOption(opt) ? ' data-perm-remember="1"' : '';
+                  return `<button type="button" class="permission-opt-btn ${cls}" data-perm-id="${escapeHtml(perm.id)}" data-opt-id="${escapeHtml(opt.optionId)}"${rememberAttr}>${escapeHtml(opt.name || opt.optionId)}</button>`;
                 })
                 .join('')}
+              ${
+                preview && !hasAlwaysOpt
+                  ? `<button type="button" class="permission-opt-btn allow" data-perm-id="${escapeHtml(perm.id)}" data-opt-id="${escapeHtml(alwaysAllowOptId)}" data-perm-remember="1">${escapeHtml(t('permAlwaysAllow', { tool: preview.displayLabel || preview.signature }))}</button>`
+                  : ''
+              }
               <button type="button" class="permission-opt-btn reject" data-perm-id="${escapeHtml(perm.id)}" data-perm-cancel="1">${escapeHtml(t('permCancel'))}</button>
             </div>
+            ${
+              preview && hasAlwaysOpt
+                ? `<div class="perm-grant-hint">${escapeHtml(t('permWillRemember', { tool: preview.displayLabel || preview.signature }))}</div>`
+                : ''
+            }
           </div>
         `;
       })
@@ -2559,11 +2591,16 @@
         const permId = btn.getAttribute('data-perm-id');
         const optionId = btn.getAttribute('data-opt-id');
         const cancelled = btn.getAttribute('data-perm-cancel') === '1';
+        const remember = btn.getAttribute('data-perm-remember') === '1';
         btn.disabled = true;
         try {
           await apiFetch(`/api/permissions/${encodeURIComponent(permId)}`, {
             method: 'POST',
-            body: JSON.stringify(cancelled ? { cancelled: true } : { optionId }),
+            body: JSON.stringify(
+              cancelled
+                ? { cancelled: true }
+                : { optionId, ...(remember ? { remember: true, scope: 'global' } : {}) }
+            ),
           });
           state.pendingPermissions.delete(permId);
           renderPermissionDock();
@@ -3543,6 +3580,94 @@
   });
 
   // --- Right Inspector Drawer ---
+  function buildPermissionGrantsSectionHtml() {
+    const grants = Array.isArray(state.permissionGrants) ? state.permissionGrants : [];
+    return `
+      <div class="drawer-section" id="inspector-permission-grants-section">
+        <div class="drawer-section-title">${escapeHtml(t('permGrantsSection'))}</div>
+        <div id="perm-grants-list" class="perm-grants-list">
+          ${
+            grants.length
+              ? grants
+                  .map((grant) => {
+                    const scopeLabel =
+                      grant.scope === 'thread' ? t('permGrantScopeThread') : t('permGrantScopeGlobal');
+                    return `
+                      <div class="perm-grant-row" data-grant-id="${escapeHtml(grant.id)}">
+                        <div class="perm-grant-meta">
+                          <div class="perm-grant-title-row">
+                            <span class="perm-grant-label">${escapeHtml(grant.displayLabel || grant.signature)}</span>
+                            <span class="perm-grant-scope">${escapeHtml(scopeLabel)}</span>
+                          </div>
+                          <div class="perm-grant-sig">${escapeHtml(grant.signature)}</div>
+                          <div class="perm-grant-hits">${escapeHtml(t('permGrantHits', { n: Number(grant.hitCount || 0) }))}</div>
+                        </div>
+                        <button type="button" class="btn-danger-ghost perm-grant-revoke-btn" data-revoke-grant-id="${escapeHtml(grant.id)}">${escapeHtml(t('permGrantRevoke'))}</button>
+                      </div>
+                    `;
+                  })
+                  .join('')
+              : `<div class="drawer-text">${escapeHtml(t('permGrantsEmpty'))}</div>`
+          }
+        </div>
+        ${
+          grants.length
+            ? `<div class="conv-session-row" style="margin-top:8px;"><span></span><button type="button" id="perm-grants-clear-btn" class="btn-danger-ghost">${escapeHtml(t('permGrantsClearAll'))}</button></div>`
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  function bindPermissionGrantsEvents() {
+    const clearBtn = document.getElementById('perm-grants-clear-btn');
+    if (clearBtn) {
+      clearBtn.addEventListener('click', async () => {
+        clearBtn.disabled = true;
+        try {
+          await apiFetch('/api/settings/permission-grants', { method: 'DELETE' });
+          state.permissionGrants = [];
+          refreshPermissionGrantsSectionDom();
+          showToast(t('permGrantsClearedToast'));
+        } catch (err) {
+          clearBtn.disabled = false;
+          showToast(t('saveFailed', { msg: err.message }));
+        }
+      });
+    }
+
+    inspectorBody.querySelectorAll('.perm-grant-revoke-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const grantId = btn.getAttribute('data-revoke-grant-id');
+        if (!grantId) return;
+        btn.disabled = true;
+        try {
+          await apiFetch(`/api/settings/permission-grants/${encodeURIComponent(grantId)}`, {
+            method: 'DELETE',
+          });
+          state.permissionGrants = state.permissionGrants.filter((g) => g.id !== grantId);
+          refreshPermissionGrantsSectionDom();
+          showToast(t('permGrantRevokedToast'));
+        } catch (err) {
+          btn.disabled = false;
+          showToast(t('saveFailed', { msg: err.message }));
+        }
+      });
+    });
+  }
+
+  function refreshPermissionGrantsSectionDom() {
+    const sectionEl = document.getElementById('inspector-permission-grants-section');
+    if (!sectionEl) return;
+    const temp = document.createElement('div');
+    temp.innerHTML = buildPermissionGrantsSectionHtml().trim();
+    const nextEl = temp.firstElementChild;
+    if (nextEl) {
+      sectionEl.replaceWith(nextEl);
+      bindPermissionGrantsEvents();
+    }
+  }
+
   function renderInspectorRoutingHtml(entity) {
     const bots = state.entities.filter((e) => e.kind === 'bot');
     const title = entity && entity.kind === 'chief' ? t('routingSectionChief') : t('routingSectionGeneral');
@@ -4267,10 +4392,12 @@
     }
 
     bodyHtml += renderInspectorRoutingHtml(entity);
+    bodyHtml += buildPermissionGrantsSectionHtml();
     bodyHtml += buildPairingSectionHtml();
     inspectorBody.innerHTML = bodyHtml;
 
     bindInspectorRoutingClicks();
+    bindPermissionGrantsEvents();
     bindPairingSectionEvents();
 
     // Avatar upload, reset, and theme color swatch handlers
@@ -5142,6 +5269,30 @@
       return;
     }
 
+    if (eventName === 'permission_grants_changed') {
+      if (Array.isArray(payload.grants)) {
+        state.permissionGrants = payload.grants;
+        refreshPermissionGrantsSectionDom();
+      }
+      return;
+    }
+
+    if (eventName === 'permission_auto_granted') {
+      if (payload.grantId) {
+        const idx = state.permissionGrants.findIndex((g) => g.id === payload.grantId);
+        if (idx >= 0) {
+          const prev = state.permissionGrants[idx];
+          state.permissionGrants[idx] = {
+            ...prev,
+            hitCount: typeof payload.hitCount === 'number' ? payload.hitCount : Number(prev.hitCount || 0) + 1,
+            lastUsedAt: payload.lastUsedAt || prev.lastUsedAt,
+          };
+          refreshPermissionGrantsSectionDom();
+        }
+      }
+      return;
+    }
+
     if (eventName === 'run_status') {
       const runId = payload.runId || payload.id;
       if (!runId) return;
@@ -5419,6 +5570,8 @@
       'bot_deleted',
       'permission_request',
       'permission_resolved',
+      'permission_grants_changed',
+      'permission_auto_granted',
       'notification_settings_updated',
       'auth_settings_updated',
       'auth_tokens_updated',
@@ -5582,6 +5735,11 @@
           if (!wasBootstrapped) state.notifiedPermIds.add(perm.id);
         }
       });
+    }
+
+    if (Array.isArray(data.permissionGrants)) {
+      state.permissionGrants = data.permissionGrants;
+      refreshPermissionGrantsSectionDom();
     }
 
     if (!state.bootstrapped) {

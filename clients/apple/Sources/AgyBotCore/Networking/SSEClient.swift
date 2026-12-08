@@ -54,6 +54,8 @@ public enum SSEEvent: Sendable, Equatable {
     case runStatus(ActiveRun)
     case permissionRequest(PendingPermission)
     case permissionResolved(SSEPermissionResolvedPayload)
+    case permissionGrantsChanged([PermissionGrant])
+    case permissionAutoGranted(SSEPermissionAutoGrantedPayload)
     case superseded(reason: String)
     case authRevoked
     case authTokensUpdated
@@ -183,6 +185,14 @@ public struct SSEFrameParser: Sendable {
         case "permission_resolved":
             if let payload = try? decoder.decode(SSEPermissionResolvedPayload.self, from: data) {
                 return .permissionResolved(payload)
+            }
+        case "permission_grants_changed":
+            if let payload = try? decoder.decode(PermissionGrantsResponse.self, from: data) {
+                return .permissionGrantsChanged(payload.grants)
+            }
+        case "permission_auto_granted":
+            if let payload = try? decoder.decode(SSEPermissionAutoGrantedPayload.self, from: data) {
+                return .permissionAutoGranted(payload)
             }
         default:
             break

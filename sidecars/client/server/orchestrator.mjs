@@ -23,6 +23,13 @@ import {
 import { isAcpAvailable, runAcpTurn, closeAcpClient, getAcpSessionContextUsage } from './engine-acp.mjs';
 import { runLocalTurn, resolveLocalConfig, resolveProviderForBot } from './engine-local.mjs';
 import { computeEntityContextUsage } from './context-usage.mjs';
+import {
+  extractPermissionSignature,
+  isAlwaysAllowOption,
+  isRejectOption,
+  pickAllowOption,
+  pickOnceEquivalentOption,
+} from './permission-grants.mjs';
 
 const BOT_PALETTES = [
   { color: '#10B981', bg1: '#133A2E', bg2: '#0A211A' },
@@ -678,12 +685,55 @@ export function createOrchestrator({
       botName: entry.botName,
       toolCall: entry.toolCall,
       options: entry.options,
+      grantPreview: entry.grantPreview || null,
       createdAt: entry.createdAt,
     };
   }
 
+  function resolvePermissionThreadId(run, bot) {
+    const runThread = String(run?.threadId || '').trim();
+    if (runThread) return runThread;
+    const botId = String(bot?.id || '').trim();
+    if (botId.includes('::')) return botId.split('::')[0];
+    return botId;
+  }
+
+  function tryAutoGrantPermission({ run, bot, toolCall, options }) {
+    const sig = extractPermissionSignature(toolCall);
+    if (!sig.grantable) return null;
+    const threadId = resolvePermissionThreadId(run, bot);
+    const grant = db.findMatchingPermissionGrant(sig.signature, threadId);
+    if (!grant) return null;
+    const picked = pickAllowOption(options);
+    if (!picked?.optionId) return null;
+    db.touchPermissionGrantHit(grant.id);
+    const updatedGrant = db.getPermissionGrant(grant.id) || grant;
+    sseHub.broadcast('permission_auto_granted', {
+      runId: run?.runId || null,
+      threadId,
+      botId: bot.id,
+      botName: bot.name,
+      grantId: updatedGrant.id,
+      signature: updatedGrant.signature,
+      displayLabel: updatedGrant.displayLabel,
+      optionId: picked.optionId,
+      hitCount: updatedGrant.hitCount,
+      lastUsedAt: updatedGrant.lastUsedAt,
+    });
+    return { optionId: picked.optionId };
+  }
+
   function requestInteractivePermission({ run, bot, toolCall, options, signal }) {
     const id = `perm_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const sig = extractPermissionSignature(toolCall);
+    const grantPreview = sig.grantable
+      ? {
+          signature: sig.signature,
+          displayLabel: sig.displayLabel,
+          matchKind: sig.matchKind,
+        }
+      : null;
+
     return new Promise((resolve) => {
       let settled = false;
       const finish = (decision) => {
@@ -696,7 +746,7 @@ export function createOrchestrator({
         sseHub.broadcast('permission_resolved', {
           id,
           runId: run?.runId || null,
-          threadId: run?.threadId || bot.id,
+          threadId: resolvePermissionThreadId(run, bot),
           cancelled: Boolean(decision?.cancelled),
           optionId: decision?.optionId || null,
         });
@@ -715,11 +765,12 @@ export function createOrchestrator({
       const entry = {
         id,
         runId: run?.runId || null,
-        threadId: run?.threadId || bot.id,
+        threadId: resolvePermissionThreadId(run, bot),
         botId: bot.id,
         botName: bot.name,
         toolCall: toolCall || null,
         options: Array.isArray(options) ? options : [],
+        grantPreview,
         createdAt: Date.now(),
         finish,
       };
@@ -728,13 +779,73 @@ export function createOrchestrator({
     });
   }
 
-  function resolvePermission(permId, { optionId = null, cancelled = false } = {}) {
+  function resolvePermission(permId, { optionId = null, cancelled = false, remember = false, scope = 'global' } = {}) {
     const entry = pendingPermissions.get(permId);
     if (!entry) {
       return { ok: false, id: permId };
     }
-    entry.finish(cancelled || !optionId ? { cancelled: true } : { optionId: String(optionId) });
-    return { ok: true, id: permId };
+
+    const opts = Array.isArray(entry.options) ? entry.options : [];
+    const requestedOptId = optionId !== null && optionId !== undefined ? String(optionId) : '';
+    if (!cancelled && opts.length > 0 && requestedOptId && !opts.some((o) => String(o?.optionId || '') === requestedOptId)) {
+      return { ok: false, invalidOption: true, id: permId };
+    }
+
+    const shouldPersist =
+      !cancelled &&
+      Boolean(requestedOptId) &&
+      !isRejectOption(opts, requestedOptId) &&
+      (Boolean(remember) || isAlwaysAllowOption(opts, requestedOptId));
+
+    const acpOptionId = shouldPersist ? pickOnceEquivalentOption(opts, requestedOptId) : requestedOptId;
+    entry.finish(cancelled || !acpOptionId ? { cancelled: true } : { optionId: String(acpOptionId) });
+
+    let savedGrant = null;
+    if (shouldPersist) {
+      const sig = extractPermissionSignature(entry.toolCall);
+      if (sig.grantable) {
+        const cleanScope = scope === 'thread' && entry.threadId ? 'thread' : 'global';
+        const cleanScopeId = cleanScope === 'thread' ? entry.threadId : '';
+        savedGrant = db.upsertPermissionGrant({
+          signature: sig.signature,
+          scope: cleanScope,
+          scopeId: cleanScopeId,
+          toolName: sig.toolName,
+          displayLabel: sig.displayLabel,
+          matchKind: sig.matchKind,
+          sampleDetail: sig.sampleDetail,
+        });
+
+        for (const other of Array.from(pendingPermissions.values())) {
+          if (other.grantPreview?.signature !== savedGrant.signature) continue;
+          if (cleanScope === 'thread' && other.threadId !== cleanScopeId) continue;
+          const picked = pickAllowOption(other.options);
+          if (!picked?.optionId) continue;
+          db.touchPermissionGrantHit(savedGrant.id);
+          const latest = db.getPermissionGrant(savedGrant.id) || savedGrant;
+          sseHub.broadcast('permission_auto_granted', {
+            runId: other.runId || null,
+            threadId: other.threadId,
+            botId: other.botId,
+            botName: other.botName,
+            grantId: latest.id,
+            signature: latest.signature,
+            displayLabel: latest.displayLabel,
+            optionId: picked.optionId,
+            hitCount: latest.hitCount,
+            lastUsedAt: latest.lastUsedAt,
+          });
+          other.finish({ optionId: picked.optionId });
+        }
+
+        savedGrant = db.getPermissionGrant(savedGrant.id) || savedGrant;
+        sseHub.broadcast('permission_grants_changed', {
+          grants: db.listPermissionGrants(),
+        });
+      }
+    }
+
+    return { ok: true, id: permId, ...(savedGrant ? { grant: savedGrant } : {}) };
   }
 
   function getPendingPermissions() {
@@ -867,14 +978,19 @@ export function createOrchestrator({
         userPrompt: effectiveUserPrompt,
         cwd: process.cwd(),
         onProgress,
-        onPermissionRequest: ({ toolCall, options, signal: permSignal }) =>
-          requestInteractivePermission({
+        onPermissionRequest: ({ toolCall, options, signal: permSignal }) => {
+          const autoDecision = tryAutoGrantPermission({ run, bot, toolCall, options });
+          if (autoDecision) {
+            return autoDecision;
+          }
+          return requestInteractivePermission({
             run,
             bot,
             toolCall,
             options,
             signal: permSignal || signal,
-          }),
+          });
+        },
         signal,
       });
     } catch (err) {

@@ -25,6 +25,7 @@ export const SERVER_CAPABILITIES = Object.freeze([
   'interrupt_send',
   'bot_sessions',
   'context_usage',
+  'permission_grants',
 ]);
 
 export const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;

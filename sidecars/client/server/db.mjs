@@ -310,6 +310,21 @@ export function createDatabase(dataDir = resolveDataDir()) {
       updated_at TEXT NOT NULL,
       PRIMARY KEY (group_id, session_id, bot_id)
     );
+
+    CREATE TABLE IF NOT EXISTS permission_grants (
+      id TEXT PRIMARY KEY,
+      signature TEXT NOT NULL,
+      scope TEXT NOT NULL DEFAULT 'global',
+      scope_id TEXT NOT NULL DEFAULT '',
+      tool_name TEXT NOT NULL DEFAULT '',
+      display_label TEXT NOT NULL DEFAULT '',
+      match_kind TEXT NOT NULL DEFAULT 'cmd',
+      sample_detail TEXT NOT NULL DEFAULT '',
+      hit_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      last_used_at TEXT,
+      UNIQUE(signature, scope, scope_id)
+    );
   `);
 
   const botCols = db.prepare('PRAGMA table_info(bots)').all();
@@ -865,6 +880,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
       stmtDeleteThreadMessages.run(existing.id);
       stmtDeleteBotSessions.run(existing.id);
       db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ? OR bot_id = ?').run(existing.id, existing.id);
+      db.prepare("DELETE FROM permission_grants WHERE scope = 'thread' AND scope_id = ?").run(existing.id);
       const res = stmtDeleteBot.run(existing.id);
 
       if (existing.kind !== 'group') {
@@ -1726,6 +1742,122 @@ export function createDatabase(dataDir = resolveDataDir()) {
     return Number(info?.changes || 0);
   }
 
+  function mapPermissionGrantRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      signature: row.signature,
+      scope: row.scope || 'global',
+      scopeId: row.scope_id || '',
+      toolName: row.tool_name || '',
+      displayLabel: row.display_label || row.signature,
+      matchKind: row.match_kind || 'cmd',
+      sampleDetail: row.sample_detail || '',
+      hitCount: Number(row.hit_count || 0),
+      createdAt: row.created_at,
+      lastUsedAt: row.last_used_at || null,
+    };
+  }
+
+  function listPermissionGrants() {
+    return db
+      .prepare('SELECT * FROM permission_grants ORDER BY COALESCE(last_used_at, created_at) DESC, created_at DESC')
+      .all()
+      .map(mapPermissionGrantRow);
+  }
+
+  function getPermissionGrant(id) {
+    const row = db.prepare('SELECT * FROM permission_grants WHERE id = ?').get(String(id || ''));
+    return mapPermissionGrantRow(row);
+  }
+
+  function findMatchingPermissionGrant(signature, threadId = '') {
+    const sig = String(signature || '').trim();
+    if (!sig) return null;
+    const tid = String(threadId || '').trim();
+    const row = tid
+      ? db
+          .prepare(
+            `SELECT * FROM permission_grants
+             WHERE signature = ?
+               AND ((scope = 'thread' AND scope_id = ?) OR (scope = 'global' AND scope_id = ''))
+             ORDER BY CASE WHEN scope = 'thread' THEN 0 ELSE 1 END
+             LIMIT 1`
+          )
+          .get(sig, tid)
+      : db
+          .prepare(
+            `SELECT * FROM permission_grants
+             WHERE signature = ? AND scope = 'global' AND scope_id = ''
+             LIMIT 1`
+          )
+          .get(sig);
+    return mapPermissionGrantRow(row);
+  }
+
+  function upsertPermissionGrant({
+    signature,
+    scope = 'global',
+    scopeId = '',
+    toolName = '',
+    displayLabel = '',
+    matchKind = 'cmd',
+    sampleDetail = '',
+  }) {
+    const sig = String(signature || '').trim();
+    if (!sig) {
+      throw new Error('Permission grant signature is required');
+    }
+    const cleanScope = scope === 'thread' && String(scopeId || '').trim() ? 'thread' : 'global';
+    const cleanScopeId = cleanScope === 'thread' ? String(scopeId).trim() : '';
+    const id = `grant_${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+
+    db.prepare(
+      `INSERT INTO permission_grants (
+        id, signature, scope, scope_id, tool_name, display_label, match_kind, sample_detail, hit_count, created_at, last_used_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL)
+      ON CONFLICT(signature, scope, scope_id) DO UPDATE SET
+        tool_name = excluded.tool_name,
+        display_label = excluded.display_label,
+        match_kind = excluded.match_kind,
+        sample_detail = excluded.sample_detail`
+    ).run(
+      id,
+      sig,
+      cleanScope,
+      cleanScopeId,
+      String(toolName || '').trim(),
+      String(displayLabel || sig).trim(),
+      String(matchKind || 'cmd').trim(),
+      String(sampleDetail || '').slice(0, 220),
+      now
+    );
+
+    const row = db
+      .prepare('SELECT * FROM permission_grants WHERE signature = ? AND scope = ? AND scope_id = ?')
+      .get(sig, cleanScope, cleanScopeId);
+    return mapPermissionGrantRow(row);
+  }
+
+  function touchPermissionGrantHit(id) {
+    const now = new Date().toISOString();
+    const info = db
+      .prepare('UPDATE permission_grants SET hit_count = hit_count + 1, last_used_at = ? WHERE id = ?')
+      .run(now, String(id || ''));
+    return Number(info?.changes || 0) > 0;
+  }
+
+  function deletePermissionGrant(id) {
+    const info = db.prepare('DELETE FROM permission_grants WHERE id = ?').run(String(id || ''));
+    return Number(info?.changes || 0) > 0;
+  }
+
+  function clearPermissionGrants() {
+    const info = db.prepare('DELETE FROM permission_grants').run();
+    return Number(info?.changes || 0);
+  }
+
   function close() {
     try {
       db.close();
@@ -1775,5 +1907,12 @@ export function createDatabase(dataDir = resolveDataDir()) {
     deleteActiveInteractiveRun,
     listActiveInteractiveRuns,
     clearActiveInteractiveRuns,
+    listPermissionGrants,
+    getPermissionGrant,
+    findMatchingPermissionGrant,
+    upsertPermissionGrant,
+    touchPermissionGrantHit,
+    deletePermissionGrant,
+    clearPermissionGrants,
   };
 }

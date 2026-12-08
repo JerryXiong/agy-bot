@@ -1083,6 +1083,69 @@ struct SettingsView: View {
                 Toggle(store.t(.notifDockBadge), isOn: $store.dockBadgeEnabled)
             }
 
+            Section(store.t(.settingsAutoGrants)) {
+                if store.currentAPIClient() == nil {
+                    Text(store.t(.modelsOfflineHint))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if !store.permissionGrantsSupported {
+                    Text(store.t(.permGrantsUnsupported))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if store.permissionGrants.isEmpty {
+                    Text(store.t(.permGrantsEmpty))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(store.permissionGrants) { grant in
+                        HStack(alignment: .center, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(grant.displayLabel)
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                    Text(grant.scope == "thread" ? store.t(.permGrantScopeThread) : store.t(.permGrantScopeGlobal))
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(AgyTheme.accent(colorScheme).opacity(0.14)))
+                                        .foregroundStyle(AgyTheme.accent(colorScheme))
+                                }
+                                Text(grant.signature)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                if !grant.sampleDetail.isEmpty {
+                                    Text(grant.sampleDetail)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                                Text(store.t(.permGrantHits, vars: ["n": "\(grant.hitCount)"]))
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            Button(role: .destructive) {
+                                Task { await store.deletePermissionGrant(id: grant.id) }
+                            } label: {
+                                Text(store.t(.permGrantRevoke))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    Button(role: .destructive) {
+                        Task { await store.clearPermissionGrants() }
+                    } label: {
+                        Label(store.t(.permGrantsClearAll), systemImage: "trash")
+                    }
+                }
+            }
+
             Section(store.t(.settingsCache)) {
                 Button(role: .destructive) {
                     Task {
@@ -1095,6 +1158,9 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .task(id: store.activeProfileId) {
+            await store.refreshPermissionGrants()
+        }
     }
 
     // MARK: - 5. About & Versions

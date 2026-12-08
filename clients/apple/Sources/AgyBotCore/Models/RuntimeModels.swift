@@ -149,9 +149,88 @@ public struct PermissionOption: Codable, Sendable, Equatable, Identifiable, Hash
     }
 
     public var isDestructiveOrReject: Bool {
-        let k = (kind ?? optionId).lowercased()
-        return k.contains("reject") || k.contains("deny") || k.contains("cancel")
+        let combined = "\(kind ?? "") \(optionId)".lowercased()
+        return combined.contains("reject") || combined.contains("deny") || combined.contains("cancel")
     }
+
+    public var isAlwaysAllow: Bool {
+        guard !isDestructiveOrReject else { return false }
+        let combined = "\(kind ?? "") \(optionId)".lowercased()
+        return combined.contains("allow_always")
+    }
+}
+
+public struct PermissionGrantPreview: Codable, Sendable, Equatable, Hashable {
+    public var signature: String
+    public var displayLabel: String
+    public var matchKind: String
+
+    public init(signature: String, displayLabel: String, matchKind: String = "cmd") {
+        self.signature = signature
+        self.displayLabel = displayLabel
+        self.matchKind = matchKind
+    }
+}
+
+public struct PermissionGrant: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public let id: String
+    public var signature: String
+    public var scope: String
+    public var scopeId: String
+    public var toolName: String
+    public var displayLabel: String
+    public var matchKind: String
+    public var sampleDetail: String
+    public var hitCount: Int
+    public var createdAt: String
+    public var lastUsedAt: String?
+
+    public init(
+        id: String,
+        signature: String,
+        scope: String = "global",
+        scopeId: String = "",
+        toolName: String = "",
+        displayLabel: String,
+        matchKind: String = "cmd",
+        sampleDetail: String = "",
+        hitCount: Int = 0,
+        createdAt: String = "",
+        lastUsedAt: String? = nil
+    ) {
+        self.id = id
+        self.signature = signature
+        self.scope = scope
+        self.scopeId = scopeId
+        self.toolName = toolName
+        self.displayLabel = displayLabel
+        self.matchKind = matchKind
+        self.sampleDetail = sampleDetail
+        self.hitCount = hitCount
+        self.createdAt = createdAt
+        self.lastUsedAt = lastUsedAt
+    }
+}
+
+public struct PermissionGrantsResponse: Codable, Sendable, Equatable {
+    public var grants: [PermissionGrant]
+
+    public init(grants: [PermissionGrant] = []) {
+        self.grants = grants
+    }
+}
+
+public struct SSEPermissionAutoGrantedPayload: Codable, Sendable, Equatable {
+    public var runId: String?
+    public var threadId: String?
+    public var botId: String?
+    public var botName: String?
+    public var grantId: String?
+    public var signature: String?
+    public var displayLabel: String?
+    public var optionId: String?
+    public var hitCount: Int?
+    public var lastUsedAt: String?
 }
 
 public struct PermissionToolCall: Codable, Sendable, Equatable, Hashable {
@@ -202,6 +281,7 @@ public struct PendingPermission: Codable, Sendable, Equatable, Identifiable, Has
     public var kind: String?
     public var toolCall: PermissionToolCall?
     public var options: [PermissionOption]
+    public var grantPreview: PermissionGrantPreview?
     public var createdAt: Double?
 
     public init(
@@ -214,6 +294,7 @@ public struct PendingPermission: Codable, Sendable, Equatable, Identifiable, Has
         kind: String? = nil,
         toolCall: PermissionToolCall? = nil,
         options: [PermissionOption] = [],
+        grantPreview: PermissionGrantPreview? = nil,
         createdAt: Double? = nil
     ) {
         self.id = id
@@ -225,6 +306,7 @@ public struct PendingPermission: Codable, Sendable, Equatable, Identifiable, Has
         self.kind = kind
         self.toolCall = toolCall
         self.options = options
+        self.grantPreview = grantPreview
         self.createdAt = createdAt
     }
 
@@ -781,6 +863,7 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
     public var mockEngine: Bool?
     public var activeRuns: [ActiveRun]?
     public var pendingPermissions: [PendingPermission]?
+    public var permissionGrants: [PermissionGrant]?
 
     public init(
         version: String? = nil,
@@ -797,7 +880,8 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
         localLlm: LocalLlmPayload? = nil,
         mockEngine: Bool? = nil,
         activeRuns: [ActiveRun]? = nil,
-        pendingPermissions: [PendingPermission]? = nil
+        pendingPermissions: [PendingPermission]? = nil,
+        permissionGrants: [PermissionGrant]? = nil
     ) {
         self.version = version
         self.protocolVersion = protocolVersion
@@ -814,13 +898,14 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
         self.mockEngine = mockEngine
         self.activeRuns = activeRuns
         self.pendingPermissions = pendingPermissions
+        self.permissionGrants = permissionGrants
     }
 
     enum CodingKeys: String, CodingKey {
         case version, protocolVersion, serverInstanceId, syncCursor
         case entities, messagesByThread, threadMeta, auth
         case cloudEngine, acpAvailable, acpModels, acpProxy, localSettings, modelProviders, localLlm, mockEngine
-        case activeRuns, pendingPermissions
+        case activeRuns, pendingPermissions, permissionGrants
     }
 
     public init(from decoder: any Decoder) throws {
@@ -843,6 +928,7 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
         mockEngine = try? c.decodeIfPresent(Bool.self, forKey: .mockEngine)
         activeRuns = try? c.decodeIfPresent([ActiveRun].self, forKey: .activeRuns)
         pendingPermissions = try? c.decodeIfPresent([PendingPermission].self, forKey: .pendingPermissions)
+        permissionGrants = try? c.decodeIfPresent([PermissionGrant].self, forKey: .permissionGrants)
     }
 }
 
@@ -862,6 +948,33 @@ public struct SyncResponse: Codable, Sendable, Equatable {
     public var entities: [Entity]
     public var activeRuns: [ActiveRun]
     public var pendingPermissions: [PendingPermission]
+    public var permissionGrants: [PermissionGrant]?
+
+    public init(
+        serverInstanceId: String,
+        latestEventId: Int,
+        syncCursor: Int,
+        nextCursor: Int,
+        hasMore: Bool,
+        messages: [ChatMessage],
+        clearedThreads: [ClearedThreadDelta],
+        entities: [Entity],
+        activeRuns: [ActiveRun],
+        pendingPermissions: [PendingPermission],
+        permissionGrants: [PermissionGrant]? = nil
+    ) {
+        self.serverInstanceId = serverInstanceId
+        self.latestEventId = latestEventId
+        self.syncCursor = syncCursor
+        self.nextCursor = nextCursor
+        self.hasMore = hasMore
+        self.messages = messages
+        self.clearedThreads = clearedThreads
+        self.entities = entities
+        self.activeRuns = activeRuns
+        self.pendingPermissions = pendingPermissions
+        self.permissionGrants = permissionGrants
+    }
 }
 
 public struct MessagesPageResponse: Codable, Sendable, Equatable {

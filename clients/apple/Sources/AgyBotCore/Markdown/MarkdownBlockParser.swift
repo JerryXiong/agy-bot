@@ -129,7 +129,10 @@ public enum MarkdownBlockParser {
         guard !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return []
         }
-        let doc = Document(parsing: normalized, options: [.parseBlockDirectives, .parseMinimalDoxygen])
+        // Keep DocC block-directive & Doxygen options disabled: leading `@mention` lines
+        // (e.g. `@Chief ...` or `@行程官 ...`) would otherwise parse as BlockDirective nodes
+        // whose `format()` drops everything on the line after `@mention`.
+        let doc = Document(parsing: normalized)
         return convertChildren(Array(doc.children), idPrefix: "b")
     }
 

@@ -237,6 +237,45 @@ final class AgyBotCoreTests: XCTestCase {
         }
     }
 
+    func testMarkdownParserPreservesLeadingAtMentions() {
+        let cjkMention = "@行程官 我主要感觉自己一个人住香港不太熟悉，而且香港住宿起码500多。还是想从深圳步行过关。"
+        let cjkBlocks = MarkdownBlockParser.parse(cjkMention)
+        XCTAssertEqual(cjkBlocks.count, 1)
+        if case .paragraph(let attr) = cjkBlocks[0].kind {
+            XCTAssertEqual(String(attr.characters), cjkMention)
+        } else {
+            XCTFail("Expected leading CJK @mention to parse as a full paragraph")
+        }
+
+        let inlineMention = "@Chief please check **this** and @param foo"
+        let inlineBlocks = MarkdownBlockParser.parse(inlineMention)
+        XCTAssertEqual(inlineBlocks.count, 1)
+        if case .paragraph(let attr) = inlineBlocks[0].kind {
+            XCTAssertEqual(String(attr.characters), "@Chief please check this and @param foo")
+        } else {
+            XCTFail("Expected leading @Chief with inline formatting and @param to parse as a paragraph")
+        }
+
+        let multiBlock = """
+        @行程官 帮我看下这两个方案：
+
+        - 方案一：住福田口岸
+        - 方案二：住南山
+        """
+        let multiBlocks = MarkdownBlockParser.parse(multiBlock)
+        XCTAssertEqual(multiBlocks.count, 2)
+        if case .paragraph(let intro) = multiBlocks[0].kind {
+            XCTAssertEqual(String(intro.characters), "@行程官 帮我看下这两个方案：")
+        } else {
+            XCTFail("Expected first block to preserve @mention and prompt text")
+        }
+        if case .unorderedList(let items) = multiBlocks[1].kind {
+            XCTAssertEqual(items.count, 2)
+        } else {
+            XCTFail("Expected trailing list block")
+        }
+    }
+
     // MARK: - SSE Frame Parser
 
     func testSSEFrameParserDecodesMultilineAndTypedEvents() {
@@ -561,5 +600,122 @@ final class AgyBotCoreTests: XCTestCase {
         try await hostClient.revokePairedDevice(id: exchanged.device.id)
         let devicesAfterRevoke = try await hostClient.listPairedDevices()
         XCTAssertFalse(devicesAfterRevoke.contains(where: { $0.id == exchanged.device.id && $0.active }))
+    }
+
+    func testPermissionGrantsModelsAndSSEDecoding() throws {
+        let permJson = """
+        {
+          "id": "perm_123",
+          "runId": "run_1",
+          "threadId": "grp_hk",
+          "botId": "bot_travel",
+          "botName": "行程官",
+          "toolCall": {
+            "title": "Run CLI",
+            "name": "run_command",
+            "kind": "execute",
+            "rawInput": { "CommandLine": "gcalendar events list" }
+          },
+          "options": [
+            { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
+            { "optionId": "allow_always", "name": "Allow always", "kind": "allow" },
+            { "optionId": "reject_once", "name": "Reject", "kind": "reject_once" }
+          ],
+          "grantPreview": {
+            "signature": "cmd:gcalendar",
+            "displayLabel": "gcalendar",
+            "matchKind": "cmd"
+          },
+          "createdAt": 1733640000000
+        }
+        """
+        let perm = try JSONDecoder().decode(PendingPermission.self, from: Data(permJson.utf8))
+        XCTAssertEqual(perm.grantPreview?.signature, "cmd:gcalendar")
+        XCTAssertEqual(perm.grantPreview?.displayLabel, "gcalendar")
+        XCTAssertEqual(perm.options[0].isAlwaysAllow, false)
+        XCTAssertEqual(perm.options[1].isAlwaysAllow, true)
+        XCTAssertEqual(perm.options[2].isDestructiveOrReject, true)
+
+        let grantsPayload = """
+        {
+          "grants": [
+            {
+              "id": "grant_1",
+              "signature": "cmd:gcalendar",
+              "scope": "global",
+              "scopeId": "",
+              "toolName": "run_command",
+              "displayLabel": "gcalendar",
+              "matchKind": "cmd",
+              "sampleDetail": "gcalendar events list",
+              "hitCount": 3,
+              "createdAt": "2026-12-08T07:00:00.000Z",
+              "lastUsedAt": "2026-12-08T07:05:00.000Z"
+            }
+          ]
+        }
+        """
+        let grantsEvent = SSEFrameParser.decodeEvent(
+            from: RawSSEFrame(id: 42, event: "permission_grants_changed", data: grantsPayload)
+        )
+        guard case .permissionGrantsChanged(let decodedGrants) = grantsEvent else {
+            return XCTFail("Expected .permissionGrantsChanged")
+        }
+        XCTAssertEqual(decodedGrants.count, 1)
+        XCTAssertEqual(decodedGrants[0].signature, "cmd:gcalendar")
+        XCTAssertEqual(decodedGrants[0].hitCount, 3)
+
+        let autoGrantPayload = """
+        {
+          "runId": "run_2",
+          "threadId": "grp_hk",
+          "grantId": "grant_1",
+          "signature": "cmd:gcalendar",
+          "displayLabel": "gcalendar",
+          "optionId": "allow_once",
+          "hitCount": 4,
+          "lastUsedAt": "2026-12-08T07:10:00.000Z"
+        }
+        """
+        let autoEvent = SSEFrameParser.decodeEvent(
+            from: RawSSEFrame(id: 43, event: "permission_auto_granted", data: autoGrantPayload)
+        )
+        guard case .permissionAutoGranted(let autoPayload) = autoEvent else {
+            return XCTFail("Expected .permissionAutoGranted")
+        }
+        XCTAssertEqual(autoPayload.grantId, "grant_1")
+        XCTAssertEqual(autoPayload.hitCount, 4)
+
+        let syncJson = """
+        {
+          "serverInstanceId": "inst-1",
+          "latestEventId": 43,
+          "syncCursor": 12,
+          "nextCursor": 12,
+          "hasMore": false,
+          "messages": [],
+          "clearedThreads": [],
+          "entities": [],
+          "activeRuns": [],
+          "pendingPermissions": [],
+          "permissionGrants": [
+            {
+              "id": "grant_1",
+              "signature": "cmd:gcalendar",
+              "scope": "global",
+              "scopeId": "",
+              "toolName": "run_command",
+              "displayLabel": "gcalendar",
+              "matchKind": "cmd",
+              "sampleDetail": "gcalendar events list",
+              "hitCount": 4,
+              "createdAt": "2026-12-08T07:00:00.000Z"
+            }
+          ]
+        }
+        """
+        let syncDecoded = try JSONDecoder().decode(SyncResponse.self, from: Data(syncJson.utf8))
+        XCTAssertEqual(syncDecoded.permissionGrants?.count, 1)
+        XCTAssertEqual(syncDecoded.permissionGrants?.first?.signature, "cmd:gcalendar")
     }
 }

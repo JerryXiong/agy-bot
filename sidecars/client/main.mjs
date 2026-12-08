@@ -1655,6 +1655,7 @@ export async function startServer(opts = {}) {
           standaloneUrl: getStandaloneUrl(),
           activeRuns: orchestrator.getActiveRuns(),
           pendingPermissions: orchestrator.getPendingPermissions(),
+          permissionGrants: db.listPermissionGrants(),
         });
         return;
       }
@@ -1691,6 +1692,7 @@ export async function startServer(opts = {}) {
           entities: enrichedEntities,
           activeRuns: orchestrator.getActiveRuns(),
           pendingPermissions: orchestrator.getPendingPermissions(),
+          permissionGrants: db.listPermissionGrants(),
         });
         return;
       }
@@ -2368,6 +2370,33 @@ export async function startServer(opts = {}) {
         return;
       }
 
+      // GET /api/settings/permission-grants & DELETE /api/settings/permission-grants(/:id)
+      if (pathname === '/api/settings/permission-grants') {
+        if (method === 'GET') {
+          sendJson(res, 200, { grants: db.listPermissionGrants() });
+          return;
+        }
+        if (method === 'DELETE') {
+          const deleted = db.clearPermissionGrants();
+          sseHub.broadcast('permission_grants_changed', { grants: [] });
+          sendJson(res, 200, { ok: true, deleted });
+          return;
+        }
+      }
+
+      const permGrantMatch = pathname.match(/^\/api\/settings\/permission-grants\/([^/]+)$/);
+      if (method === 'DELETE' && permGrantMatch) {
+        const grantId = decodeParam(permGrantMatch[1]);
+        const deleted = db.deletePermissionGrant(grantId);
+        if (!deleted) {
+          sendJson(res, 404, { error: 'Permission grant not found' });
+          return;
+        }
+        sseHub.broadcast('permission_grants_changed', { grants: db.listPermissionGrants() });
+        sendJson(res, 200, { ok: true, id: grantId });
+        return;
+      }
+
       // POST /api/permissions/:id
       const permMatch = pathname.match(/^\/api\/permissions\/([^/]+)$/);
       if (method === 'POST' && permMatch) {
@@ -2376,7 +2405,13 @@ export async function startServer(opts = {}) {
         const result = orchestrator.resolvePermission(permId, {
           optionId: body.optionId,
           cancelled: Boolean(body.cancelled),
+          remember: Boolean(body.remember),
+          scope: body.scope === 'thread' ? 'thread' : 'global',
         });
+        if (result.invalidOption) {
+          sendJson(res, 400, { error: 'Invalid permission optionId' });
+          return;
+        }
         if (!result.ok) {
           sendJson(res, 404, { error: 'Permission request not found or already resolved' });
           return;

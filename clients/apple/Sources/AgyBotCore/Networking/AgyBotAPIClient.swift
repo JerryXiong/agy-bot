@@ -516,14 +516,41 @@ public actor AgyBotAPIClient {
         return data
     }
 
-    public func resolvePermission(id: String, optionId: String?, cancelled: Bool) async throws {
+    public func resolvePermission(
+        id: String,
+        optionId: String?,
+        cancelled: Bool,
+        remember: Bool = false,
+        scope: String = "global"
+    ) async throws {
         struct Payload: Encodable {
             let optionId: String?
             let cancelled: Bool
+            let remember: Bool
+            let scope: String
         }
         let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        let body = try encoder.encode(Payload(optionId: optionId, cancelled: cancelled))
+        let body = try encoder.encode(
+            Payload(optionId: optionId, cancelled: cancelled, remember: remember, scope: scope)
+        )
         let req = try makeRequest(method: "POST", path: "/api/permissions/\(encodedId)", body: body, contentType: "application/json")
+        _ = try await performRaw(req)
+    }
+
+    public func fetchPermissionGrants() async throws -> [PermissionGrant] {
+        let req = try makeRequest(method: "GET", path: "/api/settings/permission-grants", timeout: 10)
+        let res = try await performJSON(req, as: PermissionGrantsResponse.self)
+        return res.grants
+    }
+
+    public func deletePermissionGrant(id: String) async throws {
+        let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let req = try makeRequest(method: "DELETE", path: "/api/settings/permission-grants/\(encodedId)", timeout: 10)
+        _ = try await performRaw(req)
+    }
+
+    public func clearPermissionGrants() async throws {
+        let req = try makeRequest(method: "DELETE", path: "/api/settings/permission-grants", timeout: 10)
         _ = try await performRaw(req)
     }
 

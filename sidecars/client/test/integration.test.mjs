@@ -1414,3 +1414,260 @@ test('v0.3.1 native client protocol: QR pairing, token auth, remote enforcement,
     await fs.rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test('Persistent Always-Allow tool grants: preview, fail-closed reject, sibling flush, auto-grant, sync, and immediate revoke', async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-bot-perm-grants-e2e-'));
+  const dataDir = path.join(tempDir, 'data');
+  const mockAcpBin = path.join(tempDir, 'mock-acp-grants.mjs');
+
+  await fs.writeFile(
+    mockAcpBin,
+    `#!/usr/bin/env node
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let sessSeq = 0;
+let permSeq = 0;
+const pendingPerm = new Map();
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (msg.method === 'session/new') {
+    const sid = 'sess-grant-' + (++sessSeq);
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid, models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'auto' } } });
+  } else if (msg.method === 'session/resume' || msg.method === 'session/load') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32001, message: 'session not found' } });
+  } else if (msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  } else if (msg.method === 'session/prompt') {
+    const sid = msg.params.sessionId;
+    const text = msg.params.prompt?.[0]?.text || '';
+    const permId = ++permSeq;
+    pendingPerm.set(permId, { promptId: msg.id, sid });
+    const cmd = text.includes('GMAIL') ? 'gmail search "is:unread"' : 'gcalendar events list';
+    send({
+      jsonrpc: '2.0',
+      id: permId,
+      method: 'session/request_permission',
+      params: {
+        sessionId: sid,
+        toolCall: { toolCallId: 'tc_' + permId, name: 'run_command', kind: 'execute', title: 'Run CLI', rawInput: { CommandLine: cmd } },
+        options: [
+          { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'allow_always', name: 'Allow always', kind: 'allow_always' },
+          { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' }
+        ]
+      }
+    });
+  } else if (msg.id && pendingPerm.has(msg.id)) {
+    const { promptId, sid } = pendingPerm.get(msg.id);
+    pendingPerm.delete(msg.id);
+    const chosen = msg.result?.outcome?.optionId || 'cancelled';
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OUTCOME:' + chosen } } } });
+    send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+    { mode: 0o755 }
+  );
+
+  const acpLauncher = process.platform === 'win32' ? path.join(tempDir, 'mock-acp-grants.cmd') : mockAcpBin;
+  if (process.platform === 'win32') {
+    await fs.writeFile(acpLauncher, `@echo off\r\n"${process.execPath}" "${mockAcpBin}" %*\r\n`, 'utf8');
+  }
+
+  const prevBin = process.env.AGY_BOT_ACP_BIN;
+  const prevArgs = process.env.AGY_BOT_ACP_ARGS;
+  await closeAcpClient();
+  process.env.AGY_BOT_ACP_BIN = acpLauncher;
+  process.env.AGY_BOT_ACP_ARGS = '[]';
+
+  const srv = await startServer({ port: 0, standalonePort: 0, dataDir, mockEngine: false });
+  const baseUrl = `http://127.0.0.1:${srv.port}`;
+  const sse = connectSseClient(baseUrl);
+
+  try {
+    await sse.connected;
+
+    // Create a specialist bot + group for cross-thread / sibling permission flush testing
+    const botRes = await apiJson(baseUrl, '/api/bots', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Traveler', role: 'Travel', engine: 'acp', model: 'gemini-4-hydrogen-high' }),
+    });
+    assert.equal(botRes.status, 201);
+    const travelBotId = botRes.body.entity.id;
+
+    // 1. Rejecting or cancelling with remember: true MUST NOT persist any grant
+    await apiJson(baseUrl, '/api/threads/chief/messages', {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Check calendar #1', lang: 'en' }),
+    });
+    const perm1 = await sse.waitFor((e) => e.event === 'permission_request', 5000, 'perm1');
+    assert.equal(perm1.data.grantPreview?.signature, 'cmd:gcalendar');
+    assert.equal(perm1.data.grantPreview?.displayLabel, 'gcalendar');
+
+    const badOptRes = await apiJson(baseUrl, `/api/permissions/${encodeURIComponent(perm1.data.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ optionId: 'bogus_opt', remember: true }),
+    });
+    assert.equal(badOptRes.status, 400);
+
+    const rejectRememberRes = await apiJson(baseUrl, `/api/permissions/${encodeURIComponent(perm1.data.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ optionId: 'reject_once', remember: true }),
+    });
+    assert.equal(rejectRememberRes.status, 200);
+    assert.equal(rejectRememberRes.body.grant, undefined);
+
+    const grantsAfterReject = await apiJson(baseUrl, '/api/settings/permission-grants');
+    assert.deepEqual(grantsAfterReject.body.grants, []);
+
+    await sse.waitFor(
+      (e) => e.event === 'message_added' && e.data.threadId === 'chief' && e.data.message.role === 'bot' && e.data.message.text.includes('OUTCOME:reject_once'),
+      5000,
+      'reply after reject_once'
+    );
+
+    // 2. Two concurrent pending gcalendar permissions -> approving first with allow_always flushes second & sends allow_once to ACP
+    await apiJson(baseUrl, '/api/threads/chief/messages', {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Check calendar #2', lang: 'en' }),
+    });
+    const permChief = await sse.waitFor(
+      (e) => e.event === 'permission_request' && e.data.id !== perm1.data.id && e.data.threadId === 'chief',
+      5000,
+      'permChief'
+    );
+
+    await apiJson(baseUrl, `/api/threads/${encodeURIComponent(travelBotId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Check calendar #3', lang: 'en' }),
+    });
+    const permTravel = await sse.waitFor(
+      (e) => e.event === 'permission_request' && e.data.threadId === travelBotId,
+      5000,
+      'permTravel'
+    );
+
+    const approveAlwaysRes = await apiJson(baseUrl, `/api/permissions/${encodeURIComponent(permChief.data.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ optionId: 'allow_always', remember: true, scope: 'global' }),
+    });
+    assert.equal(approveAlwaysRes.status, 200);
+    assert.equal(approveAlwaysRes.body.grant?.signature, 'cmd:gcalendar');
+    assert.equal(approveAlwaysRes.body.grant?.hitCount, 1);
+
+    await sse.waitFor(
+      (e) => e.event === 'permission_auto_granted' && e.data.threadId === travelBotId && e.data.signature === 'cmd:gcalendar',
+      5000,
+      'sibling flush auto-grant'
+    );
+    await sse.waitFor(
+      (e) => e.event === 'permission_grants_changed' && Array.isArray(e.data.grants) && e.data.grants.length === 1,
+      5000,
+      'permission_grants_changed'
+    );
+    await sse.waitFor(
+      (e) => e.event === 'message_added' && e.data.threadId === 'chief' && e.data.message.role === 'bot' && e.data.message.text.includes('OUTCOME:allow_once'),
+      5000,
+      'chief reply sent allow_once to ACP'
+    );
+
+    // 3. Subsequent turn after /new session auto-grants with zero permission_request
+    await apiJson(baseUrl, '/api/bots/chief/sessions/new', { method: 'POST', body: '{}' });
+    const permCountBefore = sse.events.filter((e) => e.event === 'permission_request').length;
+    await apiJson(baseUrl, '/api/threads/chief/messages', {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Check calendar #4', lang: 'en' }),
+    });
+    await sse.waitFor(
+      (e) => e.event === 'permission_auto_granted' && e.data.threadId === 'chief' && e.data.hitCount === 2,
+      5000,
+      'subsequent auto-grant hitCount=2'
+    );
+    const permCountAfter = sse.events.filter((e) => e.event === 'permission_request').length;
+    assert.equal(permCountAfter, permCountBefore);
+
+    // 4. Thread-scoped grant isolates other threads
+    await apiJson(baseUrl, `/api/threads/${encodeURIComponent(travelBotId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Check GMAIL #1', lang: 'en' }),
+    });
+    const permGmailTravel = await sse.waitFor(
+      (e) => e.event === 'permission_request' && e.data.threadId === travelBotId && e.data.grantPreview?.signature === 'cmd:gmail',
+      5000,
+      'permGmailTravel'
+    );
+    const threadGrantRes = await apiJson(baseUrl, `/api/permissions/${encodeURIComponent(permGmailTravel.data.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ optionId: 'allow_once', remember: true, scope: 'thread' }),
+    });
+    assert.equal(threadGrantRes.status, 200);
+    assert.equal(threadGrantRes.body.grant?.scope, 'thread');
+    assert.equal(threadGrantRes.body.grant?.scopeId, travelBotId);
+
+    // Chief should STILL prompt for gmail because grant is scoped to travelBotId
+    await apiJson(baseUrl, '/api/threads/chief/messages', {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Check GMAIL #2', lang: 'en' }),
+    });
+    const permGmailChief = await sse.waitFor(
+      (e) => e.event === 'permission_request' && e.data.threadId === 'chief' && e.data.grantPreview?.signature === 'cmd:gmail',
+      5000,
+      'permGmailChief still prompts'
+    );
+    await apiJson(baseUrl, `/api/permissions/${encodeURIComponent(permGmailChief.data.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ cancelled: true, remember: true }),
+    });
+
+    // 5. Bootstrap and Sync expose permissionGrants
+    const bootRes = await apiJson(baseUrl, '/api/bootstrap?messagesLimit=10');
+    assert.equal(bootRes.status, 200);
+    assert.equal(bootRes.body.permissionGrants.length, 2);
+
+    const syncRes = await apiJson(baseUrl, '/api/sync?since=0&limit=50');
+    assert.equal(syncRes.status, 200);
+    assert.equal(syncRes.body.permissionGrants.length, 2);
+
+    // 6. Revoking grant immediately restores prompting; unknown id returns 404; clear all deletes remainder
+    const missingDel = await apiJson(baseUrl, '/api/settings/permission-grants/nonexistent', { method: 'DELETE' });
+    assert.equal(missingDel.status, 404);
+
+    const gcalGrantId = approveAlwaysRes.body.grant.id;
+    const delRes = await apiJson(baseUrl, `/api/settings/permission-grants/${encodeURIComponent(gcalGrantId)}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 200);
+
+    await apiJson(baseUrl, '/api/threads/chief/messages', {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Check calendar #5 after revoke', lang: 'en' }),
+    });
+    const permAfterRevoke = await sse.waitFor(
+      (e) => e.event === 'permission_request' && e.data.threadId === 'chief' && e.data.grantPreview?.signature === 'cmd:gcalendar' && e.data.id !== permChief.data.id,
+      5000,
+      'prompt restored after revoke'
+    );
+    await apiJson(baseUrl, `/api/permissions/${encodeURIComponent(permAfterRevoke.data.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ optionId: 'allow_once' }),
+    });
+
+    const clearRes = await apiJson(baseUrl, '/api/settings/permission-grants', { method: 'DELETE' });
+    assert.equal(clearRes.status, 200);
+    assert.equal(clearRes.body.deleted, 1);
+  } finally {
+    sse.close();
+    await srv.close();
+    await closeAcpClient();
+    if (prevBin === undefined) delete process.env.AGY_BOT_ACP_BIN;
+    else process.env.AGY_BOT_ACP_BIN = prevBin;
+    if (prevArgs === undefined) delete process.env.AGY_BOT_ACP_ARGS;
+    else process.env.AGY_BOT_ACP_ARGS = prevArgs;
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
+});

@@ -160,6 +160,12 @@ test('web/index.html, web/app.js, and web/styles.css share consistent IDs and CS
   assert.ok(appJs.includes('/api/auth/session'));
   assert.ok(appJs.includes('auth_revoked'));
   assert.ok(appJs.includes('loadOlderMessages'));
+  assert.ok(appJs.includes('/api/settings/permission-grants'));
+  assert.ok(appJs.includes('permission_grants_changed'));
+  assert.ok(appJs.includes('permission_auto_granted'));
+  assert.ok(appJs.includes('data-perm-remember="1"'));
+  assert.ok(cssClasses.has('perm-grants-list'));
+  assert.ok(cssClasses.has('perm-grant-row'));
 });
 
 test('web/app.js background SSE policy and focused-thread unread suppression enforce review invariants', async () => {

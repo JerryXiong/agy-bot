@@ -102,6 +102,8 @@ public final class AppStore {
     public private(set) var activeRunIdByThread: [String: String] = [:]
     public private(set) var runningCount: Int = 0
     public var pendingPermissions: [String: PendingPermission] = [:]
+    public var permissionGrants: [PermissionGrant] = []
+    public var permissionGrantsSupported: Bool = true
     public var composerDrafts: [String: String] = [:]
     public var pendingAttachments: [AttachmentItem] = []
     public var isUploadingAttachment: Bool = false
@@ -517,6 +519,8 @@ public final class AppStore {
         self.runFlushTask = nil
         syncRunningThreadIndex()
         self.pendingPermissions.removeAll()
+        self.permissionGrants = []
+        self.permissionGrantsSupported = true
         self.hasBootstrappedOnce = false
         self.connectionStatus = .connecting
 
@@ -673,6 +677,8 @@ public final class AppStore {
             pendingPermissions[perm.id] = perm
             if !hasBootstrappedOnce { notifiedPermIds.insert(perm.id) }
         }
+        permissionGrants = boot.permissionGrants ?? []
+        permissionGrantsSupported = true
 
         hasBootstrappedOnce = true
         restoreSelectedThread()
@@ -707,6 +713,10 @@ public final class AppStore {
         pendingPermissions.removeAll()
         for perm in delta.pendingPermissions {
             pendingPermissions[perm.id] = perm
+        }
+        if let grants = delta.permissionGrants {
+            permissionGrants = grants
+            permissionGrantsSupported = true
         }
 
         restoreSelectedThread()
@@ -881,6 +891,21 @@ public final class AppStore {
 
         case .permissionResolved(let resolved):
             pendingPermissions.removeValue(forKey: resolved.id)
+
+        case .permissionGrantsChanged(let grants):
+            permissionGrants = grants
+            permissionGrantsSupported = true
+
+        case .permissionAutoGranted(let payload):
+            if let gid = payload.grantId,
+               let idx = permissionGrants.firstIndex(where: { $0.id == gid }) {
+                var updated = permissionGrants[idx]
+                updated.hitCount = payload.hitCount ?? (updated.hitCount + 1)
+                if let usedAt = payload.lastUsedAt {
+                    updated.lastUsedAt = usedAt
+                }
+                permissionGrants[idx] = updated
+            }
 
         case .authRevoked:
             disconnectSSE()
@@ -1097,6 +1122,9 @@ public final class AppStore {
                 activeProfileId = nil
                 entities = []
                 messagesByThread = [:]
+                pendingPermissions.removeAll()
+                permissionGrants = []
+                permissionGrantsSupported = true
                 connectionStatus = .offline("No server configured")
                 showOnboardingSheet = true
             }
@@ -1357,12 +1385,74 @@ public final class AppStore {
         }
     }
 
-    public func resolvePermission(id: String, optionId: String?, cancelled: Bool) async {
+    public func resolvePermission(
+        id: String,
+        optionId: String?,
+        cancelled: Bool,
+        remember: Bool = false,
+        scope: String = "global"
+    ) async {
         guard let apiClient else { return }
         pendingPermissions.removeValue(forKey: id)
         do {
-            try await apiClient.resolvePermission(id: id, optionId: optionId, cancelled: cancelled)
+            try await apiClient.resolvePermission(
+                id: id,
+                optionId: optionId,
+                cancelled: cancelled,
+                remember: remember,
+                scope: scope
+            )
+            if remember && !cancelled {
+                await refreshPermissionGrants()
+            }
         } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func refreshPermissionGrants() async {
+        guard let apiClient else {
+            permissionGrants = []
+            return
+        }
+        do {
+            let grants = try await apiClient.fetchPermissionGrants()
+            permissionGrants = grants
+            permissionGrantsSupported = true
+        } catch let apiErr as APIError {
+            if case .httpError(let status, _, _) = apiErr, status == 404 {
+                permissionGrantsSupported = false
+                permissionGrants = []
+            } else {
+                showToast(apiErr.localizedDescription)
+            }
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func deletePermissionGrant(id: String) async {
+        guard let apiClient else { return }
+        let previous = permissionGrants
+        permissionGrants.removeAll { $0.id == id }
+        do {
+            try await apiClient.deletePermissionGrant(id: id)
+            showToast(t(.permGrantRevokedToast))
+        } catch {
+            permissionGrants = previous
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func clearPermissionGrants() async {
+        guard let apiClient else { return }
+        let previous = permissionGrants
+        permissionGrants = []
+        do {
+            try await apiClient.clearPermissionGrants()
+            showToast(t(.permGrantsClearedToast))
+        } catch {
+            permissionGrants = previous
             showToast(error.localizedDescription)
         }
     }

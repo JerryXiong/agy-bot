@@ -11,7 +11,6 @@ struct ChatPaneView: View {
     @State private var showModelPopover = false
     @State private var showSessionsPopover = false
     @State private var isDropTargeted = false
-    @State private var scrollTracker = ScrollPositionTracker()
 
     private var hasActiveRun: Bool { store.runningThreadIds.contains(entity.id) }
     private var hasPendingPermission: Bool { !store.pendingPermissions(for: entity.id).isEmpty }
@@ -25,9 +24,11 @@ struct ChatPaneView: View {
                     legacyPluginNoticeBanner(version: legacyVer)
                     Divider().overlay(AgyTheme.hairline(colorScheme))
                 }
-                messageStream
+                ThreadMessageStreamView(store: store, entity: entity)
+                    .id("\(entity.id)::\(entity.agyConversationId ?? "")")
                 ActiveRunFooterView(store: store, entity: entity)
                 ComposerView(store: store, entity: entity)
+                    .zIndex(10)
             }
             .background(AgyTheme.canvasBackground(colorScheme))
 
@@ -482,20 +483,62 @@ struct ChatPaneView: View {
         .frame(width: 270, height: 360)
     }
 
-    // MARK: - Message Stream (Isolated history vs live run to prevent 16Hz re-layout jitter)
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        var handled = false
+        for provider in providers.prefix(5) {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                handled = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    let url: URL?
+                    if let u = item as? URL {
+                        url = u
+                    } else if let data = item as? Data {
+                        url = URL(dataRepresentation: data, relativeTo: nil)
+                    } else {
+                        url = nil
+                    }
+                    guard let fileURL = url, let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return }
+                    let mime = UTType(filenameExtension: fileURL.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                    let name = fileURL.lastPathComponent
+                    Task { @MainActor in
+                        await store.uploadAttachment(data: data, filename: name, mimeType: mime)
+                    }
+                }
+            }
+        }
+        return handled
+    }
+}
 
-    private var messageStream: some View {
+// MARK: - Isolated Thread Message Stream & Convergence Scroll Tracker
+
+private struct ThreadMessageStreamView: View {
+    @Bindable var store: AppStore
+    let entity: Entity
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var scrollTracker = ScrollPositionTracker()
+    @State private var needsInitialBottomPin = true
+
+    private var hasActiveRun: Bool { store.runningThreadIds.contains(entity.id) }
+
+    var body: some View {
         let messages = store.messages(for: entity.id)
         let pagination = store.paginationByThread[entity.id] ?? ThreadPaginationState()
         let activeRunId = store.activeRunIdByThread[entity.id]
 
-        return ScrollViewReader { proxy in
+        ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
+                    ScrollViewTopIntrospectorView(tracker: scrollTracker)
+                        .frame(height: 0)
+
                     if pagination.hasMoreBefore {
                         HStack {
                             Spacer()
                             Button {
+                                needsInitialBottomPin = false
+                                scrollTracker.markUserScrolledManually()
                                 let anchorId = messages.first?.id
                                 Task {
                                     await store.loadOlderMessages(for: entity.id)
@@ -549,10 +592,10 @@ struct ChatPaneView: View {
                         store: store,
                         entity: entity,
                         onStreamingGrew: {
-                            if scrollTracker.isNearBottom(threshold: 320) {
-                                DispatchQueue.main.async {
-                                    scrollTracker.scrollToBottomClamped()
-                                }
+                            if !scrollTracker.isInitialPinActive &&
+                                !scrollTracker.userHasScrolledManually &&
+                                scrollTracker.isNearBottom(threshold: 320) {
+                                scrollTracker.scrollToBottom(proxy: proxy)
                             }
                         }
                     )
@@ -565,123 +608,278 @@ struct ChatPaneView: View {
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
             }
-            .id(entity.id)
             .onAppear {
-                guard !messages.isEmpty || hasActiveRun else { return }
-                proxy.scrollTo("bottom_anchor", anchor: .bottom)
-                DispatchQueue.main.async {
-                    scrollTracker.scrollToBottomClamped()
+                if !messages.isEmpty || hasActiveRun {
+                    triggerInitialPin(proxy: proxy)
+                }
+            }
+            .onDisappear {
+                scrollTracker.detach()
+            }
+            .onChange(of: messages.isEmpty) { wasEmpty, isEmpty in
+                if wasEmpty && !isEmpty {
+                    needsInitialBottomPin = true
                 }
             }
             .onChange(of: messages.last?.id) { _, _ in
+                if needsInitialBottomPin && !messages.isEmpty {
+                    triggerInitialPin(proxy: proxy)
+                    return
+                }
                 let isUserSent = messages.last?.isUser == true
-                let shouldStick = isUserSent || scrollTracker.isNearBottom(threshold: 320)
+                if isUserSent {
+                    scrollTracker.clearManualScrollForUserSend()
+                }
+                let shouldStick = isUserSent || (!scrollTracker.userHasScrolledManually && scrollTracker.isNearBottom(threshold: 320))
                 if shouldStick {
-                    proxy.scrollTo("bottom_anchor", anchor: .bottom)
-                    DispatchQueue.main.async {
-                        scrollTracker.scrollToBottomClamped()
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                        scrollTracker.scrollToBottomClamped()
-                    }
-                } else {
-                    DispatchQueue.main.async {
-                        scrollTracker.clampIfOvershot()
-                    }
+                    scrollTracker.scrollToBottom(proxy: proxy)
+                } else if !scrollTracker.userHasScrolledManually {
+                    scrollTracker.scheduleClampToAnchorIfOvershot(proxy: proxy)
                 }
             }
             .onChange(of: activeRunId) { oldId, newId in
-                if oldId == nil, newId != nil, scrollTracker.isNearBottom(threshold: 240) {
-                    proxy.scrollTo("bottom_anchor", anchor: .bottom)
-                    DispatchQueue.main.async {
-                        scrollTracker.scrollToBottomClamped()
-                    }
-                } else if oldId != nil, newId == nil {
+                if needsInitialBottomPin && newId != nil {
+                    triggerInitialPin(proxy: proxy)
+                    return
+                }
+                if oldId == nil, newId != nil,
+                   !scrollTracker.userHasScrolledManually,
+                   scrollTracker.isNearBottom(threshold: 240) {
+                    scrollTracker.scrollToBottom(proxy: proxy)
+                } else if oldId != nil, newId == nil, !scrollTracker.userHasScrolledManually {
                     let wasNear = scrollTracker.isNearBottom(threshold: 320)
-                    DispatchQueue.main.async {
-                        if wasNear {
-                            scrollTracker.scrollToBottomClamped()
-                        } else {
-                            scrollTracker.clampIfOvershot()
-                        }
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-                        scrollTracker.clampIfOvershot()
-                    }
+                    scrollTracker.schedulePostRunSettle(proxy: proxy, stickToBottom: wasNear)
                 }
             }
         }
     }
 
-    private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        var handled = false
-        for provider in providers.prefix(5) {
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                handled = true
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    let url: URL?
-                    if let u = item as? URL {
-                        url = u
-                    } else if let data = item as? Data {
-                        url = URL(dataRepresentation: data, relativeTo: nil)
-                    } else {
-                        url = nil
-                    }
-                    guard let fileURL = url, let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return }
-                    let mime = UTType(filenameExtension: fileURL.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-                    let name = fileURL.lastPathComponent
-                    Task { @MainActor in
-                        await store.uploadAttachment(data: data, filename: name, mimeType: mime)
-                    }
-                }
-            }
-        }
-        return handled
+    private func triggerInitialPin(proxy: ScrollViewProxy) {
+        guard needsInitialBottomPin, !scrollTracker.userHasScrolledManually else { return }
+        needsInitialBottomPin = false
+        scrollTracker.startInitialBottomPin(proxy: proxy)
     }
 }
-
-// MARK: - Zero-Overhead Scroll Position Tracker (Respects User Scroll-Up)
 
 @MainActor
 private final class ScrollPositionTracker {
     weak var scrollView: NSScrollView?
+    weak var anchorView: NSView?
+    private let bottomPadding: CGFloat = 14
+    private(set) var userHasScrolledManually: Bool = false
+    private(set) var isInitialPinActive: Bool = false
+    private var initialPinTask: Task<Void, Never>?
+    private var pendingScrollTask: Task<Void, Never>?
+    nonisolated(unsafe) private var liveScrollObserver: (any NSObjectProtocol)?
+
+    deinit {
+        if let obs = liveScrollObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    func attachScrollView(_ sv: NSScrollView) {
+        if scrollView === sv && liveScrollObserver != nil {
+            return
+        }
+        if let obs = liveScrollObserver {
+            NotificationCenter.default.removeObserver(obs)
+            liveScrollObserver = nil
+        }
+        scrollView = sv
+        liveScrollObserver = NotificationCenter.default.addObserver(
+            forName: NSScrollView.willStartLiveScrollNotification,
+            object: sv,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.markUserScrolledManually()
+            }
+        }
+    }
+
+    func markUserScrolledManually() {
+        userHasScrolledManually = true
+        isInitialPinActive = false
+        initialPinTask?.cancel()
+        initialPinTask = nil
+        pendingScrollTask?.cancel()
+        pendingScrollTask = nil
+    }
+
+    func clearManualScrollForUserSend() {
+        userHasScrolledManually = false
+    }
+
+    func detach() {
+        isInitialPinActive = false
+        initialPinTask?.cancel()
+        initialPinTask = nil
+        pendingScrollTask?.cancel()
+        pendingScrollTask = nil
+        if let obs = liveScrollObserver {
+            NotificationCenter.default.removeObserver(obs)
+            liveScrollObserver = nil
+        }
+    }
+
+    private func mountedAnchorView(in docView: NSView) -> NSView? {
+        guard docView.isFlipped,
+              let av = anchorView,
+              av.window != nil,
+              av.isDescendant(of: docView) else {
+            return nil
+        }
+        return av
+    }
+
+    private func effectiveBottomY(in docView: NSView) -> CGFloat {
+        if let av = mountedAnchorView(in: docView) {
+            let rect = av.convert(av.bounds, to: docView)
+            return min(docView.bounds.maxY, rect.maxY + bottomPadding)
+        }
+        return docView.bounds.maxY
+    }
 
     func isNearBottom(threshold: CGFloat = 120) -> Bool {
         guard let scrollView, let docView = scrollView.documentView else { return true }
         let visible = scrollView.documentVisibleRect
         let bounds = docView.bounds
-        if bounds.height <= visible.height + 12 {
+        let maxY = effectiveBottomY(in: docView)
+        if (maxY - bounds.minY) <= visible.height + 12 {
             return true
         }
         if docView.isFlipped {
-            return (bounds.maxY - visible.maxY) <= threshold
+            return (maxY - visible.maxY) <= threshold
         } else {
             return (visible.minY - bounds.minY) <= threshold
         }
     }
 
-    /// Directly scrolls NSClipView to the exact clamped bottom of documentView after layout settles,
-    /// preventing macOS LazyVStack from ever stranding visibleRect in blank space past document bounds.
-    func scrollToBottomClamped() {
-        guard let scrollView, let docView = scrollView.documentView else { return }
-        docView.layoutSubtreeIfNeeded()
-        let bounds = docView.bounds
-        let visHeight = scrollView.contentView.bounds.height
-        let targetY: CGFloat
-        if docView.isFlipped {
-            targetY = max(bounds.minY, bounds.maxY - visHeight)
-        } else {
-            targetY = bounds.minY
+    func startInitialBottomPin(proxy: ScrollViewProxy) {
+        initialPinTask?.cancel()
+        pendingScrollTask?.cancel()
+        pendingScrollTask = nil
+        isInitialPinActive = true
+
+        initialPinTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.isInitialPinActive = false
+                self.initialPinTask = nil
+            }
+
+            let stepDelaysNs: [UInt64] = [0, 16_000_000, 40_000_000, 80_000_000, 120_000_000, 160_000_000]
+            var prevRealMaxY: CGFloat?
+            var settledCount = 0
+
+            for (passIdx, delayNs) in stepDelaysNs.enumerated() {
+                if delayNs > 0 {
+                    try? await Task.sleep(nanoseconds: delayNs)
+                }
+                if Task.isCancelled || self.userHasScrolledManually {
+                    return
+                }
+
+                guard let scrollView = self.scrollView,
+                      scrollView.window != nil,
+                      let docView = scrollView.documentView else {
+                    proxy.scrollTo("bottom_anchor", anchor: .bottom)
+                    continue
+                }
+
+                docView.layoutSubtreeIfNeeded()
+                guard let av = self.mountedAnchorView(in: docView) else {
+                    proxy.scrollTo("bottom_anchor", anchor: .bottom)
+                    continue
+                }
+
+                let anchorRect = av.convert(av.bounds, to: docView)
+                let realMaxY = min(docView.bounds.maxY, anchorRect.maxY + self.bottomPadding)
+                let visHeight = scrollView.contentView.bounds.height
+                let targetY = max(docView.bounds.minY, realMaxY - visHeight)
+                let currentY = scrollView.documentVisibleRect.minY
+
+                if abs(currentY - targetY) > 2 {
+                    scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+                    scrollView.reflectScrolledClipView(scrollView.contentView)
+                }
+
+                let aligned = abs(scrollView.documentVisibleRect.minY - targetY) <= 2
+                if passIdx >= 2, let prev = prevRealMaxY, abs(realMaxY - prev) < 1, aligned {
+                    settledCount += 1
+                    if settledCount >= 2 {
+                        return
+                    }
+                } else {
+                    settledCount = 0
+                }
+                prevRealMaxY = realMaxY
+            }
         }
-        scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
-        scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
-    func clampIfOvershot() {
+    /// Scrolls via SwiftUI's ScrollViewProxy to `bottom_anchor` (which resolves real content
+    /// coordinates inside LazyVStack) and then clamps only if `visibleRect` overshot the anchor.
+    /// Never scrolls NSClipView to raw `docView.bounds.maxY`, which can include phantom LazyVStack tail space.
+    func scrollToBottom(proxy: ScrollViewProxy) {
+        guard !userHasScrolledManually else { return }
+        pendingScrollTask?.cancel()
+        proxy.scrollTo("bottom_anchor", anchor: .bottom)
+        pendingScrollTask = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self, !Task.isCancelled, !self.userHasScrolledManually else { return }
+            proxy.scrollTo("bottom_anchor", anchor: .bottom)
+            self.clampToAnchorIfOvershot(proxy: proxy)
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            guard !Task.isCancelled, !self.userHasScrolledManually else { return }
+            self.clampToAnchorIfOvershot(proxy: proxy)
+        }
+    }
+
+    func scheduleClampToAnchorIfOvershot(proxy: ScrollViewProxy) {
+        pendingScrollTask?.cancel()
+        pendingScrollTask = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self, !Task.isCancelled, !self.userHasScrolledManually else { return }
+            self.clampToAnchorIfOvershot(proxy: proxy)
+        }
+    }
+
+    func schedulePostRunSettle(proxy: ScrollViewProxy, stickToBottom: Bool) {
+        pendingScrollTask?.cancel()
+        pendingScrollTask = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self, !Task.isCancelled, !self.userHasScrolledManually else { return }
+            if stickToBottom {
+                self.scrollToBottom(proxy: proxy)
+                return
+            }
+            self.clampToAnchorIfOvershot(proxy: proxy)
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            guard !Task.isCancelled, !self.userHasScrolledManually else { return }
+            self.clampToAnchorIfOvershot(proxy: proxy)
+        }
+    }
+
+    func clampToAnchorIfOvershot(proxy: ScrollViewProxy? = nil) {
         guard let scrollView, let docView = scrollView.documentView else { return }
         docView.layoutSubtreeIfNeeded()
         let bounds = docView.bounds
         let vis = scrollView.documentVisibleRect
+        let visHeight = scrollView.contentView.bounds.height
+
+        if let av = mountedAnchorView(in: docView) {
+            let anchorRect = av.convert(av.bounds, to: docView)
+            let realMaxY = min(bounds.maxY, anchorRect.maxY + bottomPadding)
+            if vis.maxY > realMaxY + 4 || vis.minY < bounds.minY - 2 {
+                let targetY = max(bounds.minY, realMaxY - visHeight)
+                scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+            }
+            return
+        }
+
         let overshot: Bool
         if docView.isFlipped {
             overshot = vis.maxY > bounds.maxY + 2 || vis.minY < bounds.minY - 2
@@ -689,7 +887,42 @@ private final class ScrollPositionTracker {
             overshot = vis.minY < bounds.minY - 2 || vis.maxY > bounds.maxY + 2
         }
         if overshot {
-            scrollToBottomClamped()
+            proxy?.scrollTo("bottom_anchor", anchor: .bottom)
+        }
+    }
+}
+
+private struct ScrollViewTopIntrospectorView: NSViewRepresentable {
+    let tracker: ScrollPositionTracker
+
+    func makeNSView(context: Context) -> IntrospectorNSView {
+        let view = IntrospectorNSView()
+        view.tracker = tracker
+        return view
+    }
+
+    func updateNSView(_ nsView: IntrospectorNSView, context: Context) {
+        nsView.tracker = tracker
+        if let sv = nsView.enclosingScrollView {
+            tracker.attachScrollView(sv)
+        }
+    }
+
+    final class IntrospectorNSView: NSView {
+        weak var tracker: ScrollPositionTracker?
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            if let sv = enclosingScrollView {
+                tracker?.attachScrollView(sv)
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let sv = enclosingScrollView {
+                tracker?.attachScrollView(sv)
+            }
         }
     }
 }
@@ -700,13 +933,15 @@ private struct ScrollBottomTrackerView: NSViewRepresentable {
     func makeNSView(context: Context) -> AnchorNSView {
         let view = AnchorNSView()
         view.tracker = tracker
+        tracker.anchorView = view
         return view
     }
 
     func updateNSView(_ nsView: AnchorNSView, context: Context) {
         nsView.tracker = tracker
+        tracker.anchorView = nsView
         if let sv = nsView.enclosingScrollView {
-            tracker.scrollView = sv
+            tracker.attachScrollView(sv)
         }
     }
 
@@ -715,8 +950,9 @@ private struct ScrollBottomTrackerView: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            tracker?.anchorView = self
             if let sv = enclosingScrollView {
-                tracker?.scrollView = sv
+                tracker?.attachScrollView(sv)
             }
         }
     }
@@ -741,6 +977,11 @@ private struct LiveRunStreamSection: View {
                 }
             }
             .onChange(of: runs.first?.partialText.count ?? 0) { _, newCount in
+                if newCount > 0 {
+                    onStreamingGrew()
+                }
+            }
+            .onChange(of: runs.first?.toolCalls.count ?? 0) { _, newCount in
                 if newCount > 0 {
                     onStreamingGrew()
                 }
@@ -1017,6 +1258,18 @@ private struct PermissionCardView: View {
                 .font(.system(size: 11.5))
             }
 
+            let preview = perm.grantPreview
+            let hasExplicitAlwaysOpt = perm.options.contains { $0.isAlwaysAllow }
+            let bestAllowOptionId =
+                perm.options.first(where: {
+                    !$0.isDestructiveOrReject &&
+                    !$0.isAlwaysAllow &&
+                    ($0.kind ?? $0.optionId).lowercased().contains("allow_once")
+                })?.optionId
+                ?? perm.options.first(where: { !$0.isDestructiveOrReject && !$0.isAlwaysAllow })?.optionId
+                ?? perm.options.first(where: { !$0.isDestructiveOrReject })?.optionId
+                ?? "allow_once"
+
             HStack(spacing: 8) {
                 if perm.options.isEmpty {
                     Button(store.t(.permissionApprove)) {
@@ -1024,6 +1277,23 @@ private struct PermissionCardView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+
+                    if let preview {
+                        Button(store.t(.permissionAlwaysAllow, vars: ["tool": preview.displayLabel])) {
+                            Task {
+                                await store.resolvePermission(
+                                    id: perm.id,
+                                    optionId: "allow_once",
+                                    cancelled: false,
+                                    remember: true,
+                                    scope: "global"
+                                )
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(AgyTheme.accent(colorScheme))
+                    }
 
                     Button(store.t(.permissionReject)) {
                         Task { await store.resolvePermission(id: perm.id, optionId: nil, cancelled: true) }
@@ -1042,14 +1312,45 @@ private struct PermissionCardView: View {
                             .tint(.red)
                         } else {
                             Button(opt.name) {
-                                Task { await store.resolvePermission(id: perm.id, optionId: opt.optionId, cancelled: false) }
+                                Task {
+                                    await store.resolvePermission(
+                                        id: perm.id,
+                                        optionId: opt.optionId,
+                                        cancelled: false,
+                                        remember: opt.isAlwaysAllow,
+                                        scope: "global"
+                                    )
+                                }
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
                         }
                     }
+
+                    if let preview, !hasExplicitAlwaysOpt {
+                        Button(store.t(.permissionAlwaysAllow, vars: ["tool": preview.displayLabel])) {
+                            Task {
+                                await store.resolvePermission(
+                                    id: perm.id,
+                                    optionId: bestAllowOptionId,
+                                    cancelled: false,
+                                    remember: true,
+                                    scope: "global"
+                                )
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(AgyTheme.accent(colorScheme))
+                    }
                 }
                 Spacer()
+            }
+
+            if let preview, hasExplicitAlwaysOpt {
+                Text(store.t(.permissionWillRemember, vars: ["tool": preview.displayLabel]))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(12)
