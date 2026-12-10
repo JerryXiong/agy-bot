@@ -2185,3 +2185,194 @@ test('HTTP notification settings endpoints expose defaults, validate scope, and 
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test('HTTP security: enforces Host allowlist across GET/SSE/static routes, blocks proxy Host spoofing, and preserves Tailscale Serve', async () => {
+  const dir = await createTempDir('agy-bot-host-security-');
+  const srv = await startServer({
+    port: 0,
+    standalonePort: 0,
+    dataDir: dir,
+    allowedHosts: 'bot.example.com, *.corp.example.com',
+    mockEngine: true,
+  });
+
+  function rawReq({ method = 'GET', reqPath = '/', headers = {}, body = null }) {
+    return new Promise((resolve, reject) => {
+      const parsed = new URL(srv.url);
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: parsed.port,
+          path: reqPath,
+          method,
+          headers,
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            resolve({
+              status: res.statusCode,
+              body: Buffer.concat(chunks).toString('utf8'),
+            });
+          });
+        }
+      );
+      req.on('error', reject);
+      if (body) req.write(body);
+      req.end();
+    });
+  }
+
+  try {
+    // 1. DNS-rebinding & unapproved Host blocked on GET routes (HTML, API, SSE)
+    for (const reqPath of ['/', '/api/bootstrap', '/api/events']) {
+      const reb = await rawReq({ reqPath, headers: { Host: 'evil.example.com' } });
+      assert.equal(reb.status, 403, `Expected 403 for ${reqPath} with evil Host`);
+    }
+
+    // 2. External reverse-proxy indicators cannot spoof localhost or Tailscale hosts
+    const spoofPayloads = [
+      { Host: '127.0.0.1', 'CF-Connecting-IP': '203.0.113.10' },
+      { Host: 'localhost:8790', 'CF-Ray': 'abc-LAX' },
+      { Host: 'mac-studio.tail1234.ts.net:8790', 'X-Forwarded-For': '203.0.113.10' },
+      { Host: 'mac-studio.tail1234.ts.net:8790', 'X-Forwarded-For': '100.94.10.20, 203.0.113.10' },
+      { Host: 'mac-studio.tail1234.ts.net:8790', 'X-Forwarded-For': '::ffff:fd7a:115c:a1e0::1' },
+      { Host: 'mac-studio.tail1234.ts.net:8790', 'X-Forwarded-Host': 'public.tunnel.example' },
+      { Host: 'mac-studio.tail1234.ts.net:8790', 'X-Original-Host': 'public.tunnel.example' },
+      { Host: '127.0.0.1:8790', Forwarded: 'for=203.0.113.10;proto=https' },
+      { Host: '127.0.0.1:8790', Forwarded: 'by=203.0.113.10;proto=https' },
+      { Host: '127.0.0.1:8790', Forwarded: 'invalid' },
+      { Host: '127.0.0.1:8790', 'X-Real-IP': '203.0.113.10' },
+      { Host: '127.0.0.1:8790', 'X-Real-IP': '' },
+      { Host: '127.0.0.1:8790', Via: '1.1 external-proxy' },
+    ];
+    for (const hdrs of spoofPayloads) {
+      const res = await rawReq({ reqPath: '/api/bootstrap', headers: hdrs });
+      assert.equal(res.status, 403, `Expected 403 for spoofed headers ${JSON.stringify(hdrs)}`);
+    }
+
+    // 3. Invalid CGNAT, octal IPv4, out-of-range ports, wildcard parser-differential payloads, and bad IPv6 rejected with 403
+    for (const badHost of [
+      '100.64.999.1:8790',
+      '100.128.0.1:8790',
+      '100.63.0.1:8790',
+      '100.064.0.1:8790',
+      '100.099.0.1:8790',
+      'fd7a:115c:a1e0::1',
+      '[fd7a:115c:a1e0:::::]',
+      '127.0.0.1:99999',
+      '127.0.0.1:0',
+      'mac-studio.tail1234.ts.net:99999',
+      'bot.example.com:99999',
+      'evil.com/@.corp.example.com',
+      'evil.com?.corp.example.com',
+      'evil.com#.corp.example.com',
+      'evil.com\\.corp.example.com',
+      'bad host.corp.example.com',
+    ]) {
+      const res = await rawReq({ reqPath: '/api/bootstrap', headers: { Host: badHost } });
+      assert.equal(res.status, 403, `Expected 403 for invalid host ${badHost}`);
+    }
+
+    // 4. Legitimate Tailscale Serve (*.ts.net, 100.64.0.0/10, IPv4-mapped & bracketed IPv6) works including SSE
+    const tsGet = await rawReq({
+      reqPath: '/api/bootstrap',
+      headers: {
+        Host: 'mac-studio.tail1234.ts.net:8790',
+        'X-Forwarded-For': '100.94.10.20',
+        'X-Forwarded-Host': 'mac-studio.tail1234.ts.net:8790',
+        'X-Forwarded-Proto': 'https',
+      },
+    });
+    assert.equal(tsGet.status, 200);
+
+    const sseStatus = await new Promise((resolve, reject) => {
+      const parsed = new URL(srv.url);
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: parsed.port,
+          path: '/api/events',
+          method: 'GET',
+          headers: {
+            Host: 'mac-studio.tail1234.ts.net:8790',
+            Origin: 'https://mac-studio.tail1234.ts.net:8790',
+            'X-Forwarded-For': '100.94.10.20',
+          },
+        },
+        (res) => {
+          const code = res.statusCode;
+          res.destroy();
+          resolve(code);
+        }
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(sseStatus, 200);
+
+    const tsPost = await rawReq({
+      method: 'POST',
+      reqPath: '/api/settings/theme',
+      headers: {
+        Host: 'mac-studio.tail1234.ts.net:8790',
+        Origin: 'https://mac-studio.tail1234.ts.net:8790',
+        'Content-Type': 'application/json',
+        'X-Forwarded-For': '100.94.10.20',
+      },
+      body: JSON.stringify({ theme: 'light' }),
+    });
+    assert.equal(tsPost.status, 200);
+
+    const tsCgnat = await rawReq({
+      reqPath: '/api/bootstrap',
+      headers: { Host: '100.94.10.20:8790', 'X-Real-IP': '100.94.10.21' },
+    });
+    assert.equal(tsCgnat.status, 200);
+
+    const tsIpv4Mapped = await rawReq({
+      reqPath: '/api/bootstrap',
+      headers: { Host: '[::ffff:100.94.10.20]:8790', 'X-Real-IP': '::ffff:100.94.10.21' },
+    });
+    assert.equal(tsIpv4Mapped.status, 200);
+
+    const tsIpv6 = await rawReq({
+      reqPath: '/api/bootstrap',
+      headers: { Host: '[fd7a:115c:a1e0::1]:8790', 'X-Real-IP': 'fd7a:115c:a1e0::2' },
+    });
+    assert.equal(tsIpv6.status, 200);
+
+    // 5. Explicitly allowed custom proxy hosts work and enforce strict Origin checks
+    const proxyOk = await rawReq({
+      reqPath: '/api/bootstrap',
+      headers: {
+        Host: 'bot.example.com:443',
+        Origin: 'https://bot.example.com',
+        'CF-Connecting-IP': '203.0.113.10',
+      },
+    });
+    assert.equal(proxyOk.status, 200);
+
+    const wildcardOk = await rawReq({
+      reqPath: '/',
+      headers: { Host: 'agy.corp.example.com', 'CF-Connecting-IP': '203.0.113.10' },
+    });
+    assert.equal(wildcardOk.status, 200);
+
+    for (const badOrigin of ['null', 'ftp://bot.example.com', 'https://user@bot.example.com', 'https://evil.example.com']) {
+      const crossOrigin = await rawReq({
+        reqPath: '/api/events',
+        headers: {
+          Host: 'bot.example.com',
+          Origin: badOrigin,
+          'CF-Connecting-IP': '203.0.113.10',
+        },
+      });
+      assert.equal(crossOrigin.status, 403, `Expected 403 for bad Origin ${badOrigin}`);
+    }
+  } finally {
+    await srv.close();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
