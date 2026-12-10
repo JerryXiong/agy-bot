@@ -1426,26 +1426,49 @@ export async function startServer(opts = {}) {
 
   let secondaryServer = null;
   if (secondaryRequestedPort > 0 && secondaryRequestedPort !== primaryPort) {
-    const candidate = http.createServer((req, res) => {
-      handleRequest(req, res).catch((err) => {
-        if (!res.headersSent) {
-          sendJson(res, 500, { error: err?.message || 'Unhandled server error' });
-        }
-      });
-    });
+    const maxBindRetries = Number.isInteger(opts.standaloneBindRetries)
+      ? Math.max(0, opts.standaloneBindRetries)
+      : 10;
+    const bindRetryDelayMs = Number.isFinite(opts.standaloneBindRetryDelayMs)
+      ? Math.max(10, opts.standaloneBindRetryDelayMs)
+      : 300;
 
-    try {
-      secondaryPort = await listenOn(candidate, secondaryRequestedPort, host);
-      secondaryServer = candidate;
-    } catch (err) {
-      if (err && err.code === 'EADDRINUSE') {
-        console.warn(
-          `[agy-bot] Standalone port ${secondaryRequestedPort} is already in use; continuing on primary port ${primaryPort}.`
-        );
-      } else {
-        console.warn(
-          `[agy-bot] Failed to bind standalone port ${secondaryRequestedPort}: ${err?.message || err}`
-        );
+    for (let attempt = 0; attempt <= maxBindRetries; attempt += 1) {
+      if (closed) break;
+      const candidate = http.createServer((req, res) => {
+        handleRequest(req, res).catch((err) => {
+          if (!res.headersSent) {
+            sendJson(res, 500, { error: err?.message || 'Unhandled server error' });
+          }
+        });
+      });
+
+      try {
+        secondaryPort = await listenOn(candidate, secondaryRequestedPort, host);
+        if (closed) {
+          secondaryPort = 0;
+          await closeHttpServer(candidate);
+          break;
+        }
+        secondaryServer = candidate;
+        break;
+      } catch (err) {
+        await closeHttpServer(candidate);
+        if (closed) break;
+        if (err && err.code === 'EADDRINUSE') {
+          if (attempt < maxBindRetries && !closed) {
+            await new Promise((r) => setTimeout(r, bindRetryDelayMs));
+            continue;
+          }
+          console.warn(
+            `[agy-bot] Standalone port ${secondaryRequestedPort} is already in use; continuing on primary port ${primaryPort}.`
+          );
+        } else {
+          console.warn(
+            `[agy-bot] Failed to bind standalone port ${secondaryRequestedPort}: ${err?.message || err}`
+          );
+          break;
+        }
       }
     }
   }
