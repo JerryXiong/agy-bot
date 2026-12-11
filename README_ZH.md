@@ -127,7 +127,7 @@ agy plugin validate ~/.gemini/config/plugins/agy-bot --strict
 3. 点击 **保存并测试连通** 自动探测已加载的本地对话模型。
 4. 随后可为任意专员单独切换引擎（官方 ACP 云端 vs 本机 OpenAI 兼容端点）。
 
-也支持环境变量覆盖：`LOCAL_LLM_URL`、`LOCAL_LLM_API_KEY`、`AGY_BOT_ACP_BIN`、`AGY_BOT_STANDALONE_PORT`、`AGY_BOT_ALLOWED_HOSTS`、`AGY_BOT_UPSTREAM_PROXY`。
+也支持环境变量覆盖：`LOCAL_LLM_URL`、`LOCAL_LLM_API_KEY`、`AGY_BOT_ACP_BIN`、`AGY_BOT_STANDALONE_PORT`、`AGY_BOT_ALLOWED_HOSTS`、`AGY_BOT_MEDIA_ROOTS`、`AGY_BOT_UPSTREAM_PROXY`。其中 `AGY_BOT_MEDIA_ROOTS`（Windows 用 `;`、macOS/Linux 用 `:` 分隔）可用于为 `/api/media` 额外放行主目录、系统临时目录与 `dataDir` 之外的跨盘项目截图目录。
 
 ## 进阶：局域网 & 外出从 iPhone / 笔记本访问（Tailscale + PWA）
 
