@@ -5,44 +5,48 @@
 
   const ACP_MODEL_GROUPS = [
     {
-      label: 'Orchestrator',
-      options: [
-        { value: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
-        { value: 'gemini-pro-orchestrator', label: 'Orchestrator (Default)' },
-      ],
-    },
-    {
       label: 'Gemini 4 Neon',
       options: [
-        { value: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
-        { value: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
         { value: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
-      ],
-    },
-    {
-      label: 'Gemini 4 Carbon',
-      options: [
-        { value: 'gemini-4-carbon-xhigh', label: 'Gemini 4 Carbon (XHigh)' },
-        { value: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
-        { value: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
+        { value: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
+        { value: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+        { value: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
       ],
     },
     {
       label: 'Gemini 4 Hydrogen',
       options: [
-        { value: 'gemini-4-hydrogen-tiered-xhigh', label: 'Gemini 4 Hydrogen Tiered (XHigh)' },
-        { value: 'gemini-4-hydrogen-tiered-high', label: 'Gemini 4 Hydrogen Tiered (High)' },
-        { value: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
+        { value: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+        { value: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
         { value: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+        { value: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
+      ],
+    },
+    {
+      label: 'Gemini 4 Carbon',
+      options: [
+        { value: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
+        { value: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)' },
+        { value: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
+      ],
+    },
+    {
+      label: 'Orchestrator',
+      options: [
+        { value: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+        { value: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)' },
+        { value: 'gemini-pro-orchestrator-argon', label: 'Orchestrator (Argon)' },
       ],
     },
     {
       label: 'Claude (Official ACP)',
       options: [
-        { value: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
-        { value: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
-        { value: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
         { value: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)' },
+        { value: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)' },
+        { value: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
+        { value: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
+        { value: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)' },
+        { value: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
       ],
     },
     {
@@ -731,7 +735,7 @@
 
   function formatModelDisplay(entity) {
     const engine = normalizeEngine(entity.engine);
-    const model = entity.model || 'gemini-4-neon-high';
+    const model = entity.model || 'gemini-4-hydrogen-medium';
     if (engine === 'local') {
       return `${getLocalPresetLabel()} · ${model || 'default'}`;
     }
@@ -2658,10 +2662,10 @@
       Array.isArray(state.acpModels) && state.acpModels.length
         ? state.acpModels.map((m) => ({ value: m.modelId, label: m.name || m.modelId }))
         : [
-            { value: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
-            { value: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
-            { value: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
-            { value: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
+            { value: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
+            { value: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+            { value: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)' },
+            { value: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
             { value: 'pro', label: 'Pro (Auto)' },
             { value: 'flash', label: 'Flash (Auto)' },
           ];
@@ -4310,7 +4314,7 @@
             <label class="drawer-field ${engine === 'acp' ? '' : 'hidden'}" id="inspector-model-preset-wrap">
               <span>${escapeHtml(t('inspectorCloudModel'))}</span>
               <select id="inspector-model-select" name="modelSelect">
-                ${buildAcpModelOptionsHtml(engine === 'acp' ? normalizedModel : 'gemini-4-neon-high')}
+                ${buildAcpModelOptionsHtml(engine === 'acp' ? normalizedModel : 'gemini-4-hydrogen-medium')}
               </select>
             </label>
 
@@ -4724,7 +4728,7 @@
             selectedModel = modelCustomEl.value.trim() || state.localModels[0]?.id || 'default';
           }
         } else if (modelSelectEl.value === '__custom__') {
-          selectedModel = acpCustomEl?.value.trim() || 'gemini-4-hydrogen-high';
+          selectedModel = acpCustomEl?.value.trim() || 'gemini-4-hydrogen-medium';
         } else {
           selectedModel = modelSelectEl.value;
         }
@@ -4895,7 +4899,7 @@
 
   function openCreateModal(initialTab = 'bot') {
     applyStaticChromeTranslations();
-    newBotModelSelect.innerHTML = buildAcpModelOptionsHtml(newBotModelSelect.value || 'gemini-4-neon-high');
+    newBotModelSelect.innerHTML = buildAcpModelOptionsHtml(newBotModelSelect.value || 'gemini-4-hydrogen-medium');
     if (newBotLocalSelect) {
       newBotLocalSelect.innerHTML = buildLocalModelOptionsHtml(newBotLocalSelect.value || '');
     }
@@ -4908,7 +4912,7 @@
     createModalBackdrop.classList.add('hidden');
     createBotForm.reset();
     createGroupForm?.reset();
-    newBotModelSelect.innerHTML = buildAcpModelOptionsHtml('gemini-4-neon-high');
+    newBotModelSelect.innerHTML = buildAcpModelOptionsHtml('gemini-4-hydrogen-medium');
     if (newBotLocalSelect) {
       newBotLocalSelect.innerHTML = buildLocalModelOptionsHtml('');
     }
@@ -4938,7 +4942,7 @@
         model = newBotModelCustom.value.trim() || state.localModels[0]?.id || 'default';
       }
     } else if (newBotModelSelect.value === '__custom__') {
-      model = newBotAcpCustom?.value.trim() || 'gemini-4-hydrogen-high';
+      model = newBotAcpCustom?.value.trim() || 'gemini-4-hydrogen-medium';
     } else {
       model = newBotModelSelect.value;
     }
@@ -5712,7 +5716,7 @@
 
     if (createModalBackdrop.classList.contains('hidden')) {
       newBotModelSelect.innerHTML = buildAcpModelOptionsHtml(
-        newBotModelSelect.value || 'gemini-4-neon-high'
+        newBotModelSelect.value || 'gemini-4-hydrogen-medium'
       );
       if (newBotLocalSelect) {
         newBotLocalSelect.innerHTML = buildLocalModelOptionsHtml(newBotLocalSelect.value || '');

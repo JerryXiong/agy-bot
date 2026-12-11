@@ -46,6 +46,9 @@ public final class AppStore {
     public var language: AppLanguage = .system {
         didSet { savePreferences() }
     }
+    public var speechLocale: SpeechLocale = .auto {
+        didSet { savePreferences() }
+    }
     public var hotkeyPreset: HotkeyPreset = .optionSpace {
         didSet {
             savePreferences()
@@ -159,6 +162,7 @@ public final class AppStore {
         static let appearance = "agybot.apple.appearance.v1"
         static let fontSize = "agybot.apple.fontSize.v1"
         static let language = "agybot.apple.language.v1"
+        static let speechLocale = "agybot.apple.speechLocale.v1"
         static let hotkey = "agybot.apple.hotkey.v1"
         static let notifEnabled = "agybot.apple.notifEnabled.v1"
         static let notifSound = "agybot.apple.notifSound.v1"
@@ -1942,6 +1946,10 @@ public final class AppStore {
            let val = AppLanguage(rawValue: rawLang) {
             language = val
         }
+        if let rawSpeech = defaults.string(forKey: DefaultsKeys.speechLocale),
+           let val = SpeechLocale(rawValue: rawSpeech) {
+            speechLocale = val
+        }
         if let rawHot = defaults.string(forKey: DefaultsKeys.hotkey),
            let val = HotkeyPreset(rawValue: rawHot) {
             hotkeyPreset = val
@@ -1968,6 +1976,7 @@ public final class AppStore {
         defaults.set(appearance.rawValue, forKey: DefaultsKeys.appearance)
         defaults.set(fontSize.rawValue, forKey: DefaultsKeys.fontSize)
         defaults.set(language.rawValue, forKey: DefaultsKeys.language)
+        defaults.set(speechLocale.rawValue, forKey: DefaultsKeys.speechLocale)
         defaults.set(hotkeyPreset.rawValue, forKey: DefaultsKeys.hotkey)
         defaults.set(notificationsEnabled, forKey: DefaultsKeys.notifEnabled)
         defaults.set(notificationSoundEnabled, forKey: DefaultsKeys.notifSound)

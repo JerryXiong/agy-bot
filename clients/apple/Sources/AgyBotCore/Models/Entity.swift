@@ -57,7 +57,7 @@ public struct Entity: Codable, Sendable, Equatable, Identifiable, Hashable {
         lastPreview: String = "",
         lastMessageAt: String = "",
         engine: EngineKind = .acp,
-        model: String = "gemini-4-neon-high",
+        model: String = "gemini-4-hydrogen-medium",
         tone: String = "",
         sandbox: Bool = true,
         skills: [String] = [],

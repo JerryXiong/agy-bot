@@ -322,10 +322,10 @@ export function isAcpAvailable() {
 
 export function mapAcpModelId(model) {
   const raw = String(model || '').trim();
-  if (!raw) return 'gemini-4-hydrogen-high';
+  if (!raw) return 'gemini-4-hydrogen-medium';
   const lower = raw.toLowerCase();
-  if (lower === 'pro' || lower === 'gemini 4 pro') return 'gemini-4-neon-high';
-  if (lower === 'flash' || lower === 'gemini 4 flash') return 'gemini-4-hydrogen-high';
+  if (lower === 'pro' || lower === 'gemini 4 pro') return 'gemini-4-neon-medium';
+  if (lower === 'flash' || lower === 'gemini 4 flash') return 'gemini-4-hydrogen-medium';
   if (lower === 'flash_lite' || lower === 'flash-lite' || lower === 'gemini 4 flash lite') {
     return 'gemini-4-hydrogen-low';
   }

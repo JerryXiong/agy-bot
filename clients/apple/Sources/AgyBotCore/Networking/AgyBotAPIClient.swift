@@ -42,7 +42,7 @@ public struct BotCreateRequest: Encodable, Sendable {
         role: String,
         tone: String = "",
         engine: EngineKind = .acp,
-        model: String = "gemini-4-neon-high",
+        model: String = "gemini-4-hydrogen-medium",
         keywords: String = "",
         sandbox: Bool = true
     ) {

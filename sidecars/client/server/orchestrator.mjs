@@ -162,8 +162,8 @@ export function parseCreateBotIntent(text) {
     return {
       name,
       role,
-      tone: '结论先行，聚焦本领域事实与可执行建议。',
-      model: 'gemini-4-hydrogen-high',
+      tone: '清晰自然，聚焦本领域事实与实用建议。',
+      model: 'gemini-4-hydrogen-medium',
       keywords: Array.from(keywordSet).join(', '),
       sandbox: true,
     };
@@ -187,7 +187,7 @@ export function parseCreateBotIntent(text) {
       name,
       role,
       tone: 'Concise, factual, actionable.',
-      model: 'gemini-4-hydrogen-high',
+      model: 'gemini-4-hydrogen-medium',
       keywords: Array.from(keywordSet).join(', '),
       sandbox: true,
     };
@@ -1019,12 +1019,12 @@ export function createOrchestrator({
     const cleanName = String(spec?.name || (isZh ? '新专员' : 'Specialist')).trim().slice(0, 24) || 'Specialist';
     const cleanRole = String(spec?.role || (isZh ? '垂直领域专员' : 'Domain Specialist')).trim();
     const cleanTone = String(
-      spec?.tone || (isZh ? '结论先行，聚焦事实与可执行建议。' : 'Direct, factual, actionable.')
+      spec?.tone || (isZh ? '清晰自然，聚焦事实与实用建议。' : 'Clear, natural, factual, and helpful.')
     ).trim();
     const cleanKeywords = String(spec?.keywords || cleanName).trim();
     const cleanEngine = normalizeEngineKind(spec?.engine || 'acp');
     const cleanModel = String(
-      spec?.model || (cleanEngine === 'local' ? '' : 'gemini-4-hydrogen-high')
+      spec?.model || (cleanEngine === 'local' ? '' : 'gemini-4-hydrogen-medium')
     ).trim();
     const sandbox = spec?.sandbox === undefined ? 1 : spec.sandbox ? 1 : 0;
     const id = `custom_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
@@ -1381,13 +1381,13 @@ export function createOrchestrator({
         ? [
             `用户原始诉求：${userText}`,
             '',
-            '以下为各垂直专员并行回传的结果，请用简洁自然的中文汇总成最终执行版答复（先给结论再分条，严禁 Emoji，不要再输出 <<<ACTION:...>>> 标记）：',
+            '以下为各垂直专员并行回传的结果，请用简洁自然的中文按逻辑清晰整理成最终答复（严禁 Emoji，不要再输出 <<<ACTION:...>>> 标记）：',
             ...settledOutputs.map((item) => `\n【${item.bot.name}（${item.bot.role}）】\n${item.replyText}`),
           ].join('\n')
         : [
             `Original user request: ${userText}`,
             '',
-            'Synthesize the parallel specialist reports below into a concise final answer (conclusions first, no Emoji, do not emit <<<ACTION:...>>>):',
+            'Synthesize the parallel specialist reports below into a clear, natural final answer (no Emoji, do not emit <<<ACTION:...>>>):',
             ...settledOutputs.map((item) => `\n[${item.bot.name} (${item.bot.role})]\n${item.replyText}`),
           ].join('\n');
 

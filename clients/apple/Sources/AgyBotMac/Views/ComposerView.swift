@@ -436,54 +436,95 @@ struct ComposerView: View {
     }
 
     private var voiceInputButton: some View {
-        Button {
-            if isRecordingHere {
-                speech.stop()
-            } else {
-                let targetId = entity.id
-                speech.toggle(
-                    threadId: targetId,
-                    currentDraft: store.composerDrafts[targetId] ?? "",
-                    languageCode: store.language.resolvedCode,
-                    permissionDeniedMessage: store.t(.voicePermissionDenied),
-                    noMicrophoneMessage: store.t(.voiceNoMicrophoneDevice),
-                    onDraftUpdated: { updated in
-                        store.composerDrafts[targetId] = updated
-                        updatePopups(for: updated)
-                    },
-                    onError: { errMsg in
-                        store.showToast(errMsg)
+        let resolvedLocaleId = store.speechLocale.resolvedLocaleIdentifier(uiLanguage: store.language)
+        let speechBadge = store.speechLocale.shortBadge(uiLanguage: store.language)
+
+        return HStack(spacing: 4) {
+            if !isRecordingHere {
+                Menu {
+                    ForEach(SpeechLocale.allCases) { loc in
+                        Button {
+                            store.speechLocale = loc
+                        } label: {
+                            HStack {
+                                Text(loc == .auto ? "\(store.t(.voiceLocaleAuto)) (\(loc.shortBadge(uiLanguage: store.language)))" : loc.nativeDisplayName)
+                                if store.speechLocale == loc {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
                     }
-                )
-            }
-        } label: {
-            if isRecordingHere {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 6, height: 6)
-                    Text(speech.elapsedSeconds > 0 ? speech.formattedDuration : store.t(.voiceListeningHint))
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white)
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.92))
+                } label: {
+                    Text(speechBadge)
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .frame(height: 24)
+                        .background(Capsule().fill(Color.primary.opacity(0.055)))
+                        .contentShape(Capsule())
                 }
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .background(Capsule().fill(Color.red.opacity(0.9)))
-                .contentShape(Capsule())
-            } else {
-                Image(systemName: "mic")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(Color.primary.opacity(0.055)))
-                    .contentShape(Circle())
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(store.t(.voiceLocaleSwitchTooltip))
             }
+
+            Button {
+                if isRecordingHere {
+                    speech.stop()
+                } else {
+                    let targetId = entity.id
+                    speech.toggle(
+                        threadId: targetId,
+                        currentDraft: store.composerDrafts[targetId] ?? "",
+                        localeIdentifier: resolvedLocaleId,
+                        localeUnavailableMessage: store.t(.voiceLocaleUnavailable, vars: ["locale": resolvedLocaleId]),
+                        permissionDeniedMessage: store.t(.voicePermissionDenied),
+                        noMicrophoneMessage: store.t(.voiceNoMicrophoneDevice),
+                        onDraftUpdated: { updated in
+                            store.composerDrafts[targetId] = updated
+                            updatePopups(for: updated)
+                        },
+                        onError: { errMsg in
+                            store.showToast(errMsg)
+                        }
+                    )
+                }
+            } label: {
+                if isRecordingHere {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(Color.white)
+                            .frame(width: 6, height: 6)
+                        Text(speechBadge)
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.white.opacity(0.22)))
+                        Text(speech.elapsedSeconds > 0 ? speech.formattedDuration : store.t(.voiceListeningHint))
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white)
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.92))
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(Capsule().fill(Color.red.opacity(0.9)))
+                    .contentShape(Capsule())
+                } else {
+                    Image(systemName: "mic")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(Color.primary.opacity(0.055)))
+                        .contentShape(Circle())
+                }
+            }
+            .buttonStyle(.plain)
+            .help(isRecordingHere ? store.t(.voiceStopTooltip) : "\(store.t(.voiceInputTooltip)) (\(resolvedLocaleId))")
         }
-        .buttonStyle(.plain)
-        .help(isRecordingHere ? store.t(.voiceStopTooltip) : store.t(.voiceInputTooltip))
     }
 
     private func toolbarIconButton(

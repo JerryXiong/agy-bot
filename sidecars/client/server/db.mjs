@@ -123,7 +123,7 @@ function rowToEntity(row) {
     lastPreview: row.last_preview || '',
     lastMessageAt: row.last_message_at || row.created_at || '',
     engine: normalizeEngineKind(row.engine),
-    model: row.model || 'gemini-4-hydrogen-high',
+    model: row.model || 'gemini-4-hydrogen-medium',
     tone: row.tone || '',
     sandbox: Boolean(row.sandbox),
     skills: safeParseJson(row.skills_json, []),
@@ -210,7 +210,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
       last_preview TEXT NOT NULL DEFAULT '',
       last_message_at TEXT NOT NULL DEFAULT '',
       engine TEXT NOT NULL DEFAULT 'acp',
-      model TEXT NOT NULL DEFAULT 'gemini-4-hydrogen-high',
+      model TEXT NOT NULL DEFAULT 'gemini-4-hydrogen-medium',
       tone TEXT NOT NULL DEFAULT '',
       sandbox INTEGER NOT NULL DEFAULT 1,
       skills_json TEXT NOT NULL DEFAULT '[]',
@@ -554,7 +554,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
           bot.lastPreview || '',
           bot.lastMessageAt || createdAt,
           normalizeEngineKind(bot.engine),
-          bot.model || 'gemini-4-neon-high',
+          bot.model || 'gemini-4-neon-medium',
           bot.tone || '',
           toIntBool(bot.sandbox, 1),
           JSON.stringify(Array.isArray(bot.skills) ? bot.skills : []),
@@ -652,6 +652,64 @@ export function createDatabase(dataDir = resolveDataDir()) {
     return getSetting(key);
   }
 
+  function runLegacyBlufToneMigrationOnce() {
+    const migrationKey = 'migration_strip_legacy_bluf_tone_v1';
+    if (getSetting(migrationKey, null) === '1') return;
+
+    const replacements = [
+      ['Direct, practical, conclusions first, no fluff.', 'Clear, practical, and natural.'],
+      ['结论先行，聚焦事实与可执行建议。', '清晰自然，聚焦事实与实用建议。'],
+      ['结论先行，聚焦本领域事实与可执行建议。', '清晰自然，聚焦本领域事实与实用建议。'],
+    ];
+
+    const allBots = db.prepare("SELECT id, tone FROM bots WHERE kind != 'group'").all();
+    const stmtUpdateToneAndReset = db.prepare('UPDATE bots SET tone = ?, agy_conversation_id = NULL WHERE id = ?');
+    const stmtResetActiveSessionAcp = db.prepare(
+      'UPDATE bot_sessions SET agy_conversation_id = NULL WHERE bot_id = ? AND is_active = 1'
+    );
+    const stmtClearBotGroupSessions = db.prepare('DELETE FROM group_bot_sessions WHERE bot_id = ?');
+
+    const changedIds = [];
+    db.exec('BEGIN');
+    try {
+      for (const row of allBots) {
+        const prevTone = String(row.tone || '');
+        if (!prevTone) continue;
+        let nextTone = prevTone;
+        for (const [legacyText, replacementText] of replacements) {
+          if (nextTone.includes(legacyText)) {
+            nextTone = nextTone.split(legacyText).join(replacementText);
+          }
+        }
+        if (nextTone !== prevTone) {
+          stmtUpdateToneAndReset.run(nextTone, row.id);
+          stmtResetActiveSessionAcp.run(row.id);
+          stmtClearBotGroupSessions.run(row.id);
+          changedIds.push(row.id);
+        }
+      }
+      stmtSetSetting.run(migrationKey, JSON.stringify('1'), new Date().toISOString());
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    if (changedIds.length > 0) {
+      const activeLang = getSetting('ui_lang', 'en') === 'zh' ? 'zh' : 'en';
+      for (const id of changedIds) {
+        try {
+          const updatedBot = rowToEntity(stmtGetEntity.get(id));
+          if (updatedBot) writeBotPromptFile(dataDir, updatedBot, activeLang);
+        } catch {
+          // Best-effort prompt snapshot refresh
+        }
+      }
+    }
+  }
+
+  runLegacyBlufToneMigrationOnce();
+
   function listEntities() {
     return stmtListEntities.all().map(rowToEntity);
   }
@@ -699,7 +757,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
         ? String(input.model).trim()
         : cleanEngine === 'local'
           ? ''
-          : 'gemini-4-hydrogen-high';
+          : 'gemini-4-hydrogen-medium';
     const members = kind === 'group' ? sanitizeGroupMembers(input.members) : [];
     const role =
       kind === 'group'

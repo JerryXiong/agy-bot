@@ -111,9 +111,6 @@ struct ChatPaneView: View {
             Spacer()
 
             HStack(spacing: 4) {
-                topEngineOriginBadge
-                    .padding(.trailing, 4)
-
                 if entity.kind != .group {
                     Button {
                         showSessionsPopover.toggle()
@@ -174,67 +171,7 @@ struct ChatPaneView: View {
         if entity.engine == .local {
             return store.displayLabelForLocalModel(entity.model)
         }
-        return AcpModelCatalog.displayLabel(for: entity.model)
-    }
-
-    @ViewBuilder
-    private var topEngineOriginBadge: some View {
-        let portSuffix = store.activePort.map { ":\($0)" } ?? ""
-        switch store.sidecarOrigin {
-        case .managedBuiltIn:
-            HStack(spacing: 5) {
-                Image(systemName: "cpu")
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text("\(store.t(.engineBadgeBuiltIn)) \(portSuffix)")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(AgyTheme.accent(colorScheme))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                Capsule().fill(AgyTheme.accent(colorScheme).opacity(colorScheme == .dark ? 0.18 : 0.11))
-            )
-            .overlay(
-                Capsule().strokeBorder(AgyTheme.accent(colorScheme).opacity(0.32), lineWidth: 0.7)
-            )
-        case .externalPlugin:
-            HStack(spacing: 5) {
-                Image(systemName: "puzzlepiece.extension.fill")
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text("\(store.t(.engineBadgePlugin)) \(portSuffix)")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(Color.green)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                Capsule().fill(Color.green.opacity(colorScheme == .dark ? 0.18 : 0.11))
-            )
-            .overlay(
-                Capsule().strokeBorder(Color.green.opacity(0.34), lineWidth: 0.7)
-            )
-        case .remote:
-            HStack(spacing: 5) {
-                Image(systemName: "network")
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text(store.t(.engineBadgeRemote))
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(Color.purple)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                Capsule().fill(Color.purple.opacity(colorScheme == .dark ? 0.18 : 0.11))
-            )
-            .overlay(
-                Capsule().strokeBorder(Color.purple.opacity(0.34), lineWidth: 0.7)
-            )
-        case .unknown:
-            EmptyView()
-        }
+        return AcpModelCatalog.displayLabel(for: entity.model, discovered: store.acpModels)
     }
 
     private func legacyPluginNoticeBanner(version: String) -> some View {
@@ -399,6 +336,43 @@ struct ChatPaneView: View {
                             } label: {
                                 HStack {
                                     Text(opt.label)
+                                        .font(.system(size: 12.5))
+                                    Spacer()
+                                    if selected {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(AgyTheme.accent(colorScheme))
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6)
+                                        .fill(selected ? AgyTheme.accent(colorScheme).opacity(0.12) : Color.clear)
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                let extraAcpModels = store.acpModels.filter { !AcpModelCatalog.knownModelIds.contains($0.modelId) }
+                if !extraAcpModels.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(store.t(.acpDiscoveredModels))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 8)
+                            .padding(.top, 2)
+                        ForEach(extraAcpModels) { modelInfo in
+                            let selected = entity.engine == .acp && entity.model == modelInfo.modelId
+                            Button {
+                                showModelPopover = false
+                                Task { await store.switchModel(for: entity.id, engine: .acp, model: modelInfo.modelId) }
+                            } label: {
+                                HStack {
+                                    Text(modelInfo.name)
                                         .font(.system(size: 12.5))
                                     Spacer()
                                     if selected {

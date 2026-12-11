@@ -1774,11 +1774,11 @@ export async function startServer(opts = {}) {
         const palette = BOT_PALETTES[existing.length % BOT_PALETTES.length];
         const role = String(body.role || (isZh ? '垂直领域专员' : 'Domain Specialist')).trim();
         const tone = String(
-          body.tone || (isZh ? '结论先行，聚焦事实与可执行建议。' : 'Direct, factual, actionable.')
+          body.tone || (isZh ? '清晰自然，聚焦事实与实用建议。' : 'Clear, natural, factual, and helpful.')
         ).trim();
         const engine = normalizeEngineKind(body.engine || 'acp');
         const model = String(
-          body.model || (engine === 'local' ? '' : 'gemini-4-hydrogen-high')
+          body.model || (engine === 'local' ? '' : 'gemini-4-hydrogen-medium')
         ).trim();
         const keywords = String(body.keywords || name).trim();
         const sandbox = body.sandbox === undefined ? 1 : body.sandbox ? 1 : 0;

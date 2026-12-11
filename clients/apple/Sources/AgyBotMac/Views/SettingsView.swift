@@ -1077,6 +1077,18 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section(store.t(.settingsVoiceInput)) {
+                Picker(store.t(.voiceLocaleLabel), selection: $store.speechLocale) {
+                    ForEach(SpeechLocale.allCases) { loc in
+                        Text(loc == .auto ? "\(store.t(.voiceLocaleAuto)) (\(loc.shortBadge(uiLanguage: store.language)))" : loc.nativeDisplayName)
+                            .tag(loc)
+                    }
+                }
+                Text(store.t(.voiceLocaleHint))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section(store.t(.settingsNotifications)) {
                 Toggle(store.t(.notifEnable), isOn: $store.notificationsEnabled)
                 Toggle(store.t(.notifSound), isOn: $store.notificationSoundEnabled)

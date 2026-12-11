@@ -601,8 +601,8 @@ process.stdin.on('data', (chunk) => {
     await fs.writeFile(acpLauncher, `@echo off\r\n"${process.execPath}" "${mockAcpBin}" %*\r\n`, 'utf8');
   }
 
-  assert.equal(mapAcpModelId('pro'), 'gemini-4-neon-high');
-  assert.equal(mapAcpModelId('flash'), 'gemini-4-hydrogen-high');
+  assert.equal(mapAcpModelId('pro'), 'gemini-4-neon-medium');
+  assert.equal(mapAcpModelId('flash'), 'gemini-4-hydrogen-medium');
 
   const client = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
   try {

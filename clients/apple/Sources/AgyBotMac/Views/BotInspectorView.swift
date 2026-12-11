@@ -132,9 +132,9 @@ struct BotInspectorView: View {
                                 model = store.localModels.first?.id ?? ""
                             }
                         } else {
-                            let acpValues = Set(AcpModelCatalog.groups.flatMap(\.options).map(\.value))
+                            let acpValues = AcpModelCatalog.knownModelIds.union(store.acpModels.map(\.modelId))
                             if model.isEmpty || !acpValues.contains(model) {
-                                model = "gemini-4-neon-high"
+                                model = "gemini-4-hydrogen-medium"
                             }
                         }
                     }
@@ -290,7 +290,7 @@ struct ModelSelectionPickerView: View {
         let trimmed = selectedModel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return store.t(.modelsSelectModelPlaceholder) }
         if engine == .acp {
-            return AcpModelCatalog.displayLabel(for: trimmed)
+            return AcpModelCatalog.displayLabel(for: trimmed, discovered: store.acpModels)
         }
         return store.displayLabelForLocalModel(trimmed)
     }
@@ -309,6 +309,25 @@ struct ModelSelectionPickerView: View {
                                     HStack {
                                         Text(opt.label)
                                         if selectedModel == opt.value {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    let extraAcpModels = store.acpModels.filter { !AcpModelCatalog.knownModelIds.contains($0.modelId) }
+                    if !extraAcpModels.isEmpty {
+                        Section(store.t(.acpDiscoveredModels)) {
+                            ForEach(extraAcpModels) { item in
+                                Button {
+                                    selectedModel = item.modelId
+                                    showCustomInput = false
+                                } label: {
+                                    HStack {
+                                        Text(item.name)
+                                        if selectedModel == item.modelId {
                                             Image(systemName: "checkmark")
                                         }
                                     }
@@ -391,7 +410,7 @@ struct ModelSelectionPickerView: View {
 
             if showCustomInput || (engine == .local && store.localModels.isEmpty) {
                 TextField(
-                    engine == .acp ? "e.g. gemini-4-neon-high" : "e.g. deepseek-chat",
+                    engine == .acp ? "e.g. gemini-4-neon-medium" : "e.g. deepseek-chat",
                     text: $selectedModel
                 )
                 .textFieldStyle(.roundedBorder)

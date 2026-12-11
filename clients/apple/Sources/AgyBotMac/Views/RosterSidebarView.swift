@@ -374,6 +374,10 @@ struct RosterSidebarView: View {
                     )
                 }
 
+                if let url = store.activeProfile?.baseURL, !url.isEmpty {
+                    diagRow(store.t(.acpDiagEndpoint), value: url, monospaced: true)
+                }
+
                 diagRow(
                     store.t(.acpDiagProcess),
                     value: conn?.connected == true
@@ -488,12 +492,17 @@ struct RosterSidebarView: View {
     }
 
     private var sidebarEngineTitle: String {
-        let portSuffix = store.activePort.map { ":\($0)" } ?? ""
+        let portSuffix: String = {
+            if let port = store.activePort, port != 8790 {
+                return " :\(port)"
+            }
+            return ""
+        }()
         switch store.sidecarOrigin {
         case .managedBuiltIn:
-            return "\(store.t(.engineBadgeBuiltIn)) \(portSuffix)"
+            return "\(store.t(.engineBadgeBuiltIn))\(portSuffix)"
         case .externalPlugin:
-            return "\(store.t(.engineBadgePlugin)) \(portSuffix)"
+            return "\(store.t(.engineBadgePlugin))\(portSuffix)"
         case .remote:
             return store.activeProfile?.name ?? store.t(.engineBadgeRemote)
         case .unknown:

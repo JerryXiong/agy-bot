@@ -311,9 +311,9 @@ test('orchestrator.mjs parseActionBlocks & parseCreateBotIntent handle valid and
 });
 
 test('engine-acp.mjs resolves binary across platforms and maps model aliases', async () => {
-  assert.equal(mapAcpModelId(''), 'gemini-4-hydrogen-high');
-  assert.equal(mapAcpModelId('pro'), 'gemini-4-neon-high');
-  assert.equal(mapAcpModelId('flash'), 'gemini-4-hydrogen-high');
+  assert.equal(mapAcpModelId(''), 'gemini-4-hydrogen-medium');
+  assert.equal(mapAcpModelId('pro'), 'gemini-4-neon-medium');
+  assert.equal(mapAcpModelId('flash'), 'gemini-4-hydrogen-medium');
   assert.equal(mapAcpModelId('flash_lite'), 'gemini-4-hydrogen-low');
   assert.equal(mapAcpModelId('claude-sonnet-5-5-high'), 'claude-sonnet-5-5-high');
 
@@ -3330,6 +3330,97 @@ test('db.mjs permission_grants CRUD preserves id/hitCount on conflict, respects 
     assert.deepEqual(db.listPermissionGrants(), []);
   } finally {
     db.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('prompts.mjs avoids formulaic conclusion-first templates across all prompt builders', () => {
+  const forbidden = /结论先行|先给结论|conclusions first/i;
+  const spec = { id: 'spec1', kind: 'bot', name: 'Spec', role: 'Analyst', sandbox: true };
+  const grp = { id: 'grp1', kind: 'group', name: 'Team', role: 'Collab', members: ['chief', 'spec1'] };
+
+  for (const lang of ['en', 'zh']) {
+    const chiefPrompt = buildChiefSystemPrompt([spec], lang, INITIAL_BOTS[0]);
+    const specPrompt = buildSpecialistSystemPrompt(spec, lang);
+    const groupChiefPrompt = buildGroupSystemPrompt(grp, INITIAL_BOTS[0], [], lang, {
+      mode: 'chief_router',
+      members: [INITIAL_BOTS[0], spec],
+    });
+    const groupSpecPrompt = buildGroupSystemPrompt(grp, spec, [], lang, {
+      mode: 'responder',
+      members: [INITIAL_BOTS[0], spec],
+    });
+    assert.doesNotMatch(chiefPrompt, forbidden);
+    assert.doesNotMatch(specPrompt, forbidden);
+    assert.doesNotMatch(groupChiefPrompt, forbidden);
+    assert.doesNotMatch(groupSpecPrompt, forbidden);
+  }
+  assert.doesNotMatch(INITIAL_BOTS[0].tone, forbidden);
+  assert.equal(INITIAL_BOTS[0].model, 'gemini-4-neon-medium');
+});
+
+test('db.mjs one-time tone migration strips legacy boilerplate while preserving custom rules and bot models', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-bot-tone-mig-'));
+  const db1 = createDatabase(tmpDir);
+  db1.close();
+
+  const dbPath = path.join(tmpDir, 'agy-bot.db');
+  const rawDb = new DatabaseSync(dbPath);
+  rawDb.prepare("DELETE FROM app_settings WHERE key = 'migration_strip_legacy_bluf_tone_v1'").run();
+  rawDb.prepare("UPDATE bots SET model = ?, tone = ?, agy_conversation_id = ? WHERE id = 'chief'").run(
+    'gemini-4-neon-xhigh',
+    'Direct, practical, conclusions first, no fluff.\nCustom Chief Rule',
+    'conv_chief_legacy'
+  );
+  rawDb.close();
+
+  const db2 = createDatabase(tmpDir);
+  try {
+    const customSpec = db2.createBot({
+      id: 'spec_legacy',
+      name: '内容官',
+      role: 'Content',
+      model: 'gemini-pro-orchestrator-neon',
+      tone: '结论先行，聚焦事实与可执行建议。\n保留我的自定义规则',
+      agyConversationId: 'conv_spec_legacy',
+    });
+    db2.setGroupBotConversationId('grp_1', customSpec.id, 'conv_grp_legacy');
+    db2.addMessage({ threadId: 'chief', role: 'user', text: 'keep me' });
+  } finally {
+    db2.close();
+  }
+
+  // Re-clear migration flag once to test migrating spec_legacy alongside chief
+  const rawDb2 = new DatabaseSync(dbPath);
+  rawDb2.prepare("DELETE FROM app_settings WHERE key = 'migration_strip_legacy_bluf_tone_v1'").run();
+  rawDb2.close();
+
+  const db3 = createDatabase(tmpDir);
+  try {
+    const chief = db3.getEntity('chief');
+    assert.equal(chief.model, 'gemini-4-neon-xhigh');
+    assert.equal(chief.tone, 'Clear, practical, and natural.\nCustom Chief Rule');
+    assert.equal(chief.agyConversationId, null);
+    assert.ok(db3.getMessages('chief').some((m) => m.text === 'keep me'));
+
+    const spec = db3.getEntity('spec_legacy');
+    assert.equal(spec.model, 'gemini-pro-orchestrator-neon');
+    assert.equal(spec.tone, '清晰自然，聚焦事实与实用建议。\n保留我的自定义规则');
+    assert.equal(spec.agyConversationId, null);
+    assert.equal(db3.getGroupBotConversationId('grp_1', 'spec_legacy'), null);
+    assert.equal(db3.getSetting('migration_strip_legacy_bluf_tone_v1'), '1');
+
+    // Subsequent manual user edits must NOT be touched once migration flag is set
+    db3.updateBot('spec_legacy', { tone: '结论先行，聚焦事实与可执行建议。' });
+  } finally {
+    db3.close();
+  }
+
+  const db4 = createDatabase(tmpDir);
+  try {
+    assert.equal(db4.getEntity('spec_legacy').tone, '结论先行，聚焦事实与可执行建议。');
+  } finally {
+    db4.close();
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });

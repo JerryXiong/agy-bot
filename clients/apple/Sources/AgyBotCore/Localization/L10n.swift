@@ -16,6 +16,59 @@ public enum AppLanguage: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public enum SpeechLocale: String, Codable, CaseIterable, Sendable, Identifiable {
+    case auto
+    case zhCN = "zh-CN"
+    case enUS = "en-US"
+    case zhHK = "zh-HK"
+    case zhTW = "zh-TW"
+    case jaJP = "ja-JP"
+
+    public var id: String { rawValue }
+
+    public func resolvedLocaleIdentifier(
+        uiLanguage: AppLanguage,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        switch self {
+        case .auto:
+            if uiLanguage.resolvedCode == "zh" {
+                return "zh-CN"
+            }
+            if preferredLanguages.contains(where: { $0.lowercased().hasPrefix("zh") }) {
+                return "zh-CN"
+            }
+            return "en-US"
+        case .zhCN, .enUS, .zhHK, .zhTW, .jaJP:
+            return rawValue
+        }
+    }
+
+    public func shortBadge(
+        uiLanguage: AppLanguage,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        switch resolvedLocaleIdentifier(uiLanguage: uiLanguage, preferredLanguages: preferredLanguages) {
+        case "zh-CN": return "中"
+        case "zh-HK": return "粵"
+        case "zh-TW": return "繁"
+        case "ja-JP": return "日"
+        default: return "EN"
+        }
+    }
+
+    public var nativeDisplayName: String {
+        switch self {
+        case .auto: return "Auto"
+        case .zhCN: return "简体中文 (zh-CN)"
+        case .enUS: return "English (en-US)"
+        case .zhHK: return "粵語 (zh-HK)"
+        case .zhTW: return "繁體中文 (zh-TW)"
+        case .jaJP: return "日本語 (ja-JP)"
+        }
+    }
+}
+
 public enum AppAppearance: String, Codable, CaseIterable, Sendable {
     case system
     case light
@@ -343,6 +396,14 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case modelsSelectModelPlaceholder
     case modelsCustomModelIdToggle
     case modelsConfigureGroupsBtn
+    case acpDiagEndpoint
+    case settingsVoiceInput
+    case voiceLocaleLabel
+    case voiceLocaleAuto
+    case voiceLocaleHint
+    case voiceLocaleSwitchTooltip
+    case voiceLocaleUnavailable
+    case acpDiscoveredModels
 }
 
 public enum L10n {
@@ -625,6 +686,14 @@ public enum L10n {
         .modelsSelectModelPlaceholder: "Select a model...",
         .modelsCustomModelIdToggle: "Custom Model ID",
         .modelsConfigureGroupsBtn: "Configure Model Groups...",
+        .acpDiagEndpoint: "Endpoint",
+        .settingsVoiceInput: "Voice Input",
+        .voiceLocaleLabel: "Recognition Language",
+        .voiceLocaleAuto: "Auto (Smart)",
+        .voiceLocaleHint: "Independent from UI language. Mandarin (zh-CN) natively supports mixed Chinese & English dictation.",
+        .voiceLocaleSwitchTooltip: "Speech recognition language",
+        .voiceLocaleUnavailable: "Apple Speech recognizer is unavailable for {locale}. Enable Dictation for this language in macOS System Settings -> Keyboard.",
+        .acpDiscoveredModels: "ACP Discovered",
     ]
 
     public static let zh: [L10nKey: String] = [
@@ -906,6 +975,14 @@ public enum L10n {
         .modelsSelectModelPlaceholder: "请选择模型...",
         .modelsCustomModelIdToggle: "手动输入模型 ID",
         .modelsConfigureGroupsBtn: "去配置模型分组…",
+        .acpDiagEndpoint: "服务地址",
+        .settingsVoiceInput: "语音输入",
+        .voiceLocaleLabel: "识别语言",
+        .voiceLocaleAuto: "自动（智能识别）",
+        .voiceLocaleHint: "与界面语言独立。简体中文（zh-CN）原生支持中英文混合听写。",
+        .voiceLocaleSwitchTooltip: "切换语音识别语言",
+        .voiceLocaleUnavailable: "当前系统不支持 {locale} 语音识别，请在 macOS「系统设置 -> 键盘 -> 听写」中启用对应语言。",
+        .acpDiscoveredModels: "ACP 自动发现",
     ]
 
     public static func text(_ key: L10nKey, lang: AppLanguage, vars: [String: String] = [:]) -> String {

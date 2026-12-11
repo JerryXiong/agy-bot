@@ -12,7 +12,7 @@ struct CreateEntitySheet: View {
     @State private var botRole = ""
     @State private var botTone = ""
     @State private var botEngine: EngineKind = .acp
-    @State private var botModel = "gemini-4-neon-high"
+    @State private var botModel = "gemini-4-hydrogen-medium"
     @State private var botKeywords = ""
     @State private var botSandbox = true
     @State private var showCustomModelInput = false
@@ -96,7 +96,7 @@ struct CreateEntitySheet: View {
                 if next == .local {
                     botModel = store.localModels.first?.id ?? ""
                 } else if botModel.isEmpty {
-                    botModel = "gemini-4-neon-high"
+                    botModel = "gemini-4-hydrogen-medium"
                 }
             }
 

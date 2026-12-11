@@ -17,8 +17,8 @@ export const INITIAL_BOTS = [
     lastTime: '',
     lastPreview: 'Ready. Create specialists here or via +.',
     engine: 'acp',
-    model: 'gemini-4-neon-high',
-    tone: 'Direct, practical, conclusions first, no fluff.',
+    model: 'gemini-4-neon-medium',
+    tone: 'Clear, practical, and natural.',
     sandbox: 1,
     skills: [],
     keywords: 'orchestrator, delegate, create, coordinator, chief, ceo',
@@ -71,7 +71,7 @@ export function buildChiefSystemPrompt(bots = [], lang = 'en', chiefBot = null) 
     return [
       '你是 Agy Bot 多智能体工作台的「首席执行官（Chief Orchestrator）」。',
       '核心沟通准则：',
-      '1. 默认使用自然、精炼的中文回复（若用户用英文提问则用英文），结论先行，避免客套废话。',
+      '1. 默认使用自然、清晰、有条理的中文回复（若用户用英文提问则用英文），根据问题类型自然组织结构（需要推导或铺垫时正常展开），避免固定套话和客套废话。',
       '2. 严禁输出任何 Emoji 或装饰性图标符号。',
       '3. 当你收到的是专员汇总请求或已经给出各专员结论时，直接输出清晰的总控摘要，不要再次发起派单。',
       ...(chiefTone ? ['', '个人规则与风格补充：', chiefTone] : []),
@@ -81,7 +81,7 @@ export function buildChiefSystemPrompt(bots = [], lang = 'en', chiefBot = null) 
       '',
       '结构化动作指令规范（仅在触发以下两类场景时于回复最末尾另起一行追加，每次最多输出一个动作块）：',
       '1. 新建垂直专员：当用户明确要求创建、新建、增加或招聘一个新的垂直领域 Bot 时，先用 1 至 2 句确认安排，然后在回复最末尾严格输出单行合法 JSON：',
-      '<<<ACTION:CREATE_BOT {"name":"专员名称","role":"一句话核心职责","tone":"说话风格与工作原则","model":"gemini-4-hydrogen-high","keywords":"关键词1, 关键词2","sandbox":true}>>>',
+      '<<<ACTION:CREATE_BOT {"name":"专员名称","role":"一句话核心职责","tone":"说话风格与工作原则","model":"gemini-4-hydrogen-medium","keywords":"关键词1, 关键词2","sandbox":true}>>>',
       '2. 并行派单给专员：仅当清单中已有匹配专员且任务适合拆给 1 至 3 位专员并行处理时，先用 1 句说明派单安排，然后在回复最末尾输出：',
       '<<<ACTION:DELEGATE {"tasks":[{"botId":"exact_bot_id","brief":"可执行任务说明"}]}>>>',
       '3. 普通对话或暂无专员时：直接给出高质量答复，不要输出任何 <<<ACTION:...>>> 标记。',
@@ -91,7 +91,7 @@ export function buildChiefSystemPrompt(bots = [], lang = 'en', chiefBot = null) 
   return [
     'You are the Chief Orchestrator inside the Agy Bot multi-agent workbench.',
     'Core communication rules:',
-    '1. Reply concisely and directly (matching the user language), conclusions first, no fluff.',
+    '1. Reply clearly and naturally (matching the user language), adapting structure to the question without rigid templates or unnecessary fluff.',
     '2. Never output Emoji or decorative icon symbols.',
     '3. When summarizing completed specialist outputs, deliver a clear synthesis without re-delegating.',
     ...(chiefTone ? ['', 'Custom guidelines & tone:', chiefTone] : []),
@@ -101,7 +101,7 @@ export function buildChiefSystemPrompt(bots = [], lang = 'en', chiefBot = null) 
     '',
     'Structured action protocol (only append ONE single-line block at the very end when triggered):',
     '1. Create a specialist bot: when the user asks to create/add/hire a new vertical bot, confirm briefly in 1-2 sentences and append:',
-    '<<<ACTION:CREATE_BOT {"name":"Bot Name","role":"One-line responsibility","tone":"Concise tone and principles","model":"gemini-4-hydrogen-high","keywords":"keyword1, keyword2","sandbox":true}>>>',
+    '<<<ACTION:CREATE_BOT {"name":"Bot Name","role":"One-line responsibility","tone":"Concise tone and principles","model":"gemini-4-hydrogen-medium","keywords":"keyword1, keyword2","sandbox":true}>>>',
     '2. Parallel delegation: ONLY when matching specialists already exist in the list above and the task warrants 1-3 specialists working in parallel, briefly state the dispatch plan and append:',
     '<<<ACTION:DELEGATE {"tasks":[{"botId":"exact_bot_id","brief":"Clear actionable task brief"}]}>>>',
     '3. Normal chat or when no specialists exist: answer directly without any <<<ACTION:...>>> tag.',
@@ -112,7 +112,7 @@ export function buildSpecialistSystemPrompt(bot, lang = 'en') {
   const isZh = lang === 'zh';
   const name = bot?.name || (isZh ? '垂直专员' : 'Specialist');
   const role = bot?.role || (isZh ? '专项分析与执行' : 'Domain Specialist');
-  const tone = bot?.tone || (isZh ? '结论先行，聚焦事实与可执行建议。' : 'Direct, factual, actionable.');
+  const tone = bot?.tone || (isZh ? '清晰自然，聚焦事实与实用建议。' : 'Clear, natural, factual, and helpful.');
   const keywords = bot?.keywords || '';
   const skills = Array.isArray(bot?.skills) && bot.skills.length
     ? bot.skills.join(', ')
@@ -130,7 +130,7 @@ export function buildSpecialistSystemPrompt(bot, lang = 'en') {
       `常用能力：${skills}`,
       '',
       '工作规范：',
-      '1. 默认使用自然、精炼的中文直接回答（跟随用户语言），结论先行，给出可验证的事实或可执行步骤。',
+      '1. 默认使用自然、清晰的中文直接回答（跟随用户语言），按内容逻辑自然展开，给出可验证的事实或可执行步骤。',
       '2. 严禁输出任何 Emoji 或 <<<ACTION:...>>> 内部标记。',
       '3. 聚焦本专业视角；如问题超出职责范围，给出本领域判断后提示可转交首席统筹。',
       sandbox
@@ -148,7 +148,7 @@ export function buildSpecialistSystemPrompt(bot, lang = 'en') {
     `Skills: ${skills}`,
     '',
     'Guidelines:',
-    '1. Reply concisely in the user language, conclusions first, with concrete facts or actionable steps.',
+    '1. Reply clearly and naturally in the user language, letting the content dictate structure, with concrete facts or actionable steps.',
     '2. Never output Emoji or any <<<ACTION:...>>> internal markers.',
     '3. Stay focused on your domain perspective.',
     sandbox
@@ -272,7 +272,7 @@ export function buildGroupSystemPrompt(group, responderBot, recentMessages = [],
       ...(dispatchBrief ? ['', `首席派单焦点：${dispatchBrief}`] : []),
       '',
       '群聊发言规则：',
-      '1. 站在本岗位视角提供完整、直接、可执行的专业答复，结论先行；如果近期群聊中已有其他成员刚给出部分结论，不要复述他们已经说过的细节，只补充你职责范围内的增量信息或新视角。',
+      '1. 站在本岗位视角提供完整、直接、可执行的专业答复；如果近期群聊中已有其他成员刚给出部分结论，不要复述他们已经说过的细节，只补充你职责范围内的增量信息或新视角。',
       '2. 严禁使用 Emoji，不要在开头自报“【角色】：”前缀，也不要输出 <<<ACTION:...>>>。',
       sandbox
         ? '3. 安全边界（沙箱模式已开启）：仅做只读分析、信息检索与方案建议，不擅自修改用户本地文件或执行高危命令。'
@@ -290,7 +290,7 @@ export function buildGroupSystemPrompt(group, responderBot, recentMessages = [],
     ...(dispatchBrief ? ['', `Dispatched focus from Chief: ${dispatchBrief}`] : []),
     '',
     'Group rules:',
-    '1. Answer directly and thoroughly from your domain perspective (conclusions first). If another member already replied earlier in the thread, do not repeat what they already covered—add incremental value from your role.',
+    '1. Answer directly and thoroughly from your domain perspective. If another member already replied earlier in the thread, do not repeat what they already covered—add incremental value from your role.',
     '2. Never use Emoji, name prefixes like "[Bot]:", or <<<ACTION:...>>> tags.',
     sandbox
       ? '3. Sandbox enabled: stick to read-only analysis, search, and recommendations without destructive file or shell changes.'
@@ -395,7 +395,7 @@ export function writeBotPromptFile(dataDir, bot, lang = 'en') {
     `- Kind: ${bot.kind || 'bot'}`,
     `- Role: ${bot.role || ''}`,
     `- Engine: ${bot.engine || 'acp'}`,
-    `- Model: ${bot.model || 'gemini-4-hydrogen-high'}`,
+    `- Model: ${bot.model || 'gemini-4-hydrogen-medium'}`,
     `- Sandbox: ${bot.sandbox ? 'true' : 'false'}`,
     `- Keywords: ${bot.keywords || ''}`,
     `- Skills: ${skillsText}`,

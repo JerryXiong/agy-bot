@@ -548,7 +548,7 @@
       newBotRoleLabel: '垂直领域 / 职责标签',
       newBotRolePlaceholder: '例如：TypeScript / Node.js 代码审查与排障',
       newBotToneLabel: '人设口吻',
-      newBotTonePlaceholder: '例如：工程严谨，先给结论再给可执行命令',
+      newBotTonePlaceholder: '例如：工程严谨、表达自然，注重可执行细节',
       newBotEngineLabel: '执行引擎',
       newBotCloudModelLabel: 'ACP 模型',
       newBotLocalModelLabel: '本地模型',

@@ -718,4 +718,69 @@ final class AgyBotCoreTests: XCTestCase {
         XCTAssertEqual(syncDecoded.permissionGrants?.count, 1)
         XCTAssertEqual(syncDecoded.permissionGrants?.first?.signature, "cmd:gcalendar")
     }
+
+    func testSpeechLocaleResolutionAndBadges() {
+        // Smart Auto resolves to zh-CN when preferredLanguages contains Chinese even with English UI
+        XCTAssertEqual(
+            SpeechLocale.auto.resolvedLocaleIdentifier(
+                uiLanguage: .en,
+                preferredLanguages: ["en-US", "zh-Hans-CN"]
+            ),
+            "zh-CN"
+        )
+        XCTAssertEqual(
+            SpeechLocale.auto.shortBadge(
+                uiLanguage: .en,
+                preferredLanguages: ["en-US", "zh-Hans-CN"]
+            ),
+            "中"
+        )
+
+        // Pure English system + English UI resolves to en-US
+        XCTAssertEqual(
+            SpeechLocale.auto.resolvedLocaleIdentifier(
+                uiLanguage: .en,
+                preferredLanguages: ["en-US"]
+            ),
+            "en-US"
+        )
+        XCTAssertEqual(
+            SpeechLocale.auto.shortBadge(
+                uiLanguage: .en,
+                preferredLanguages: ["en-US"]
+            ),
+            "EN"
+        )
+
+        // Chinese UI always resolves Auto to zh-CN
+        XCTAssertEqual(
+            SpeechLocale.auto.resolvedLocaleIdentifier(
+                uiLanguage: .zh,
+                preferredLanguages: ["en-US"]
+            ),
+            "zh-CN"
+        )
+
+        // Explicit overrides ignore UI language & preferredLanguages
+        XCTAssertEqual(
+            SpeechLocale.zhCN.resolvedLocaleIdentifier(uiLanguage: .en, preferredLanguages: ["en-US"]),
+            "zh-CN"
+        )
+        XCTAssertEqual(
+            SpeechLocale.enUS.resolvedLocaleIdentifier(uiLanguage: .zh, preferredLanguages: ["zh-Hans-CN"]),
+            "en-US"
+        )
+        XCTAssertEqual(
+            SpeechLocale.zhHK.shortBadge(uiLanguage: .en, preferredLanguages: ["en-US"]),
+            "粵"
+        )
+        XCTAssertEqual(
+            SpeechLocale.zhTW.shortBadge(uiLanguage: .en, preferredLanguages: ["en-US"]),
+            "繁"
+        )
+        XCTAssertEqual(
+            SpeechLocale.jaJP.shortBadge(uiLanguage: .en, preferredLanguages: ["en-US"]),
+            "日"
+        )
+    }
 }

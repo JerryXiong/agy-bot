@@ -26,7 +26,8 @@ public final class SpeechInputManager {
     public func toggle(
         threadId: String,
         currentDraft: String,
-        languageCode: String,
+        localeIdentifier: String,
+        localeUnavailableMessage: String,
         permissionDeniedMessage: String,
         noMicrophoneMessage: String,
         onDraftUpdated: @escaping @MainActor (String) -> Void,
@@ -75,7 +76,8 @@ public final class SpeechInputManager {
             self.startCapture(
                 token: activeToken,
                 threadId: threadId,
-                languageCode: languageCode,
+                localeIdentifier: localeIdentifier,
+                localeUnavailableMessage: localeUnavailableMessage,
                 noMicrophoneMessage: noMicrophoneMessage,
                 onDraftUpdated: onDraftUpdated,
                 onError: onError
@@ -101,7 +103,8 @@ public final class SpeechInputManager {
     private func startCapture(
         token: UInt64,
         threadId: String,
-        languageCode: String,
+        localeIdentifier: String,
+        localeUnavailableMessage: String,
         noMicrophoneMessage: String,
         onDraftUpdated: @escaping @MainActor (String) -> Void,
         onError: @escaping @MainActor (String) -> Void
@@ -110,7 +113,8 @@ public final class SpeechInputManager {
         let bridge = SpeechCaptureBridge()
 
         let startResult = bridge.start(
-            languageCode: languageCode,
+            localeIdentifier: localeIdentifier,
+            localeUnavailableMessage: localeUnavailableMessage,
             noMicrophoneMessage: noMicrophoneMessage,
             onTranscript: { [weak self] transcript in
                 Task { @MainActor [weak self] in
@@ -248,17 +252,17 @@ private final class SpeechCaptureBridge: @unchecked Sendable {
     }
 
     func start(
-        languageCode: String,
+        localeIdentifier: String,
+        localeUnavailableMessage: String,
         noMicrophoneMessage: String,
         onTranscript: @escaping @Sendable (String) -> Void,
         onFinished: @escaping @Sendable (String?) -> Void
     ) -> Result<Void, SpeechStartError> {
-        let localeId = languageCode == "zh" ? "zh-CN" : "en-US"
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeId)) ?? SFSpeechRecognizer() else {
-            return .failure(.message("Speech recognizer unavailable for locale \(localeId)."))
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier)) else {
+            return .failure(.message(localeUnavailableMessage))
         }
         guard recognizer.isAvailable else {
-            return .failure(.message("Apple Speech recognizer is currently unavailable."))
+            return .failure(.message(localeUnavailableMessage))
         }
         recognizer.queue = Self.speechQueue
 

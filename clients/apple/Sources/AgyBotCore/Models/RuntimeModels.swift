@@ -1158,31 +1158,35 @@ public struct AcpModelOption: Sendable, Identifiable, Equatable {
 
 public enum AcpModelCatalog {
     public static let groups: [AcpModelGroup] = [
-        AcpModelGroup(id: "orch", label: "Orchestrator", options: [
-            .init(value: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)"),
-            .init(value: "gemini-pro-orchestrator", label: "Orchestrator (Default)"),
-        ]),
         AcpModelGroup(id: "neon", label: "Gemini 4 Neon", options: [
-            .init(value: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)"),
-            .init(value: "gemini-4-neon-high", label: "Gemini 4 Neon (High)"),
             .init(value: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)"),
-        ]),
-        AcpModelGroup(id: "carbon", label: "Gemini 4 Carbon", options: [
-            .init(value: "gemini-4-carbon-xhigh", label: "Gemini 4 Carbon (XHigh)"),
-            .init(value: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)"),
-            .init(value: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)"),
+            .init(value: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)"),
+            .init(value: "gemini-4-neon-high", label: "Gemini 4 Neon (High)"),
+            .init(value: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)"),
         ]),
         AcpModelGroup(id: "hydrogen", label: "Gemini 4 Hydrogen", options: [
-            .init(value: "gemini-4-hydrogen-tiered-xhigh", label: "Gemini 4 Hydrogen Tiered (XHigh)"),
-            .init(value: "gemini-4-hydrogen-tiered-high", label: "Gemini 4 Hydrogen Tiered (High)"),
-            .init(value: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)"),
+            .init(value: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)"),
+            .init(value: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)"),
             .init(value: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)"),
+            .init(value: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)"),
+        ]),
+        AcpModelGroup(id: "carbon", label: "Gemini 4 Carbon", options: [
+            .init(value: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)"),
+            .init(value: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)"),
+            .init(value: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)"),
+        ]),
+        AcpModelGroup(id: "orch", label: "Orchestrator", options: [
+            .init(value: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)"),
+            .init(value: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)"),
+            .init(value: "gemini-pro-orchestrator-argon", label: "Orchestrator (Argon)"),
         ]),
         AcpModelGroup(id: "claude", label: "Claude (Official ACP)", options: [
-            .init(value: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)"),
-            .init(value: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)"),
-            .init(value: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)"),
             .init(value: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)"),
+            .init(value: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5 (Low)"),
+            .init(value: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)"),
+            .init(value: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)"),
+            .init(value: "claude-opus-5-5-low", label: "Claude Opus 5.5 (Low)"),
+            .init(value: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)"),
         ]),
         AcpModelGroup(id: "aliases", label: "Tier Aliases", options: [
             .init(value: "pro", label: "Pro (Auto)"),
@@ -1191,11 +1195,16 @@ public enum AcpModelCatalog {
         ]),
     ]
 
-    public static func displayLabel(for modelId: String) -> String {
+    public static let knownModelIds: Set<String> = Set(groups.flatMap(\.options).map(\.value))
+
+    public static func displayLabel(for modelId: String, discovered: [AcpModelInfo] = []) -> String {
         for group in groups {
             if let match = group.options.first(where: { $0.value == modelId }) {
                 return match.label
             }
+        }
+        if let hit = discovered.first(where: { $0.modelId == modelId }), !hit.name.isEmpty {
+            return hit.name
         }
         return modelId.isEmpty ? "Default" : modelId
     }
