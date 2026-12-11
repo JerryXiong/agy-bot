@@ -271,6 +271,7 @@
     try {
       const u = new URL(rawUrl);
       if (u.protocol !== 'file:') return null;
+      if (u.hostname && u.hostname.toLowerCase() !== 'localhost') return null;
       let filePath = decodeURIComponent(u.pathname);
       if (/^\/[A-Za-z]:\//.test(filePath)) {
         filePath = filePath.slice(1);
@@ -282,7 +283,10 @@
   }
 
   const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|svg|avif)$/i;
-  const LOCAL_IMAGE_PATH_RE = /(?:file:\/\/)?(\/(?:Users|home|tmp|var|private)\/[^\s"'`<>()[\]]+\.(?:png|jpe?g|webp|gif|svg|avif))/gi;
+  const LOCAL_IMAGE_PATH_RE =
+    /(?:^|[\s(（【「『《"'：:,，、;；\u4e00-\u9fff])((?:[A-Za-z]:[\\/]|\/(?:Users|home|tmp|var|private)\/)[^\s"'`<>()[\]，。；！？、）】」』》]+\.(?:png|jpe?g|webp|gif|svg|avif))/gi;
+  const BARE_FILE_IMAGE_URI_RE =
+    /file:\/\/(?:localhost)?\/(?:[A-Za-z]:\/|(?:Users|home|tmp|var|private)\/)[^\s"'`<>()[\]，。；！？、）】」』》]+\.(?:png|jpe?g|webp|gif|svg|avif)/gi;
 
   function buildMediaUrl(absPath) {
     const url = new URL('./api/media', window.location.href);
@@ -293,18 +297,71 @@
     return url.href;
   }
 
+  function normalizeExtractedImagePath(rawTarget) {
+    let candidate = String(rawTarget || '').trim();
+    if (!candidate) return null;
+    candidate = candidate.replace(/\s+(?:"[^"]*"|'[^']*')$/, '').trim();
+    candidate = candidate
+      .replace(/^<(.*)>$/, '$1')
+      .replace(/^"(.*)"$/, '$1')
+      .replace(/^'(.*)'$/, '$1')
+      .trim();
+    const isFileUri = /^file:\/\//i.test(candidate);
+    if (isFileUri) {
+      candidate = decodeFileUri(candidate);
+      if (!candidate) return null;
+    } else {
+      candidate = candidate.replace(/#(L\d+(?:-L\d+)?)$/i, '').trim();
+    }
+    candidate = candidate.replace(/[.,;:!?。，；！？、）】」』》]+$/, '');
+    const isAbs = /^(?:[A-Za-z]:[\\/]|\/(?:Users|home|tmp|var|private)\/)/.test(candidate);
+    if (!isAbs || !IMAGE_EXT_RE.test(candidate)) return null;
+    return candidate;
+  }
+
   function extractLocalImages(text) {
     const found = [];
     const seen = new Set();
     const src = String(text || '');
-    let match;
-    LOCAL_IMAGE_PATH_RE.lastIndex = 0;
-    while ((match = LOCAL_IMAGE_PATH_RE.exec(src)) !== null) {
-      const cleaned = match[1].replace(/[.,;:!?)]+$/, '');
-      if (cleaned && !seen.has(cleaned)) {
-        seen.add(cleaned);
-        found.push(cleaned);
+    const addCandidate = (raw) => {
+      const normalized = normalizeExtractedImagePath(raw);
+      if (!normalized) return;
+      const dedupKey = normalized
+        .replace(/\\/g, '/')
+        .replace(/^([A-Z]):/, (_, drive) => `${drive.toLowerCase()}:`);
+      if (!seen.has(dedupKey)) {
+        seen.add(dedupKey);
+        found.push(normalized);
       }
+    };
+
+    let match;
+    const mdLinkRe = /!?\[[^[\]\n]*\]\(((?:[^()\n]|\([^()\n]*\))+)\)/g;
+    while ((match = mdLinkRe.exec(src)) !== null) {
+      const target = match[1].trim();
+      if (/^https?:\/\//i.test(target)) continue;
+      addCandidate(target);
+    }
+
+    const backtickRe = /(?<!`)`([^`\n]+)`(?!`)/g;
+    while ((match = backtickRe.exec(src)) !== null) {
+      addCandidate(match[1]);
+    }
+
+    const httpStrippedSrc = src.replace(/https?:\/\/(?:[^\s"'`<>()[\]\n]|\([^\s()\n]*\))+/gi, ' ');
+    BARE_FILE_IMAGE_URI_RE.lastIndex = 0;
+    while ((match = BARE_FILE_IMAGE_URI_RE.exec(httpStrippedSrc)) !== null) {
+      addCandidate(match[0]);
+    }
+
+    // Strip markdown links, inline code, and URL schemes so LOCAL_IMAGE_PATH_RE never splits `/Users/...` out of `file:///C:/Users/...` or HTTPS URLs.
+    const proseSrc = httpStrippedSrc
+      .replace(/!?\[[^[\]\n]*\]\((?:[^()\n]|\([^()\n]*\))+\)/g, ' ')
+      .replace(/(?<!`)`[^`\n]+`(?!`)/g, ' ')
+      .replace(/file:\/\/(?:[^\s"'`<>()[\]\n]|\([^\s()\n]*\))+/gi, ' ');
+    LOCAL_IMAGE_PATH_RE.lastIndex = 0;
+    while ((match = LOCAL_IMAGE_PATH_RE.exec(proseSrc)) !== null) {
+      addCandidate(match[1]);
     }
     return found.slice(0, 6);
   }
@@ -316,39 +373,86 @@
       tokens.push(html);
       return `\u0000MD${idx}\u0000`;
     };
+    const baseNameOf = (p) => String(p || '').split(/[\\/]/).pop() || String(p || '');
+    const isLocalImgPath = (p) =>
+      /^(?:[A-Za-z]:[\\/]|\/(?:Users|home|tmp|var|private)\/)[^\n]+$/i.test(p) && IMAGE_EXT_RE.test(p);
+    const resolveLocalTarget = (target) => {
+      if (/^file:\/\//i.test(target)) {
+        return decodeFileUri(target);
+      }
+      return target;
+    };
+    const splitUrlTrailingPunctuation = (rawUrl) => {
+      let url = String(rawUrl || '');
+      let trailing = '';
+      while (url.length > 0) {
+        const last = url[url.length - 1];
+        if (/[.,;:!?。，；！？、'"`]/.test(last)) {
+          trailing = last + trailing;
+          url = url.slice(0, -1);
+          continue;
+        }
+        if (last === ')' || last === ']' || last === '）' || last === '】') {
+          const open = last === ')' ? '(' : last === ']' ? '[' : last === '）' ? '（' : '【';
+          const openCount = url.split(open).length - 1;
+          const closeCount = url.split(last).length - 1;
+          if (closeCount > openCount) {
+            trailing = last + trailing;
+            url = url.slice(0, -1);
+            continue;
+          }
+        }
+        break;
+      }
+      return { url, trailing };
+    };
 
     let text = String(rawLine || '');
 
-    text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) =>
-      stash(
-        `<a class="md-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`
-      )
-    );
-
-    text = text.replace(/\[([^\]]+)\]\((file:\/\/[^\s)]+)\)/g, (_, label, rawFileUrl) => {
-      const filePath = decodeFileUri(rawFileUrl) || rawFileUrl.replace(/^file:\/\//, '');
-      const cleanPath = filePath.split('#')[0];
-      const lineMatch = rawFileUrl.match(/#(L\d+(?:-L\d+)?)$/);
-      const isImg = IMAGE_EXT_RE.test(cleanPath);
-      if (isImg) {
-        return stash(
-          `<button type="button" class="md-file-ref md-image-ref" data-preview-image="${escapeHtml(cleanPath)}" title="${escapeHtml(cleanPath)}"><code>${escapeHtml(label)}</code></button>`
-        );
-      }
-      return stash(
-        `<button type="button" class="md-file-ref" data-copy-path="${escapeHtml(cleanPath)}" title="${escapeHtml(cleanPath)}"><code>${escapeHtml(label)}</code>${lineMatch ? `<span class="md-file-line">#${escapeHtml(lineMatch[1])}</span>` : ''}</button>`
-      );
-    });
-
+    // Extract inline code spans first so Markdown links inside backticks stay literal code.
     text = text.replace(/`([^`\n]+)`/g, (_, codeText) => {
       const trimmed = codeText.trim();
-      if (/^\/(?:Users|home|tmp|var|private)\/[^\s]+\.\w+$/i.test(trimmed) && IMAGE_EXT_RE.test(trimmed)) {
+      const candidatePath = /^file:\/\//i.test(trimmed) ? decodeFileUri(trimmed) : trimmed;
+      if (candidatePath && isLocalImgPath(candidatePath)) {
         return stash(
-          `<button type="button" class="md-file-ref md-image-ref" data-preview-image="${escapeHtml(trimmed)}" title="${escapeHtml(trimmed)}"><code>${escapeHtml(trimmed.split('/').pop() || trimmed)}</code></button>`
+          `<button type="button" class="md-file-ref md-image-ref" data-preview-image="${escapeHtml(candidatePath)}" title="${escapeHtml(candidatePath)}"><code>${escapeHtml(baseNameOf(candidatePath))}</code></button>`
         );
       }
       return stash(`<code>${escapeHtml(codeText)}</code>`);
     });
+
+    text = text.replace(/(!?)\[([^[\]\n]*)\]\((https?:\/\/(?:[^\s()\n]|\([^\s()\n]*\))+)\)/g, (_, bang, label, rawUrl) => {
+      const { url, trailing } = splitUrlTrailingPunctuation(rawUrl);
+      if (!url) return `${bang}[${label}](${rawUrl})`;
+      const linkText = label || url;
+      return `${stash(`<a class="md-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(linkText)}</a>`)}${trailing}`;
+    });
+
+    text = text.replace(
+      /(!?)\[([^[\]\n]*)\]\(((?:file:\/\/|[A-Za-z]:[\\/]|\/(?:Users|home|tmp|var|private)\/)(?:[^()\n]|\([^()\n]*\))+)\)/g,
+      (fullMatch, _bang, label, rawFileTarget) => {
+        const cleanTarget = String(rawFileTarget || '').replace(/\s+(?:"[^"]*"|'[^']*')$/, '').trim();
+        const isFileUri = /^file:\/\//i.test(cleanTarget);
+        const filePath = resolveLocalTarget(cleanTarget);
+        if (!filePath) return fullMatch;
+        const lineMatch = cleanTarget.match(/#(L\d+(?:-L\d+)?)$/);
+        const cleanPath = (!isFileUri && lineMatch ? filePath.slice(0, -lineMatch[0].length) : filePath).trim();
+        if (!cleanPath) return fullMatch;
+        const displayLabel = label || baseNameOf(cleanPath);
+        const labelHtml = /\u0000MD\d+\u0000/.test(displayLabel)
+          ? escapeHtml(displayLabel)
+          : `<code>${escapeHtml(displayLabel)}</code>`;
+        const isImg = IMAGE_EXT_RE.test(cleanPath);
+        if (isImg) {
+          return stash(
+            `<button type="button" class="md-file-ref md-image-ref" data-preview-image="${escapeHtml(cleanPath)}" title="${escapeHtml(cleanPath)}">${labelHtml}</button>`
+          );
+        }
+        return stash(
+          `<button type="button" class="md-file-ref" data-copy-path="${escapeHtml(cleanPath)}" title="${escapeHtml(cleanPath)}">${labelHtml}${lineMatch ? `<span class="md-file-line">#${escapeHtml(lineMatch[1])}</span>` : ''}</button>`
+        );
+      }
+    );
 
     text = text.replace(/(^|[\s(（【])(https?:\/\/[^\s<>()]+)(?=$|[\s.,;!?。，；！？）)】])/g, (m, lead, url) =>
       `${lead}${stash(`<a class="md-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a>`)}`
@@ -2740,12 +2844,12 @@
       for (const att of attImages) {
         if (seenImgPaths.has(att.path)) continue;
         seenImgPaths.add(att.path);
-        allImageCards.push({ path: att.path, name: att.name || att.path.split('/').pop() || 'image' });
+        allImageCards.push({ path: att.path, name: att.name || att.path.split(/[\\/]/).pop() || 'image' });
       }
       for (const imgPath of localImages) {
         if (seenImgPaths.has(imgPath)) continue;
         seenImgPaths.add(imgPath);
-        allImageCards.push({ path: imgPath, name: imgPath.split('/').pop() || imgPath });
+        allImageCards.push({ path: imgPath, name: imgPath.split(/[\\/]/).pop() || imgPath });
       }
 
       const imageGalleryHtml = allImageCards.length
@@ -2879,7 +2983,7 @@
   function openMediaLightbox(imgPath) {
     if (!mediaLightboxEl || !imgPath) return;
     activeLightboxPath = imgPath;
-    const fileName = imgPath.split('/').pop() || imgPath;
+    const fileName = imgPath.split(/[\\/]/).pop() || imgPath;
     const mediaUrl = buildMediaUrl(imgPath);
 
     if (mediaLightboxNameEl) mediaLightboxNameEl.textContent = fileName;

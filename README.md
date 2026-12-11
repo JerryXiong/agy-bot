@@ -127,7 +127,7 @@ Plugin code (`~/.gemini/config/plugins/agy-bot/`) and user data (`~/.gemini/anti
 3. Click **Save & Test Connection** to discover loaded chat models live.
 4. Switch any specialist bot's engine between **Official Antigravity ACP (Cloud)** and **Local OpenAI-Compatible API**.
 
-You can also override defaults via environment variables (`LOCAL_LLM_URL`, `LOCAL_LLM_API_KEY`, `AGY_BOT_ACP_BIN`, `AGY_BOT_STANDALONE_PORT`, `AGY_BOT_ALLOWED_HOSTS`, `AGY_BOT_UPSTREAM_PROXY`).
+You can also override defaults via environment variables (`LOCAL_LLM_URL`, `LOCAL_LLM_API_KEY`, `AGY_BOT_ACP_BIN`, `AGY_BOT_STANDALONE_PORT`, `AGY_BOT_ALLOWED_HOSTS`, `AGY_BOT_MEDIA_ROOTS`, `AGY_BOT_UPSTREAM_PROXY`). Use `AGY_BOT_MEDIA_ROOTS` (separated by `;` on Windows or `:` on macOS/Linux) to allow `/api/media` image previews from additional project drives or directories beyond your home folder, temp directory, and `dataDir`.
 
 ## Remote & LAN PWA Access (iPhone & Laptop via Tailscale)
 

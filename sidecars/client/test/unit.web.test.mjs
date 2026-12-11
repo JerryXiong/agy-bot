@@ -336,3 +336,108 @@ test('renderMarkdownSegment uses unified block classification and always termina
   const elapsedMs = performance.now() - t0;
   assert.ok(elapsedMs < 200, `Pairwise markdown fuzz matrix should finish quickly, took ${elapsedMs.toFixed(1)}ms`);
 });
+
+test('extractLocalImages and formatInlineMarkdown support Windows multi-drive paths, file:// URIs, CJK boundaries, and ![alt](...)', async () => {
+  const appJs = await fs.readFile(path.join(WEB_DIR, 'app.js'), 'utf8');
+  const start = appJs.indexOf('  function decodeFileUri(rawUrl) {');
+  const end = appJs.indexOf('\n  function splitTableRow(', start);
+  assert.ok(start !== -1 && end !== -1, 'media/markdown helpers must be extractable');
+
+  const slice = appJs.slice(start, end);
+  const sandbox = {
+    URL,
+    SIDECAR_TOKEN: '',
+    window: { location: { href: 'http://127.0.0.1:8790/' } },
+    escapeHtml: (s) =>
+      String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;'),
+  };
+  vm.runInNewContext(
+    `${slice}\nthis.decodeFileUri = decodeFileUri;\nthis.extractLocalImages = extractLocalImages;\nthis.formatInlineMarkdown = formatInlineMarkdown;`,
+    sandbox
+  );
+
+  // Remote file:// authority must be rejected cleanly
+  assert.equal(sandbox.decodeFileUri('file://evil.example/Users/alice/shot.png'), null);
+  assert.equal(sandbox.decodeFileUri('file:///E:/Work/%E7%BB%93%E6%9E%9C.png'), 'E:/Work/结果.png');
+
+  // Extraction across Windows drives, CJK punctuation, spaces/parentheses, file:// dedup, and HTTP non-false-match
+  const sample = [
+    '见图：D:\\Projects\\demo\\图表.png，另外看C:\\temp\\a.png；',
+    'Markdown图片 ![架构图](E:\\Work Docs\\shot (1).png "预览") 和 [](file:///d:/Projects/demo/%E5%9B%BE%E8%A1%A8.png) ，',
+    '反引号 `/Users/alice/sub/final.webp` 以及 `file:///tmp/quick.jpg` ，',
+    '远程URL不应误识别为本地路径：https://example.com/Users/alice/remote.png 。',
+    '远程SMB路径也不得提取：![x](file://192.0.2.1/Users/alice/evil.png)',
+  ].join('\n');
+
+  const images = sandbox.extractLocalImages(sample);
+  assert.deepEqual(Array.from(images), [
+    'E:\\Work Docs\\shot (1).png',
+    'd:/Projects/demo/图表.png',
+    '/Users/alice/sub/final.webp',
+    '/tmp/quick.jpg',
+    'C:\\temp\\a.png',
+  ]);
+
+  // Bare file:///C:/Users/... URI must extract cleanly without secondary /Users/... substring match
+  assert.deepEqual(Array.from(sandbox.extractLocalImages('截图：file:///C:/Users/demo/%E6%88%AA%E5%9B%BE.png ，完成')), [
+    'C:/Users/demo/截图.png',
+  ]);
+
+  // Inline Markdown: ![alt](...) must never leave a dangling '!' and must preserve filename fallback & security
+  const renderedWinImg = sandbox.formatInlineMarkdown('![首页截图](D:\\Work\\home (1).png)');
+  assert.ok(!renderedWinImg.startsWith('!'), `Leading ! must be consumed, got: ${renderedWinImg}`);
+  assert.match(renderedWinImg, /class="md-file-ref md-image-ref"/);
+  assert.match(renderedWinImg, /data-preview-image="D:\\Work\\home \(1\)\.png"/);
+  assert.match(renderedWinImg, /<code>首页截图<\/code>/);
+
+  const renderedEmptyAlt = sandbox.formatInlineMarkdown('![](file:///E:/out/%E6%88%AA%E5%9B%BE.png)');
+  assert.ok(!renderedEmptyAlt.startsWith('!'));
+  assert.match(renderedEmptyAlt, /data-preview-image="E:\/out\/截图\.png"/);
+  assert.match(renderedEmptyAlt, /<code>截图\.png<\/code>/);
+
+  const renderedBacktickFile = sandbox.formatInlineMarkdown('`E:\\caps\\panel.avif` and `file:///tmp/dot.png`');
+  assert.match(renderedBacktickFile, /data-preview-image="E:\\caps\\panel\.avif"[^>]*><code>panel\.avif<\/code>/);
+  assert.match(renderedBacktickFile, /data-preview-image="\/tmp\/dot\.png"[^>]*><code>dot\.png<\/code>/);
+
+  const renderedHttpsImg = sandbox.formatInlineMarkdown('![badge](https://example.com/badge.png)');
+  assert.ok(!renderedHttpsImg.startsWith('!'));
+  assert.match(renderedHttpsImg, /<a class="md-link" href="https:\/\/example\.com\/badge\.png"/);
+
+  const renderedRemoteFile = sandbox.formatInlineMarkdown('![smb](file://attacker.example/Users/a.png)');
+  assert.doesNotMatch(renderedRemoteFile, /data-preview-image/);
+
+  // Single-quoted titles, # in folder names (%23 / C#), balanced HTTPS parens, backtick safety, and pathological '[' latency
+  const singleQuoteHtml = sandbox.formatInlineMarkdown("![shot](D:\\Work\\shot.png 'preview')");
+  assert.match(singleQuoteHtml, /data-preview-image="D:\\Work\\shot\.png"/);
+  const singleQuoteAnchor = sandbox.formatInlineMarkdown("[app.js](D:\\repo\\app.js#L10-L20 'single title')");
+  assert.match(singleQuoteAnchor, /data-copy-path="D:\\repo\\app\.js"/);
+  assert.match(singleQuoteAnchor, /#L10-L20/);
+
+  assert.deepEqual(
+    Array.from(sandbox.extractLocalImages('![c#](D:\\Projects\\C#\\shot.png) file:///D:/Projects/C%23/other.png')),
+    ['D:\\Projects\\C#\\shot.png', 'D:/Projects/C#/other.png']
+  );
+  assert.match(sandbox.formatInlineMarkdown('![c#](file:///D:/Projects/C%23/shot.png)'), /data-preview-image="D:\/Projects\/C#\/shot\.png"/);
+
+  assert.deepEqual(
+    Array.from(sandbox.extractLocalImages('https://example.com/foo(bar)(/Users/alice/img.png)')),
+    []
+  );
+  const httpsParenHtml = sandbox.formatInlineMarkdown('![badge](https://example.com/img(1).png)');
+  assert.match(httpsParenHtml, /href="https:\/\/example\.com\/img\(1\)\.png"/);
+
+  const codeWithMdLink = sandbox.formatInlineMarkdown('Use `[img](D:\\foo.png)` literally');
+  assert.doesNotMatch(codeWithMdLink, /data-preview-image/);
+  assert.match(codeWithMdLink, /<code>\[img\]\(D:\\foo\.png\)<\/code>/);
+
+  const t0 = performance.now();
+  const nastyLine = `${'['.repeat(4000)}](C:\\${'a'.repeat(4000)}`;
+  sandbox.extractLocalImages(nastyLine);
+  sandbox.formatInlineMarkdown(nastyLine);
+  assert.ok(performance.now() - t0 < 100, 'Pathological unmatched [ line should stay linear and fast');
+});
