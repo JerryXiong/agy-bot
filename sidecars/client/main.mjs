@@ -783,8 +783,24 @@ export async function startServer(opts = {}) {
         try {
           resolvedPath = await fs.realpath(path.resolve(rawPath));
         } catch {
-          sendJson(res, 404, { error: 'Media file not found' });
-          return;
+          // Fallback for migrated v0.2.x messages whose attachment path still points to legacy uploads/<file>
+          const parentDirName = path.basename(path.dirname(rawPath)).toLowerCase();
+          const baseName = path.basename(rawPath);
+          if (parentDirName === 'uploads' && /^[a-zA-Z0-9._-]+$/.test(baseName) && !baseName.includes('..')) {
+            try {
+              const uploadsRealRoot = await fs.realpath(UPLOADS_DIR);
+              const fallbackResolved = await fs.realpath(path.join(UPLOADS_DIR, baseName));
+              if (isPathWithinRoot(fallbackResolved, uploadsRealRoot)) {
+                resolvedPath = fallbackResolved;
+              }
+            } catch {
+              // Fallback file not found in current UPLOADS_DIR either
+            }
+          }
+          if (!resolvedPath) {
+            sendJson(res, 404, { error: 'Media file not found' });
+            return;
+          }
         }
 
         const resolvedExt = path.extname(resolvedPath).toLowerCase();

@@ -21,10 +21,58 @@ export function resolveLegacyPluginDataDir() {
   );
 }
 
+function cleanupTempSqliteFiles(basePath) {
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    try {
+      fs.unlinkSync(`${basePath}${suffix}`);
+    } catch {
+      // Ignore missing temp files
+    }
+  }
+}
+
+function copyLegacySqliteAtomically(legacyDbPath, targetDbPath) {
+  const tmpDbPath = path.join(
+    path.dirname(targetDbPath),
+    `.agy-bot.db.migrating.${process.pid}.${Date.now()}.${crypto.randomBytes(3).toString('hex')}`
+  );
+  const runVacuum = (readOnly) => {
+    let srcDb = null;
+    try {
+      srcDb = readOnly
+        ? new DatabaseSync(legacyDbPath, { readOnly: true })
+        : new DatabaseSync(legacyDbPath);
+      srcDb.exec('PRAGMA busy_timeout = 5000');
+      srcDb.prepare('VACUUM INTO ?').run(tmpDbPath);
+    } finally {
+      if (srcDb) {
+        try {
+          srcDb.close();
+        } catch {
+          // Ignore close failure
+        }
+      }
+    }
+  };
+
+  try {
+    try {
+      runVacuum(true);
+    } catch {
+      cleanupTempSqliteFiles(tmpDbPath);
+      runVacuum(false);
+    }
+    fs.renameSync(tmpDbPath, targetDbPath);
+  } finally {
+    cleanupTempSqliteFiles(tmpDbPath);
+  }
+}
+
 /**
  * Default persistent data directory lives in ~/.agy-bot/data so uninstalling or reinstalling
  * the Antigravity IDE plugin NEVER wipes user bots, history, sessions, or avatars.
- * On first boot without ~/.agy-bot/data/agy-bot.db, existing plugin data is safely copied over.
+ * On first boot without ~/.agy-bot/data/agy-bot.db, existing plugin data is safely copied over
+ * using an atomic SQLite `VACUUM INTO` snapshot so live WAL frames are never dropped or corrupted.
  */
 export function resolveDataDir({ homeDir = os.homedir(), legacyDir = null } = {}) {
   if (process.env.AGY_BOT_DATA_DIR) {
@@ -37,10 +85,21 @@ export function resolveDataDir({ homeDir = os.homedir(), legacyDir = null } = {}
     const legacyDb = path.join(sourceLegacyDir, 'agy-bot.db');
     if (sourceLegacyDir !== targetDir && !fs.existsSync(targetDb) && fs.existsSync(legacyDb)) {
       fs.mkdirSync(targetDir, { recursive: true });
-      fs.cpSync(sourceLegacyDir, targetDir, { recursive: true, force: false, errorOnExist: false });
+      copyLegacySqliteAtomically(legacyDb, targetDb);
+      for (const entryName of fs.readdirSync(sourceLegacyDir)) {
+        if (
+          /^agy-bot\.db(?:-wal|-shm|-journal)?$/i.test(entryName) ||
+          entryName.startsWith('.agy-bot.db.migrating.')
+        ) {
+          continue;
+        }
+        const srcEntry = path.join(sourceLegacyDir, entryName);
+        const dstEntry = path.join(targetDir, entryName);
+        fs.cpSync(srcEntry, dstEntry, { recursive: true, force: false, errorOnExist: false });
+      }
     }
-  } catch {
-    // Non-fatal: proceed with fresh targetDir if legacy copy fails
+  } catch (err) {
+    console.warn('[agy-bot] Legacy DB migration failed:', err?.message || err);
   }
   return targetDir;
 }
@@ -709,6 +768,75 @@ export function createDatabase(dataDir = resolveDataDir()) {
   }
 
   runLegacyBlufToneMigrationOnce();
+
+  function runLegacyUploadPathsMigrationOnce() {
+    const migrationKey = 'migration_rewrite_legacy_upload_paths_v1';
+    if (getSetting(migrationKey, null) === '1') return;
+
+    const currentUploadsDir = path.join(dataDir, 'uploads');
+    const legacyUploadsDir = path.join(resolveLegacyPluginDataDir(), 'uploads');
+    const legacySidecarRe =
+      /(?:^|[\\/])sidecar_data[\\/]agy-bot[\\/]client[\\/]data[\\/]uploads[\\/]([^\\/]+)$/i;
+
+    const extractLegacyUploadBasename = (rawPath) => {
+      const p = String(rawPath || '').trim();
+      if (!p) return null;
+      const m = p.match(legacySidecarRe);
+      let base = m ? m[1] : null;
+      if (!base) {
+        const prefix = `${legacyUploadsDir}${path.sep}`;
+        const prefixPosix = `${legacyUploadsDir.replace(/\\/g, '/')}/`;
+        if (p.startsWith(prefix)) base = p.slice(prefix.length);
+        else if (p.startsWith(prefixPosix)) base = p.slice(prefixPosix.length);
+      }
+      if (!base || !/^[a-zA-Z0-9._-]+$/.test(base) || base.includes('..')) {
+        return null;
+      }
+      return base;
+    };
+
+    const candidateRows = db
+      .prepare("SELECT id, meta_json FROM messages WHERE meta_json IS NOT NULL AND meta_json LIKE '%attachments%'")
+      .all();
+    const stmtUpdateMeta = db.prepare('UPDATE messages SET meta_json = ? WHERE id = ?');
+
+    db.exec('BEGIN');
+    try {
+      for (const row of candidateRows) {
+        const meta = safeParseJson(row.meta_json, null);
+        if (!meta || !Array.isArray(meta.attachments)) continue;
+        let rowChanged = false;
+        for (const att of meta.attachments) {
+          if (!att || typeof att.path !== 'string') continue;
+          const basename = extractLegacyUploadBasename(att.path);
+          if (!basename) continue;
+          const candidatePath = path.join(currentUploadsDir, basename);
+          if (!fs.existsSync(candidatePath) && fs.existsSync(att.path)) {
+            try {
+              fs.mkdirSync(currentUploadsDir, { recursive: true });
+              fs.copyFileSync(att.path, candidatePath);
+            } catch {
+              // Best-effort copy when old path still exists on disk
+            }
+          }
+          if (candidatePath !== att.path && (fs.existsSync(candidatePath) || !fs.existsSync(att.path))) {
+            att.path = candidatePath;
+            rowChanged = true;
+          }
+        }
+        if (rowChanged) {
+          stmtUpdateMeta.run(JSON.stringify(meta), row.id);
+        }
+      }
+      stmtSetSetting.run(migrationKey, JSON.stringify('1'), new Date().toISOString());
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  runLegacyUploadPathsMigrationOnce();
 
   function listEntities() {
     return stmtListEntities.all().map(rowToEntity);

@@ -2899,36 +2899,131 @@ test('engine-local.mjs captures SSE usage via stream_options (with 400 retry) an
   }
 });
 
-test('db.mjs resolveDataDir defaults to ~/.agy-bot/data and migrates legacy plugin DB once safely', async () => {
+test('db.mjs resolveDataDir defaults to ~/.agy-bot/data and migrates live WAL plugin DB atomically without overwriting', async () => {
   const tmpRoot = await createTempDir('agy-bot-migrate-');
   const prevOverride = process.env.AGY_BOT_DATA_DIR;
+  let liveWriter = null;
   try {
     delete process.env.AGY_BOT_DATA_DIR;
     const fakeHome = path.join(tmpRoot, 'home');
     const legacyDir = path.join(tmpRoot, 'legacy-plugin-data');
     await fs.mkdir(legacyDir, { recursive: true });
-    await fs.writeFile(path.join(legacyDir, 'agy-bot.db'), 'legacy-db-marker', 'utf8');
+
+    // Seed a real WAL-mode SQLite DB and keep an open writer holding uncheckpointed WAL data
+    const legacySeedDb = createDatabase(legacyDir);
+    legacySeedDb.createBot({ id: 'bot_before_wal', name: 'BeforeWAL', role: 'Tester' });
+    legacySeedDb.close();
+
+    const legacyDbPath = path.join(legacyDir, 'agy-bot.db');
+    liveWriter = new DatabaseSync(legacyDbPath);
+    liveWriter.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;');
+    liveWriter
+      .prepare('INSERT INTO messages (id, thread_id, role, text, time, created_at, seq, updated_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('msg_uncheckpointed_wal', 'bot_before_wal', 'user', 'live-wal-row', '12:00', new Date().toISOString(), 999, 999);
+
     await fs.mkdir(path.join(legacyDir, 'avatars'), { recursive: true });
     await fs.writeFile(path.join(legacyDir, 'avatars', 'chief.png'), 'pngdata', 'utf8');
+    await fs.mkdir(path.join(legacyDir, 'uploads'), { recursive: true });
+    await fs.writeFile(path.join(legacyDir, 'uploads', 'att_1-photo.png'), 'imgdata', 'utf8');
 
     const resolved = resolveDataDir({ homeDir: fakeHome, legacyDir });
     assert.equal(resolved, path.join(fakeHome, '.agy-bot', 'data'));
-    assert.equal(await fs.readFile(path.join(resolved, 'agy-bot.db'), 'utf8'), 'legacy-db-marker');
+
+    // Companion -wal / -shm / .migrating temp files must NOT be blindly copied into targetDir
+    const targetFiles = await fs.readdir(resolved);
+    assert.ok(!targetFiles.some((f) => f.endsWith('-wal') || f.endsWith('-shm') || f.includes('.migrating.')));
+
+    // Migrated DB must contain the uncheckpointed WAL row intact
+    const migratedDb = createDatabase(resolved);
+    try {
+      assert.ok(migratedDb.getEntity('bot_before_wal'));
+      assert.ok(migratedDb.getMessages('bot_before_wal').some((m) => m.id === 'msg_uncheckpointed_wal' && m.text === 'live-wal-row'));
+    } finally {
+      migratedDb.close();
+    }
     assert.equal(await fs.readFile(path.join(resolved, 'avatars', 'chief.png'), 'utf8'), 'pngdata');
+    assert.equal(await fs.readFile(path.join(resolved, 'uploads', 'att_1-photo.png'), 'utf8'), 'imgdata');
 
     // Subsequent calls never overwrite existing ~/.agy-bot/data/agy-bot.db
-    await fs.writeFile(path.join(resolved, 'agy-bot.db'), 'updated-db-marker', 'utf8');
+    liveWriter
+      .prepare('INSERT INTO messages (id, thread_id, role, text, time, created_at, seq, updated_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('msg_after_migration', 'bot_before_wal', 'user', 'should-not-overwrite', '12:01', new Date().toISOString(), 1000, 1000);
     resolveDataDir({ homeDir: fakeHome, legacyDir });
-    assert.equal(await fs.readFile(path.join(resolved, 'agy-bot.db'), 'utf8'), 'updated-db-marker');
+    const migratedDb2 = createDatabase(resolved);
+    try {
+      assert.ok(!migratedDb2.getMessages('bot_before_wal').some((m) => m.id === 'msg_after_migration'));
+    } finally {
+      migratedDb2.close();
+    }
 
     // Explicit AGY_BOT_DATA_DIR always takes precedence
     const explicitDir = path.join(tmpRoot, 'custom');
     process.env.AGY_BOT_DATA_DIR = explicitDir;
     assert.equal(resolveDataDir({ homeDir: fakeHome, legacyDir }), explicitDir);
   } finally {
+    if (liveWriter) {
+      try {
+        liveWriter.close();
+      } catch {
+        // ignore
+      }
+    }
     if (prevOverride === undefined) delete process.env.AGY_BOT_DATA_DIR;
     else process.env.AGY_BOT_DATA_DIR = prevOverride;
     await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('db.mjs one-time upload path migration rewrites legacy sidecar_data paths to current dataDir/uploads', async () => {
+  const tmpDir = await createTempDir('agy-bot-upload-mig-');
+  const db1 = createDatabase(tmpDir);
+  try {
+    const uploadsDir = path.join(tmpDir, 'uploads');
+    await fs.mkdir(uploadsDir, { recursive: true });
+    await fs.writeFile(path.join(uploadsDir, 'att_legacy1-shot.png'), 'pngbytes', 'utf8');
+
+    db1.addMessage({
+      id: 'msg_legacy_att',
+      threadId: 'chief',
+      role: 'user',
+      text: 'look',
+      meta: {
+        attachments: [
+          {
+            id: 'att_legacy1',
+            name: 'shot.png',
+            path: '/Users/olduser/.gemini/antigravity/sidecar_data/agy-bot/client/data/uploads/att_legacy1-shot.png',
+            mimeType: 'image/png',
+            kind: 'image',
+          },
+          {
+            id: 'att_other',
+            name: 'local.png',
+            path: '/tmp/custom-other/local.png',
+            mimeType: 'image/png',
+            kind: 'image',
+          },
+        ],
+      },
+    });
+  } finally {
+    db1.close();
+  }
+
+  const rawDb = new DatabaseSync(path.join(tmpDir, 'agy-bot.db'));
+  rawDb.prepare("DELETE FROM app_settings WHERE key = 'migration_rewrite_legacy_upload_paths_v1'").run();
+  rawDb.close();
+
+  const db2 = createDatabase(tmpDir);
+  try {
+    const msgs = db2.getMessages('chief');
+    const target = msgs.find((m) => m.id === 'msg_legacy_att');
+    assert.equal(target.meta.attachments[0].path, path.join(tmpDir, 'uploads', 'att_legacy1-shot.png'));
+    assert.equal(target.meta.attachments[1].path, '/tmp/custom-other/local.png');
+    assert.equal(db2.getSetting('migration_rewrite_legacy_upload_paths_v1'), '1');
+  } finally {
+    db2.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
 

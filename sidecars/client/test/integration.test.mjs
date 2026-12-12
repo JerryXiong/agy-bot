@@ -712,6 +712,28 @@ test('/api/media safely serves allowed images and blocks traversal/non-images', 
 
     const missingOut = await fetch(`${baseUrl}/api/media?path=${encodeURIComponent('/etc/hosts.png')}`);
     assert.equal(missingOut.status, 404);
+
+    // Legacy v0.2.x upload path fallback resolves matching basename inside current dataDir/uploads
+    const uploadsDir = path.join(dataDir, 'uploads');
+    await fs.mkdir(uploadsDir, { recursive: true });
+    const migratedUploadBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2]);
+    await fs.writeFile(path.join(uploadsDir, 'att_legacy_test-pic.png'), migratedUploadBytes);
+
+    const legacyUploadPath = '/nonexistent/.gemini/antigravity/sidecar_data/agy-bot/client/data/uploads/att_legacy_test-pic.png';
+    const fallbackOk = await fetch(`${baseUrl}/api/media?path=${encodeURIComponent(legacyUploadPath)}`);
+    assert.equal(fallbackOk.status, 200);
+    assert.equal(fallbackOk.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await fallbackOk.arrayBuffer()), migratedUploadBytes);
+
+    // Non-uploads parent dir or traversal must never match the uploads fallback
+    const badDirFallback = await fetch(
+      `${baseUrl}/api/media?path=${encodeURIComponent('/nonexistent/otherdir/att_legacy_test-pic.png')}`
+    );
+    assert.equal(badDirFallback.status, 404);
+    const traversalFallback = await fetch(
+      `${baseUrl}/api/media?path=${encodeURIComponent('/nonexistent/uploads/../../etc/passwd.png')}`
+    );
+    assert.equal(traversalFallback.status, 404);
   } finally {
     await srv.close();
     await fs.rm(dataDir, { recursive: true, force: true });
