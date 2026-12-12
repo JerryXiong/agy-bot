@@ -31,25 +31,25 @@
 
 ---
 
-### v0.3.1 — 原生客户端协议层与扫码配对底座（下一可交付版本）
+### v0.3.1 — 原生客户端协议层与扫码配对底座（已随 v0.3.2 发布）
 
 **交付目标**：稳定公开的客户端通信协议与无感配对机制，使第一方原生客户端、第三方客户端及自动化脚本均可即刻接入。
 
-- [ ] **可选 Token 鉴权**：在保留浏览器同源 CSRF 校验的基础上，新增 `X-Agy-Bot-Token` / `Authorization: Bearer <token>` 鉴权，安全放行不带浏览器 `Origin` 头的原生 App 请求。
-- [ ] **主机端配对面板与二维码**：在宿主 Mac 的 Web / Aux Pane 一键生成配对凭证与二维码（内含 Tailscale HTTPS 地址 + Token），客户端扫码 2 秒完成接入。
-- [ ] **消息游标分页与增量同步**：提供 `?before=` / `?after=` 历史消息增量拉取与轻量同步元信息，支撑原生端本地缓存 0ms 秒开与后台补齐。
-- [ ] **公开客户端协议文档（`docs/API.md`）**：固化 REST 接口、SSE 事件结构、附件上传/图片预览与交互式工具权限审批契约。
+- [x] **可选 Token 鉴权**：在保留浏览器同源 CSRF 校验的基础上，新增 `X-Agy-Bot-Token` / `Authorization: Bearer <token>` 鉴权，安全放行不带浏览器 `Origin` 头的原生 App 请求。
+- [x] **主机端配对面板与二维码**：在宿主 Mac 的 Web / Aux Pane 一键生成配对凭证与二维码（内含 Tailscale HTTPS 地址 + Token），客户端扫码 2 秒完成接入。
+- [x] **消息游标分页与增量同步**：提供 `?before=` / `?after=` 历史消息增量拉取与轻量同步元信息，支撑原生端本地缓存 0ms 秒开与后台补齐。
+- [x] **公开客户端协议文档（`docs/API.md`）**：固化 REST 接口、SSE 事件结构、附件上传/图片预览与交互式工具权限审批契约。
 
 ---
 
-### v0.3.2 — macOS 原生客户端（SwiftUI）（规划中可交付版本）
+### v0.3.2 — macOS 原生客户端（SwiftUI）（Web 插件已发布 · macOS 安装包即将上线）
 
-**交付目标**：独立发行的 macOS 原生桌面端（`.dmg`，`macOS 14+`），采用 SwiftUI 构建并沉淀可供 iOS 复用的 Apple Core 模块。
+**交付目标**：独立发行的 macOS 原生桌面端（`.dmg`，`macOS 14+`），采用 SwiftUI 构建并沉淀可供 iOS 复用的 Apple Core 模块，并同步升级 `v0.3.2` Sidecar 与 Web 插件（`~/.agy-bot/data/` 持久化、多会话归档、群聊 ACP 隔离与持久化工具授权）。
 
-- [ ] **原生排版与视觉质感**：CoreText 原生 SF Pro + 苹方（PingFang SC）混排、`.ultraThinMaterial` 原生毛玻璃双栏 `NavigationSplitView`、对标 Grok / Telegram 的极简深浅配色与发丝边框。
-- [ ] **120Hz 增量渲染与原生 SSE**：基于 `URLSession.bytes` 的原生 SSE 长连接（摆脱浏览器连接池与 Safari 网络栈限制）、块级缓存流式 Markdown 与代码高亮、可折叠思考/工具芯片卡与原生图片大图预览。
-- [ ] **本地缓存与 Keychain 凭据**：本地消息缓存秒开历史记录，系统 Keychain 保存地址与配对 Token，支持本机 `127.0.0.1:8790` 与外出 Tailscale HTTPS 无缝切换。
-- [ ] **macOS 桌面效率增强**：菜单栏常驻 + 全局快捷键随时呼出 Chief、原生系统通知与 Dock 未读角标、交互式权限弹窗、原生 `Cmd+V` 贴图与文件拖拽上传。
+- [x] **原生排版与视觉质感**：CoreText 原生 SF Pro + 苹方（PingFang SC）混排、`.ultraThinMaterial` 原生毛玻璃双栏 `NavigationSplitView`、对标 Grok / Telegram 的极简深浅配色与发丝边框。
+- [x] **120Hz 增量渲染与原生 SSE**：基于 `URLSession.bytes` 的原生 SSE 长连接（摆脱浏览器连接池与 Safari 网络栈限制）、块级缓存流式 Markdown 与代码高亮、可折叠思考/工具芯片卡与原生图片大图预览。
+- [x] **本地缓存与 Keychain 凭据**：本地消息缓存秒开历史记录，系统 Keychain 保存地址与配对 Token，支持本机 `127.0.0.1:8790` 与外出 Tailscale HTTPS 无缝切换。
+- [x] **macOS 桌面效率增强**：菜单栏常驻 + 全局快捷键随时呼出 Chief、原生系统通知与 Dock 未读角标、交互式权限弹窗、原生 `Cmd+V` 贴图与文件拖拽上传。
 
 ---
 

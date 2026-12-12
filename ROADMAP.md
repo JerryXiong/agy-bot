@@ -31,25 +31,25 @@ These core constraints apply across all milestones:
 
 ---
 
-### v0.3.1 — Native Client Protocol Layer & Pairing Foundation *(Next Deliverable)*
+### v0.3.1 — Native Client Protocol Layer & Pairing Foundation *(Shipped in v0.3.2)*
 
 **Deliverable**: Stable, documented client protocol + pairing UX ready for first-party and third-party native clients or CLI tooling.
 
-- [ ] **Optional Token Auth for Native Clients**: Support `X-Agy-Bot-Token` / `Authorization: Bearer <token>` alongside existing same-origin browser CSRF checks so native apps (which do not send browser `Origin` headers) connect securely without compromising loopback/Tailnet safety.
-- [ ] **Pairing Panel & QR Code**: Generate a one-click pairing payload / QR code (Tailscale HTTPS URL + token) inside the host Web UI / Aux Pane so mobile and laptop clients pair in seconds.
-- [ ] **Cursor Pagination & Incremental Sync**: Add `?before=` / `?after=` message history endpoints and lightweight sync metadata so native apps can open instantly from local cache and catch up incrementally.
-- [ ] **Public Client Contract (`docs/API.md`)**: Document stable REST endpoints, SSE event schemas, attachment upload/media preview flows, and interactive permission resolution.
+- [x] **Optional Token Auth for Native Clients**: Support `X-Agy-Bot-Token` / `Authorization: Bearer <token>` alongside existing same-origin browser CSRF checks so native apps (which do not send browser `Origin` headers) connect securely without compromising loopback/Tailnet safety.
+- [x] **Pairing Panel & QR Code**: Generate a one-click pairing payload / QR code (Tailscale HTTPS URL + token) inside the host Web UI / Aux Pane so mobile and laptop clients pair in seconds.
+- [x] **Cursor Pagination & Incremental Sync**: Add `?before=` / `?after=` message history endpoints and lightweight sync metadata so native apps can open instantly from local cache and catch up incrementally.
+- [x] **Public Client Contract (`docs/API.md`)**: Document stable REST endpoints, SSE event schemas, attachment upload/media preview flows, and interactive permission resolution.
 
 ---
 
-### v0.3.2 — Native macOS Client (SwiftUI) *(Planned Deliverable)*
+### v0.3.2 — Native macOS Client (SwiftUI) *(Web Plugin Shipped · macOS DMG Coming Soon)*
 
-**Deliverable**: Standalone native macOS desktop app (`.dmg`), built with SwiftUI (`macOS 14+`) sharing a reusable Apple Core module for iOS.
+**Deliverable**: Standalone native macOS desktop app (`.dmg`), built with SwiftUI (`macOS 14+`) sharing a reusable Apple Core module for iOS, paired with the `v0.3.2` Sidecar + Web Plugin upgrade (`~/.agy-bot/data/` storage, multi-session archive, group ACP isolation, and persistent tool grants).
 
-- [ ] **Native Typography & Visual Polish**: CoreText SF Pro + PingFang SC rendering, native `.ultraThinMaterial` translucent `NavigationSplitView` sidebar, Grok/Telegram-inspired dark & light palettes, and hairline borders.
-- [ ] **120Hz Incremental Streaming & Native SSE**: Native `URLSession.bytes` SSE stream parser (free from browser connection pool limits), block-cached streaming Markdown + syntax-highlighted code blocks, collapsible reasoning/tool cards, and full-screen image viewer.
-- [ ] **Local Cache & Keychain Credentials**: Instant launch via local message caching and system Keychain storage for host URL / pairing token (seamless switching between local `127.0.0.1:8790` and Tailscale HTTPS).
-- [ ] **macOS Desktop Ergonomics**: Menu bar presence + global shortcut to summon Chief, native macOS notifications & Dock unread badge, inline tool permission sheets, and native `Cmd+V` screenshot/file paste.
+- [x] **Native Typography & Visual Polish**: CoreText SF Pro + PingFang SC rendering, native `.ultraThinMaterial` translucent `NavigationSplitView` sidebar, Grok/Telegram-inspired dark & light palettes, and hairline borders.
+- [x] **120Hz Incremental Streaming & Native SSE**: Native `URLSession.bytes` SSE stream parser (free from browser connection pool limits), block-cached streaming Markdown + syntax-highlighted code blocks, collapsible reasoning/tool cards, and full-screen image viewer.
+- [x] **Local Cache & Keychain Credentials**: Instant launch via local message caching and system Keychain storage for host URL / pairing token (seamless switching between local `127.0.0.1:8790` and Tailscale HTTPS).
+- [x] **macOS Desktop Ergonomics**: Menu bar presence + global shortcut to summon Chief, native macOS notifications & Dock unread badge, inline tool permission sheets, and native `Cmd+V` screenshot/file paste.
 
 ---
 
