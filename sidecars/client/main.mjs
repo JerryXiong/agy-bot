@@ -16,6 +16,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createDatabase, normalizeEngineKind, resolveDataDir } from './server/db.mjs';
@@ -25,26 +26,58 @@ import {
   resolveAcpBinary,
   getAcpAvailableModels,
   getAcpConnectionState,
+  getAcpSessionContextUsage,
   closeAcpClient,
   normalizeAcpProxyConfig,
   resolveEffectiveAcpProxy,
   setAcpProxyConfigGetter,
   validateProxyUrl,
 } from './server/engine-acp.mjs';
+import { computeEntityContextUsage, inferContextWindow, readTranscriptContextUsage } from './server/context-usage.mjs';
 import {
   LOCAL_LLM_PRESETS,
   resolveLocalConfig,
   normalizeLocalBaseUrl,
+  normalizeManualModels,
+  normalizeModelProvider,
   listLocalModels,
+  listProviderModels,
+  listAllProvidersModels,
   isLocalWebSearchAvailable,
 } from './server/engine-local.mjs';
 import { createSseHub } from './server/sse-hub.mjs';
 import { createOrchestrator, nowHHMM } from './server/orchestrator.mjs';
+import { renderQrSvg } from './server/qr.mjs';
+import {
+  PROTOCOL_VERSION,
+  SERVER_CAPABILITIES,
+  DEFAULT_PAIRING_TTL_SECONDS,
+  MIN_PAIRING_TTL_SECONDS,
+  MAX_PAIRING_TTL_SECONDS,
+  VALID_AUTH_MODES,
+  normalizeAuthMode,
+  sha256Hex,
+  generateClientToken,
+  generatePairingCode,
+  normalizePairingCode,
+  normalizeBaseUrl,
+  buildPairingUri,
+  parseAllowedHosts,
+  isAllowedOrigin,
+  classifyRequest,
+  extractAuthCredential,
+  formatSessionCookie,
+  formatClearSessionCookie,
+  createRateLimiter,
+  detectPairingInfo,
+} from './server/auth.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const WEB_DIR = path.join(__dirname, 'web');
 const ASSETS_DIR = path.resolve(__dirname, '..', '..', 'assets');
+const PLUGIN_MANIFEST_PATH = path.resolve(__dirname, '..', '..', 'plugin.json');
+const BUILD_META_PATH = path.resolve(__dirname, '..', '..', 'build-meta.json');
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const VALID_NOTIFICATION_SCOPES = new Set(['background_or_other', 'always', 'muted']);
@@ -70,56 +103,17 @@ function normalizeNotificationSettings(raw) {
         : Boolean(src.notifyOnPermission),
   };
 }
-const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
-const TAILSCALE_HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.ts\.net(:\d+)?$/i;
 
-function isLoopbackRemoteAddress(remoteAddress) {
-  const addr = String(remoteAddress || '').trim();
-  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
-}
-
-function parseAllowedHosts(raw) {
-  return String(raw || '')
-    .split(',')
-    .map((item) => item.trim().toLowerCase())
-    .filter(Boolean);
-}
-
-function matchesAllowedHostEntry(hostHeader, entry) {
-  const lowerHost = hostHeader.toLowerCase();
-  const hostnameOnly = lowerHost.startsWith('[')
-    ? lowerHost.replace(/\]:\d+$/, ']')
-    : lowerHost.replace(/:\d+$/, '');
-  if (entry.startsWith('*.')) {
-    const suffix = entry.slice(1);
-    return hostnameOnly.endsWith(suffix) && hostnameOnly.length > suffix.length;
-  }
-  return lowerHost === entry || hostnameOnly === entry;
-}
-
-function isAllowedHost(hostHeader, remoteAddress, allowedHosts) {
-  const cleanHost = String(hostHeader || '').trim();
-  if (!cleanHost) return false;
-  if (LOOPBACK_HOST_RE.test(cleanHost)) return true;
-  if (!isLoopbackRemoteAddress(remoteAddress)) return false;
-  if (TAILSCALE_HOST_RE.test(cleanHost)) return true;
-  return Array.isArray(allowedHosts) && allowedHosts.some((entry) => matchesAllowedHostEntry(cleanHost, entry));
-}
-
-function isAllowedOrigin(originHeader, hostHeader) {
-  const rawOrigin = String(originHeader || '').trim();
-  if (!rawOrigin) return true;
-  if (rawOrigin === 'null') return false;
-  try {
-    const originHost = new URL(rawOrigin).host.toLowerCase();
-    const cleanHost = String(hostHeader || '').trim().toLowerCase();
-    if (!originHost || !cleanHost) return false;
-    if (originHost === cleanHost) return true;
-    return LOOPBACK_HOST_RE.test(originHost) && LOOPBACK_HOST_RE.test(cleanHost);
-  } catch {
-    return false;
-  }
-}
+const MIME_DEFAULT_EXT = new Map([
+  ['image/png', '.png'],
+  ['image/jpeg', '.jpg'],
+  ['image/webp', '.webp'],
+  ['image/gif', '.gif'],
+  ['text/plain', '.txt'],
+  ['text/markdown', '.md'],
+  ['application/json', '.json'],
+  ['application/pdf', '.pdf'],
+]);
 
 const ALLOWED_IMAGE_MIME = new Map([
   ['.png', 'image/png'],
@@ -239,14 +233,37 @@ const BOT_PALETTES = [
   { color: '#2DD4BF', bg1: '#123A36', bg2: '#09201E' },
 ];
 
-function sendJson(res, statusCode, payload) {
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'Content-Length': Buffer.byteLength(body),
+    ...extraHeaders,
   });
   res.end(body);
+}
+
+function readRawBody(req, maxBytes = MAX_UPLOAD_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        const err = new Error('Request payload too large');
+        err.statusCode = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', (err) => reject(err));
+  });
 }
 
 function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
@@ -343,6 +360,38 @@ export async function startServer(opts = {}) {
   const AVATARS_DIR = path.join(dataDir, 'avatars');
   const UPLOADS_DIR = path.join(dataDir, 'uploads');
 
+  let appVersion = '0.3.2';
+  let appCommit = null;
+  let appBuiltAt = null;
+  try {
+    const manifestRaw = await fs.readFile(PLUGIN_MANIFEST_PATH, 'utf8');
+    const parsedManifest = JSON.parse(manifestRaw);
+    if (parsedManifest?.version) {
+      appVersion = String(parsedManifest.version).trim();
+    }
+  } catch {
+    // fallback version
+  }
+  try {
+    const buildMetaRaw = await fs.readFile(BUILD_META_PATH, 'utf8');
+    const parsedMeta = JSON.parse(buildMetaRaw);
+    if (parsedMeta?.commit) appCommit = String(parsedMeta.commit).trim();
+    if (parsedMeta?.builtAt) appBuiltAt = String(parsedMeta.builtAt).trim();
+  } catch {
+    // Fallback to live git rev-parse when running directly inside a git checkout
+    try {
+      const repoRoot = path.resolve(__dirname, '..', '..');
+      const rev = execFileSync('git', ['-C', repoRoot, 'rev-parse', '--short', 'HEAD'], {
+        encoding: 'utf8',
+        timeout: 500,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (rev) appCommit = rev;
+    } catch {
+      // non-git install without build-meta.json
+    }
+  }
+
   async function deleteAvatarFileIfManaged(avatarUrl) {
     const raw = String(avatarUrl || '').trim();
     if (!raw.startsWith('/api/avatars/')) return;
@@ -390,9 +439,36 @@ export async function startServer(opts = {}) {
   const db = createDatabase(dataDir);
   const sseHub = createSseHub({
     maxClientsPerPort: opts.maxSseClientsPerPort ?? 2,
+    replayBufferSize: opts.sseReplayBufferSize,
   });
+  const pairingRateLimiter = createRateLimiter({
+    windowMs: opts.pairingRateWindowMs ?? 60_000,
+    maxAttempts: opts.pairingRateMaxAttempts ?? 10,
+  });
+  const tokenLastTouchMap = new Map();
+  const TOKEN_TOUCH_THROTTLE_MS = 60_000;
   const recentClientMessages = new Map();
   const CLIENT_MSG_TTL_MS = 60_000;
+
+  function touchTokenThrottled(tokenId) {
+    if (!tokenId) return;
+    const now = Date.now();
+    const prev = tokenLastTouchMap.get(tokenId) || 0;
+    if (now - prev >= TOKEN_TOUCH_THROTTLE_MS) {
+      tokenLastTouchMap.set(tokenId, now);
+      try {
+        db.touchClientToken(tokenId, new Date(now).toISOString());
+      } catch {
+        // best effort
+      }
+    }
+  }
+
+  function getAuthSettings() {
+    const stored = db.getSetting('auth_settings', null);
+    const mode = normalizeAuthMode(stored?.mode);
+    return { mode };
+  }
 
   function pruneRecentClientMessages(now = Date.now()) {
     for (const [k, entry] of recentClientMessages.entries()) {
@@ -410,6 +486,73 @@ export async function startServer(opts = {}) {
   function getLocalLlmConfig() {
     const stored = db.getSetting('local_llm', null);
     return resolveLocalConfig(stored);
+  }
+
+  function getModelProviders() {
+    const stored = db.getSetting('model_providers', null);
+    if (Array.isArray(stored) && stored.length > 0) {
+      return stored.map((p, idx) => normalizeModelProvider(p, idx));
+    }
+    const legacy = getLocalLlmConfig();
+    const presetMeta = LOCAL_LLM_PRESETS[legacy.preset] || LOCAL_LLM_PRESETS.omlx;
+    return [
+      normalizeModelProvider(
+        {
+          id: 'default',
+          name: presetMeta.label,
+          preset: legacy.preset,
+          baseUrl: legacy.baseUrl,
+          apiKey: legacy.apiKey,
+          enabled: true,
+          manualModels: [],
+        },
+        0
+      ),
+    ];
+  }
+
+  function saveModelProviders(list) {
+    const normalized = (Array.isArray(list) ? list : [])
+      .map((p, idx) => normalizeModelProvider(p, idx))
+      .slice(0, 24);
+    db.setSetting('model_providers', normalized);
+    const primary = normalized.find((p) => p.id === 'default') || normalized[0];
+    if (primary) {
+      db.setSetting('local_llm', {
+        preset: primary.preset,
+        baseUrl: primary.baseUrl,
+        apiKey: primary.apiKey,
+      });
+    }
+    return normalized;
+  }
+
+  function serializeProvider(p) {
+    const hasApiKey = Boolean(p.apiKey);
+    return {
+      id: p.id,
+      name: p.name,
+      preset: p.preset,
+      baseUrl: p.baseUrl,
+      hasApiKey,
+      apiKeyMasked: hasApiKey ? maskApiKey(p.apiKey) : '',
+      enabled: p.enabled !== false,
+      manualModels: Array.isArray(p.manualModels) ? p.manualModels : [],
+    };
+  }
+
+  function validateHttpBaseUrl(rawUrl) {
+    const candidate = normalizeLocalBaseUrl(rawUrl);
+    let parsed;
+    try {
+      parsed = new URL(candidate);
+    } catch {
+      return { ok: false, error: 'Invalid baseUrl format' };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, error: 'baseUrl must use http:// or https://' };
+    }
+    return { ok: true, baseUrl: candidate };
   }
 
   function getAcpProxyConfig() {
@@ -446,11 +589,31 @@ export async function startServer(opts = {}) {
     dataDir,
     sseHub,
     getLocalConfig: getLocalLlmConfig,
+    getModelProviders,
     mockEngine,
   });
 
   function resolveCloudEngineKind() {
     return isAcpAvailable() ? 'acp' : 'none';
+  }
+
+  function enrichEntity(entity, { localModelsList = null, recentMessages = null } = {}) {
+    if (!entity || entity.kind === 'group') return entity;
+    const list =
+      recentMessages ??
+      (entity.engine === 'local' ? db.getMessages(entity.id, { limit: 20 }) : []);
+    const lastMsgUsage = list.length
+      ? [...list].reverse().find((m) => m?.meta?.reasoning?.usage)?.meta?.reasoning?.usage || null
+      : null;
+    return {
+      ...entity,
+      contextUsage: computeEntityContextUsage(entity, {
+        liveAcpUsage: getAcpSessionContextUsage(entity.agyConversationId),
+        localModels: localModelsList || [],
+        lastMessageUsage: lastMsgUsage,
+        recentMessages: list,
+      }),
+    };
   }
 
   let primaryPort = 0;
@@ -467,6 +630,27 @@ export async function startServer(opts = {}) {
     return null;
   }
 
+  function isHostOnlyApiRoute(pathname) {
+    return (
+      pathname === '/api/settings/auth' ||
+      pathname === '/api/pairing/info' ||
+      pathname === '/api/pairing/codes' ||
+      pathname === '/api/auth/tokens' ||
+      /^\/api\/auth\/tokens\/[^/]+$/.test(pathname)
+    );
+  }
+
+  function isPublicRemoteApiRoute(method, pathname) {
+    if (method === 'GET' && (pathname === '/api/health' || pathname === '/api/auth/status')) return true;
+    if (
+      method === 'POST' &&
+      (pathname === '/api/pairing/exchange' || pathname === '/api/auth/session' || pathname === '/api/auth/logout')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   async function handleRequest(req, res) {
     if (closed) {
       sendJson(res, 503, { error: 'Server is shutting down' });
@@ -475,15 +659,85 @@ export async function startServer(opts = {}) {
     const method = (req.method || 'GET').toUpperCase();
     const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
     const pathname = parsedUrl.pathname;
+    const reqInfo = classifyRequest(req, allowedHosts);
+    const authSettings = getAuthSettings();
+    const authMode = authSettings.mode;
+    const cred = extractAuthCredential(req);
 
-    if (pathname.startsWith('/api/') && method !== 'GET' && method !== 'HEAD') {
-      const hostHeader = String(req.headers.host || '');
-      if (!isAllowedHost(hostHeader, req.socket?.remoteAddress, allowedHosts)) {
-        sendJson(res, 403, { error: 'Forbidden non-loopback Host header' });
+    let authContext = { authenticated: false, via: null, device: null };
+    let staleCookie = false;
+
+    if (pathname.startsWith('/api/')) {
+      if (!reqInfo.isAllowedHost) {
+        sendJson(res, 403, { error: 'Forbidden non-loopback Host header', code: 'FORBIDDEN_HOST' });
         return;
       }
-      if (!isAllowedOrigin(req.headers.origin, hostHeader)) {
-        sendJson(res, 403, { error: 'Forbidden cross-origin request' });
+
+      if (cred.via === 'header') {
+        if (cred.malformed || !cred.token) {
+          sendJson(
+            res,
+            401,
+            { error: 'Invalid Authorization header', code: 'INVALID_TOKEN' },
+            { 'WWW-Authenticate': 'Bearer realm="agy-bot"' }
+          );
+          return;
+        }
+        const matched = db.findActiveTokenByHash(sha256Hex(cred.token));
+        if (!matched) {
+          sendJson(
+            res,
+            401,
+            { error: 'Invalid or revoked token', code: 'INVALID_TOKEN' },
+            { 'WWW-Authenticate': 'Bearer realm="agy-bot"' }
+          );
+          return;
+        }
+        authContext = { authenticated: true, via: 'header', device: matched };
+        touchTokenThrottled(matched.id);
+      } else if (cred.via === 'cookie') {
+        const matched = db.findActiveTokenByHash(sha256Hex(cred.token));
+        if (matched) {
+          authContext = { authenticated: true, via: 'cookie', device: matched };
+          touchTokenThrottled(matched.id);
+        } else {
+          staleCookie = true;
+        }
+      }
+
+      if (method !== 'GET' && method !== 'HEAD') {
+        if (authContext.via === 'header') {
+          if (req.headers.origin && !isAllowedOrigin(req.headers.origin, reqInfo.hostHeader)) {
+            sendJson(res, 403, { error: 'Forbidden cross-origin request', code: 'FORBIDDEN_ORIGIN' });
+            return;
+          }
+        } else if (!isAllowedOrigin(req.headers.origin, reqInfo.hostHeader)) {
+          sendJson(res, 403, { error: 'Forbidden cross-origin request', code: 'FORBIDDEN_ORIGIN' });
+          return;
+        }
+      }
+
+      if (isHostOnlyApiRoute(pathname)) {
+        if (!reqInfo.isDirectLocalHost) {
+          sendJson(res, 403, { error: 'Host-local access required', code: 'HOST_ONLY' });
+          return;
+        }
+      } else if (
+        !reqInfo.isDirectLocalHost &&
+        authMode === 'remote_required' &&
+        !authContext.authenticated &&
+        !isPublicRemoteApiRoute(method, pathname)
+      ) {
+        const extraHeaders = { 'WWW-Authenticate': 'Bearer realm="agy-bot"' };
+        if (staleCookie) {
+          extraHeaders['Set-Cookie'] = formatClearSessionCookie({ secure: reqInfo.isHttps });
+        }
+        sendJson(
+          res,
+          401,
+          { error: 'Authentication required', code: 'AUTH_REQUIRED', authMode },
+          extraHeaders
+        );
         return;
       }
     }
@@ -529,8 +783,24 @@ export async function startServer(opts = {}) {
         try {
           resolvedPath = await fs.realpath(path.resolve(rawPath));
         } catch {
-          sendJson(res, 404, { error: 'Media file not found' });
-          return;
+          // Fallback for migrated v0.2.x messages whose attachment path still points to legacy uploads/<file>
+          const parentDirName = path.basename(path.dirname(rawPath)).toLowerCase();
+          const baseName = path.basename(rawPath);
+          if (parentDirName === 'uploads' && /^[a-zA-Z0-9._-]+$/.test(baseName) && !baseName.includes('..')) {
+            try {
+              const uploadsRealRoot = await fs.realpath(UPLOADS_DIR);
+              const fallbackResolved = await fs.realpath(path.join(UPLOADS_DIR, baseName));
+              if (isPathWithinRoot(fallbackResolved, uploadsRealRoot)) {
+                resolvedPath = fallbackResolved;
+              }
+            } catch {
+              // Fallback file not found in current UPLOADS_DIR either
+            }
+          }
+          if (!resolvedPath) {
+            sendJson(res, 404, { error: 'Media file not found' });
+            return;
+          }
         }
 
         const resolvedExt = path.extname(resolvedPath).toLowerCase();
@@ -612,11 +882,39 @@ export async function startServer(opts = {}) {
 
       // GET /api/health
       if (method === 'GET' && pathname === '/api/health') {
+        const authRequired = !reqInfo.isDirectLocalHost && authMode === 'remote_required';
+        if (authRequired && !authContext.authenticated) {
+          sendJson(res, 200, {
+            ok: true,
+            version: appVersion,
+            buildCommit: appCommit,
+            builtAt: appBuiltAt,
+            protocolVersion: PROTOCOL_VERSION,
+            serverInstanceId: sseHub.getServerInstanceId(),
+            authMode,
+            authRequired: true,
+            authenticated: false,
+            isLocalHost: false,
+            capabilities: SERVER_CAPABILITIES,
+          });
+          return;
+        }
+
         const cloudEngine = resolveCloudEngineKind();
         const localCfg = getLocalLlmConfig();
         const acpProxy = await resolveEffectiveAcpProxy(getAcpProxyConfig());
         sendJson(res, 200, {
           ok: true,
+          version: appVersion,
+          buildCommit: appCommit,
+          builtAt: appBuiltAt,
+          protocolVersion: PROTOCOL_VERSION,
+          serverInstanceId: sseHub.getServerInstanceId(),
+          capabilities: SERVER_CAPABILITIES,
+          authMode,
+          authRequired,
+          authenticated: authContext.authenticated,
+          isLocalHost: reqInfo.isDirectLocalHost,
           pid: process.pid,
           startedAt,
           cloudEngine,
@@ -636,6 +934,308 @@ export async function startServer(opts = {}) {
           activeRunsCount: orchestrator.getActiveRuns().length,
           pendingPermissionsCount: orchestrator.getPendingPermissions().length,
         });
+        return;
+      }
+
+      // GET /api/auth/status
+      if (method === 'GET' && pathname === '/api/auth/status') {
+        const extraHeaders = staleCookie
+          ? { 'Set-Cookie': formatClearSessionCookie({ secure: reqInfo.isHttps }) }
+          : {};
+        sendJson(
+          res,
+          200,
+          {
+            authMode,
+            authRequired: !reqInfo.isDirectLocalHost && authMode === 'remote_required',
+            isLocalHost: reqInfo.isDirectLocalHost,
+            authenticated: authContext.authenticated,
+            via: authContext.via,
+            device: authContext.device,
+          },
+          extraHeaders
+        );
+        return;
+      }
+
+      // GET /api/settings/auth & PATCH /api/settings/auth (Host-only)
+      if (pathname === '/api/settings/auth') {
+        if (method === 'GET') {
+          sendJson(res, 200, getAuthSettings());
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          const modeRaw = String(body?.mode || '').trim().toLowerCase();
+          if (!VALID_AUTH_MODES.has(modeRaw)) {
+            sendJson(res, 400, { error: "mode must be 'remote_optional' or 'remote_required'" });
+            return;
+          }
+          const next = { mode: modeRaw };
+          db.setSetting('auth_settings', next);
+          sseHub.broadcast('auth_settings_updated', next);
+          sendJson(res, 200, next);
+          return;
+        }
+      }
+
+      // GET /api/pairing/info (Host-only)
+      if (method === 'GET' && pathname === '/api/pairing/info') {
+        const targetPort = secondaryPort || primaryPort || 8790;
+        const info = await detectPairingInfo({
+          targetPort,
+          standaloneUrl: getStandaloneUrl(),
+          execFileImpl: opts.execFileImpl,
+        });
+        sendJson(res, 200, {
+          ...info,
+          authMode,
+          protocolVersion: PROTOCOL_VERSION,
+          version: appVersion,
+        });
+        return;
+      }
+
+      // POST /api/pairing/codes (Host-only)
+      if (method === 'POST' && pathname === '/api/pairing/codes') {
+        const body = await readJsonBody(req);
+        const targetPort = secondaryPort || primaryPort || 8790;
+        let baseUrl = normalizeBaseUrl(body?.url);
+        let hostName = String(body?.hostName || '').trim().slice(0, 64);
+
+        if (!baseUrl || !hostName) {
+          const detected = await detectPairingInfo({
+            targetPort,
+            standaloneUrl: getStandaloneUrl(),
+            execFileImpl: opts.execFileImpl,
+          });
+          if (!baseUrl) baseUrl = detected.recommendedUrl;
+          if (!hostName) hostName = detected.hostName;
+        }
+        if (!baseUrl) {
+          sendJson(res, 400, { error: 'Valid http:// or https:// pairing URL is required' });
+          return;
+        }
+
+        const rawTtl = Number(body?.ttlSeconds);
+        const ttlSeconds = Number.isFinite(rawTtl)
+          ? Math.max(MIN_PAIRING_TTL_SECONDS, Math.min(MAX_PAIRING_TTL_SECONDS, Math.floor(rawTtl)))
+          : DEFAULT_PAIRING_TTL_SECONDS;
+        const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
+        const generated = generatePairingCode();
+        const created = db.createPairingCode({
+          codeHash: generated.hash,
+          label: String(body?.label || '').trim().slice(0, 80),
+          expiresAt,
+        });
+        const uri = buildPairingUri({ baseUrl, code: generated.code, hostName });
+        const qrSvg = renderQrSvg(uri, { ecLevel: 'M', margin: 4 });
+
+        sendJson(res, 201, {
+          ok: true,
+          id: created.id,
+          code: generated.code,
+          uri,
+          qrSvg,
+          url: baseUrl,
+          hostName,
+          expiresAt,
+          ttlSeconds,
+        });
+        return;
+      }
+
+      // POST /api/pairing/exchange (Remote-accessible, rate-limited)
+      if (method === 'POST' && pathname === '/api/pairing/exchange') {
+        const limitCheck = pairingRateLimiter.check(reqInfo.clientIpKey);
+        if (!limitCheck.allowed) {
+          sendJson(
+            res,
+            429,
+            { error: 'Too many pairing attempts. Please try again later.', code: 'RATE_LIMITED' },
+            { 'Retry-After': String(limitCheck.retryAfterSec) }
+          );
+          return;
+        }
+
+        const body = await readJsonBody(req);
+        const normalized = normalizePairingCode(body?.code);
+        if (normalized.length < 8) {
+          pairingRateLimiter.recordFailure(reqInfo.clientIpKey);
+          sendJson(res, 400, { error: 'Invalid pairing code format', code: 'INVALID_CODE' });
+          return;
+        }
+
+        const issued = generateClientToken();
+        const deviceName = String(body?.deviceName || body?.name || 'Paired Device').trim().slice(0, 80) || 'Paired Device';
+        const platform = String(body?.platform || 'unknown').trim().toLowerCase().slice(0, 32) || 'unknown';
+        const exchanged = db.exchangePairingCode({
+          codeHash: sha256Hex(normalized),
+          deviceName,
+          platform,
+          tokenHash: issued.hash,
+          tokenPrefix: issued.prefix,
+        });
+
+        if (!exchanged.ok) {
+          pairingRateLimiter.recordFailure(reqInfo.clientIpKey);
+          const status = exchanged.reason === 'expired' ? 410 : exchanged.reason === 'consumed' ? 409 : 401;
+          const code =
+            exchanged.reason === 'expired'
+              ? 'CODE_EXPIRED'
+              : exchanged.reason === 'consumed'
+                ? 'CODE_CONSUMED'
+                : 'INVALID_CODE';
+          sendJson(res, status, { error: `Pairing code is ${exchanged.reason}`, code });
+          return;
+        }
+
+        pairingRateLimiter.reset(reqInfo.clientIpKey);
+        sseHub.broadcast('auth_tokens_updated', { reason: 'paired', deviceId: exchanged.device.id });
+        sendJson(res, 201, {
+          ok: true,
+          token: issued.token,
+          device: exchanged.device,
+          server: {
+            version: appVersion,
+            protocolVersion: PROTOCOL_VERSION,
+            serverInstanceId: sseHub.getServerInstanceId(),
+            capabilities: SERVER_CAPABILITIES,
+          },
+        });
+        return;
+      }
+
+      // POST /api/auth/session (Web/PWA cookie unlock via token or one-time pairing code)
+      if (method === 'POST' && pathname === '/api/auth/session') {
+        const limitCheck = pairingRateLimiter.check(reqInfo.clientIpKey);
+        if (!limitCheck.allowed) {
+          sendJson(
+            res,
+            429,
+            { error: 'Too many authentication attempts. Please try again later.', code: 'RATE_LIMITED' },
+            { 'Retry-After': String(limitCheck.retryAfterSec) }
+          );
+          return;
+        }
+
+        const body = await readJsonBody(req);
+        const rawCode = String(body?.code || '').trim();
+        const rawToken = String(body?.token || '').trim();
+
+        let sessionToken = '';
+        let device = null;
+
+        if (rawCode) {
+          const normalized = normalizePairingCode(rawCode);
+          if (normalized.length < 8) {
+            pairingRateLimiter.recordFailure(reqInfo.clientIpKey);
+            sendJson(res, 400, { error: 'Invalid pairing code format', code: 'INVALID_CODE' });
+            return;
+          }
+          const issued = generateClientToken();
+          const deviceName = String(body?.deviceName || 'Web / PWA Browser').trim().slice(0, 80) || 'Web / PWA Browser';
+          const platform = String(body?.platform || 'web').trim().toLowerCase().slice(0, 32) || 'web';
+          const exchanged = db.exchangePairingCode({
+            codeHash: sha256Hex(normalized),
+            deviceName,
+            platform,
+            tokenHash: issued.hash,
+            tokenPrefix: issued.prefix,
+          });
+          if (!exchanged.ok) {
+            pairingRateLimiter.recordFailure(reqInfo.clientIpKey);
+            const status = exchanged.reason === 'expired' ? 410 : exchanged.reason === 'consumed' ? 409 : 401;
+            sendJson(res, status, {
+              error: `Pairing code is ${exchanged.reason}`,
+              code: exchanged.reason === 'expired' ? 'CODE_EXPIRED' : exchanged.reason === 'consumed' ? 'CODE_CONSUMED' : 'INVALID_CODE',
+            });
+            return;
+          }
+          sessionToken = issued.token;
+          device = exchanged.device;
+          sseHub.broadcast('auth_tokens_updated', { reason: 'paired', deviceId: device.id });
+        } else if (rawToken) {
+          const matched = db.findActiveTokenByHash(sha256Hex(rawToken));
+          if (!matched) {
+            pairingRateLimiter.recordFailure(reqInfo.clientIpKey);
+            sendJson(res, 401, { error: 'Invalid or revoked token', code: 'INVALID_TOKEN' });
+            return;
+          }
+          sessionToken = rawToken;
+          device = matched;
+          touchTokenThrottled(matched.id);
+        } else {
+          sendJson(res, 400, { error: 'Either code or token is required' });
+          return;
+        }
+
+        pairingRateLimiter.reset(reqInfo.clientIpKey);
+        sendJson(
+          res,
+          200,
+          { ok: true, device, authMode },
+          { 'Set-Cookie': formatSessionCookie(sessionToken, { secure: reqInfo.isHttps }) }
+        );
+        return;
+      }
+
+      // POST /api/auth/logout
+      if (method === 'POST' && pathname === '/api/auth/logout') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        if (body?.revoke === true && authContext.authenticated && authContext.via === 'cookie' && authContext.device?.id) {
+          db.revokeClientToken(authContext.device.id);
+          sseHub.disconnectByTokenId(authContext.device.id);
+          sseHub.broadcast('auth_tokens_updated', { reason: 'revoked', deviceId: authContext.device.id });
+        }
+        sendJson(
+          res,
+          200,
+          { ok: true },
+          { 'Set-Cookie': formatClearSessionCookie({ secure: reqInfo.isHttps }) }
+        );
+        return;
+      }
+
+      // GET /api/auth/tokens & POST /api/auth/tokens (Host-only)
+      if (pathname === '/api/auth/tokens') {
+        if (method === 'GET') {
+          sendJson(res, 200, { tokens: db.listClientTokens() });
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const name = String(body?.name || '').trim().slice(0, 80);
+          if (!name) {
+            sendJson(res, 400, { error: 'Token name is required' });
+            return;
+          }
+          const platform = String(body?.platform || 'cli').trim().toLowerCase().slice(0, 32) || 'cli';
+          const issued = generateClientToken();
+          const device = db.createClientToken({
+            name,
+            platform,
+            tokenHash: issued.hash,
+            tokenPrefix: issued.prefix,
+          });
+          sseHub.broadcast('auth_tokens_updated', { reason: 'created', deviceId: device.id });
+          sendJson(res, 201, { ok: true, token: issued.token, device });
+          return;
+        }
+      }
+
+      // DELETE /api/auth/tokens/:id (Host-only)
+      const tokenDeleteMatch = pathname.match(/^\/api\/auth\/tokens\/([^/]+)$/);
+      if (method === 'DELETE' && tokenDeleteMatch) {
+        const tokenId = decodeParam(tokenDeleteMatch[1]);
+        const revoked = db.revokeClientToken(tokenId);
+        if (!revoked) {
+          sendJson(res, 404, { error: 'Token not found or already revoked' });
+          return;
+        }
+        const disconnectedSse = sseHub.disconnectByTokenId(revoked.id);
+        sseHub.broadcast('auth_tokens_updated', { reason: 'revoked', deviceId: revoked.id });
+        sendJson(res, 200, { ok: true, device: revoked, disconnectedSse });
         return;
       }
 
@@ -710,15 +1310,203 @@ export async function startServer(opts = {}) {
             baseUrl: nextBaseUrl,
             apiKey: nextApiKey,
           });
+          // Sync with default model provider group
+          const existingProviders = getModelProviders();
+          const defIdx = existingProviders.findIndex((p) => p.id === 'default');
+          const presetMeta = LOCAL_LLM_PRESETS[preset] || LOCAL_LLM_PRESETS.custom;
+          if (defIdx >= 0) {
+            existingProviders[defIdx] = normalizeModelProvider(
+              {
+                ...existingProviders[defIdx],
+                preset,
+                baseUrl: nextBaseUrl,
+                apiKey: nextApiKey,
+              },
+              0
+            );
+          } else {
+            existingProviders.unshift(
+              normalizeModelProvider(
+                {
+                  id: 'default',
+                  name: presetMeta.label,
+                  preset,
+                  baseUrl: nextBaseUrl,
+                  apiKey: nextApiKey,
+                  enabled: true,
+                  manualModels: [],
+                },
+                0
+              )
+            );
+          }
+          const savedProviders = saveModelProviders(existingProviders);
 
           const updatedCfg = getLocalLlmConfig();
-          const localModels = await listLocalModels({ config: updatedCfg });
+          const localModels = await listAllProvidersModels(savedProviders, { timeoutMs: 4500 });
           const payload = {
             ...serializeLocalSettings(updatedCfg),
             localLlm: localModels,
+            providers: savedProviders.map(serializeProvider),
           };
           sseHub.broadcast('local_settings_updated', payload);
+          sseHub.broadcast('model_providers_updated', {
+            providers: savedProviders.map(serializeProvider),
+            localLlm: localModels,
+          });
           sendJson(res, 200, payload);
+          return;
+        }
+      }
+
+      // GET /api/settings/providers & POST /api/settings/providers (Custom OpenAI-Compatible Model Groups)
+      if (pathname === '/api/settings/providers') {
+        if (method === 'GET') {
+          const providers = getModelProviders();
+          const localLlm = await listAllProvidersModels(providers, { timeoutMs: 4500 });
+          sendJson(res, 200, {
+            providers: providers.map(serializeProvider),
+            presets: Object.values(LOCAL_LLM_PRESETS),
+            localLlm,
+          });
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const presetRaw = String(body.preset || 'custom').trim().toLowerCase();
+          const preset = Object.prototype.hasOwnProperty.call(LOCAL_LLM_PRESETS, presetRaw)
+            ? presetRaw
+            : 'custom';
+          const presetMeta = LOCAL_LLM_PRESETS[preset];
+          const urlCheck = validateHttpBaseUrl(body.baseUrl || presetMeta.defaultUrl);
+          if (!urlCheck.ok) {
+            sendJson(res, 400, { error: urlCheck.error });
+            return;
+          }
+          const name = String(body.name || '').trim().slice(0, 64) || presetMeta.label;
+          const id = `prov_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
+          const newProvider = normalizeModelProvider({
+            id,
+            name,
+            preset,
+            baseUrl: urlCheck.baseUrl,
+            apiKey: typeof body.apiKey === 'string' ? body.apiKey.trim() : '',
+            enabled: body.enabled !== false,
+            manualModels: normalizeManualModels(body.manualModels),
+          });
+          const saved = saveModelProviders([...getModelProviders(), newProvider]);
+          const localLlm = await listAllProvidersModels(saved, { timeoutMs: 4500 });
+          const probe = localLlm.providers.find((r) => r.providerId === newProvider.id) || null;
+          const serialized = saved.map(serializeProvider);
+          sseHub.broadcast('model_providers_updated', { providers: serialized, localLlm });
+          sendJson(res, 201, {
+            ok: true,
+            provider: serializeProvider(newProvider),
+            probe,
+            providers: serialized,
+            localLlm,
+          });
+          return;
+        }
+      }
+
+      // POST /api/settings/providers/:id/test
+      const providerTestMatch = pathname.match(/^\/api\/settings\/providers\/([^/]+)\/test$/);
+      if (method === 'POST' && providerTestMatch) {
+        const provId = decodeParam(providerTestMatch[1]);
+        const target = getModelProviders().find((p) => p.id === provId);
+        if (!target) {
+          sendJson(res, 404, { error: 'Model provider not found' });
+          return;
+        }
+        const t0 = Date.now();
+        const probe = await listProviderModels(target, { timeoutMs: 4500 });
+        sendJson(res, 200, { ...probe, latencyMs: Date.now() - t0 });
+        return;
+      }
+
+      // PATCH /api/settings/providers/:id & DELETE /api/settings/providers/:id
+      const providerItemMatch = pathname.match(/^\/api\/settings\/providers\/([^/]+)$/);
+      if (providerItemMatch) {
+        const provId = decodeParam(providerItemMatch[1]);
+        const list = getModelProviders();
+        const idx = list.findIndex((p) => p.id === provId);
+        if (idx < 0) {
+          sendJson(res, 404, { error: 'Model provider not found' });
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          const current = list[idx];
+          const nextPresetRaw = String(body.preset ?? current.preset).trim().toLowerCase();
+          const preset = Object.prototype.hasOwnProperty.call(LOCAL_LLM_PRESETS, nextPresetRaw)
+            ? nextPresetRaw
+            : 'custom';
+          let nextBaseUrl = current.baseUrl;
+          if (body.baseUrl !== undefined && String(body.baseUrl).trim()) {
+            const urlCheck = validateHttpBaseUrl(body.baseUrl);
+            if (!urlCheck.ok) {
+              sendJson(res, 400, { error: urlCheck.error });
+              return;
+            }
+            nextBaseUrl = urlCheck.baseUrl;
+          }
+          let nextApiKey = current.apiKey;
+          if (body.clearApiKey === true) {
+            nextApiKey = '';
+          } else if (typeof body.apiKey === 'string') {
+            const trimmed = body.apiKey.trim();
+            if (trimmed !== maskApiKey(current.apiKey)) {
+              nextApiKey = trimmed;
+            }
+          }
+          const nextName =
+            body.name !== undefined
+              ? String(body.name).trim().slice(0, 64) || current.name
+              : current.name;
+          const nextEnabled = body.enabled !== undefined ? Boolean(body.enabled) : current.enabled;
+          const nextManual =
+            body.manualModels !== undefined
+              ? normalizeManualModels(body.manualModels)
+              : current.manualModels;
+
+          list[idx] = normalizeModelProvider(
+            {
+              ...current,
+              name: nextName,
+              preset,
+              baseUrl: nextBaseUrl,
+              apiKey: nextApiKey,
+              enabled: nextEnabled,
+              manualModels: nextManual,
+            },
+            idx
+          );
+          const saved = saveModelProviders(list);
+          const localLlm = await listAllProvidersModels(saved, { timeoutMs: 4500 });
+          const probe = localLlm.providers.find((r) => r.providerId === provId) || null;
+          const serialized = saved.map(serializeProvider);
+          sseHub.broadcast('model_providers_updated', { providers: serialized, localLlm });
+          sendJson(res, 200, {
+            ok: true,
+            provider: serializeProvider(saved[idx]),
+            probe,
+            providers: serialized,
+            localLlm,
+          });
+          return;
+        }
+        if (method === 'DELETE') {
+          if (list.length <= 1) {
+            sendJson(res, 400, { error: 'At least one model group must remain configured' });
+            return;
+          }
+          list.splice(idx, 1);
+          const saved = saveModelProviders(list);
+          const localLlm = await listAllProvidersModels(saved, { timeoutMs: 4500 });
+          const serialized = saved.map(serializeProvider);
+          sseHub.broadcast('model_providers_updated', { providers: serialized, localLlm });
+          sendJson(res, 200, { ok: true, deletedId: provId, providers: serialized, localLlm });
           return;
         }
       }
@@ -812,32 +1600,68 @@ export async function startServer(opts = {}) {
 
       // GET /api/local/models (and alias /api/omlx/models)
       if (method === 'GET' && (pathname === '/api/local/models' || pathname === '/api/omlx/models')) {
-        const localModels = await listLocalModels({ config: getLocalLlmConfig() });
+        const localModels = await listAllProvidersModels(getModelProviders(), { timeoutMs: 4500 });
         sendJson(res, 200, localModels);
         return;
       }
 
       // GET /api/bootstrap
       if (method === 'GET' && pathname === '/api/bootstrap') {
-        const entities = db.listEntities();
+        const rawMsgLimit = parsedUrl.searchParams.get('messagesLimit');
+        let messagesLimit = 200;
+        if (rawMsgLimit !== null && rawMsgLimit !== '') {
+          const parsedLimit = Number(rawMsgLimit);
+          if (!Number.isFinite(parsedLimit) || parsedLimit < 0) {
+            sendJson(res, 400, { error: 'messagesLimit must be a non-negative integer' });
+            return;
+          }
+          messagesLimit = Math.min(500, Math.floor(parsedLimit));
+        }
+
+        const rawEntities = db.listEntities();
         const messagesByThread = {};
-        for (const entity of entities) {
-          messagesByThread[entity.id] = db.getMessages(entity.id);
+        const threadMeta = {};
+        for (const entity of rawEntities) {
+          const list = messagesLimit === 0 ? [] : db.getMessages(entity.id, { limit: messagesLimit });
+          messagesByThread[entity.id] = list;
+          threadMeta[entity.id] = db.getThreadMeta(entity.id, list);
         }
         const localCfg = getLocalLlmConfig();
-        const localLlm = await listLocalModels({ config: localCfg });
+        const modelProviders = getModelProviders();
+        const localLlm = await listAllProvidersModels(modelProviders, { timeoutMs: 3500 });
+        const localModelsList = Array.isArray(localLlm?.models) ? localLlm.models : [];
+        const entities = rawEntities.map((entity) =>
+          enrichEntity(entity, {
+            localModelsList,
+            recentMessages: messagesByThread[entity.id] || [],
+          })
+        );
         const acpProxy = await resolveEffectiveAcpProxy(getAcpProxyConfig());
         const cloudEngine = resolveCloudEngineKind();
         sendJson(res, 200, {
+          version: appVersion,
+          protocolVersion: PROTOCOL_VERSION,
+          serverInstanceId: sseHub.getServerInstanceId(),
+          syncCursor: db.getSyncCursor(),
           entities,
           messagesByThread,
+          threadMeta,
+          auth: {
+            mode: authMode,
+            isLocalHost: reqInfo.isDirectLocalHost,
+            authenticated: authContext.authenticated,
+            via: authContext.via,
+            device: authContext.device,
+          },
           cloudEngine,
           acpAvailable: isAcpAvailable(),
           acpBin: resolveAcpBinary() || null,
           acpModels: getAcpAvailableModels(),
           acpProxy,
+          acpConnection: getAcpConnectionState(),
           localWebSearchAvailable: isLocalWebSearchAvailable(),
           localSettings: serializeLocalSettings(localCfg),
+          modelProviders: modelProviders.map(serializeProvider),
           localLlm,
           omlx: localLlm,
           uiLang: db.getSetting('ui_lang', null),
@@ -847,6 +1671,44 @@ export async function startServer(opts = {}) {
           standaloneUrl: getStandaloneUrl(),
           activeRuns: orchestrator.getActiveRuns(),
           pendingPermissions: orchestrator.getPendingPermissions(),
+          permissionGrants: db.listPermissionGrants(),
+        });
+        return;
+      }
+
+      // GET /api/sync?since=<int>&limit=<1..500>
+      if (method === 'GET' && pathname === '/api/sync') {
+        const rawSince = parsedUrl.searchParams.get('since');
+        let since = 0;
+        if (rawSince !== null && rawSince !== '') {
+          const parsedSince = Number(rawSince);
+          if (!Number.isFinite(parsedSince) || parsedSince < 0) {
+            sendJson(res, 400, { error: 'since must be a non-negative integer' });
+            return;
+          }
+          since = Math.floor(parsedSince);
+        }
+        const rawLimit = parsedUrl.searchParams.get('limit');
+        let limit = 200;
+        if (rawLimit !== null && rawLimit !== '') {
+          const parsedLimit = Number(rawLimit);
+          if (!Number.isFinite(parsedLimit) || parsedLimit < 1) {
+            sendJson(res, 400, { error: 'limit must be a positive integer' });
+            return;
+          }
+          limit = Math.min(500, Math.floor(parsedLimit));
+        }
+
+        const delta = db.getSyncDelta({ since, limit });
+        const enrichedEntities = (delta.entities || []).map((entity) => enrichEntity(entity));
+        sendJson(res, 200, {
+          serverInstanceId: sseHub.getServerInstanceId(),
+          latestEventId: sseHub.getLatestEventId(),
+          ...delta,
+          entities: enrichedEntities,
+          activeRuns: orchestrator.getActiveRuns(),
+          pendingPermissions: orchestrator.getPendingPermissions(),
+          permissionGrants: db.listPermissionGrants(),
         });
         return;
       }
@@ -854,6 +1716,7 @@ export async function startServer(opts = {}) {
       // GET /api/events (SSE)
       if (method === 'GET' && pathname === '/api/events') {
         const clientId = String(parsedUrl.searchParams.get('clientId') || '').trim().slice(0, 64);
+        const lastEventId = parsedUrl.searchParams.get('lastEventId') ?? req.headers['last-event-id'];
         const isStandaloneSocket =
           (secondaryPort > 0 && req.socket?.localPort === secondaryPort) ||
           (secondaryPort === 0 && envSidecarPort === null);
@@ -863,7 +1726,12 @@ export async function startServer(opts = {}) {
             : isStandaloneSocket
               ? 8
               : 2;
-        sseHub.addClient(req, res, { clientId, maxClients });
+        sseHub.addClient(req, res, {
+          clientId,
+          maxClients,
+          lastEventId,
+          tokenId: authContext.device?.id || null,
+        });
         return;
       }
 
@@ -922,11 +1790,11 @@ export async function startServer(opts = {}) {
         const palette = BOT_PALETTES[existing.length % BOT_PALETTES.length];
         const role = String(body.role || (isZh ? '垂直领域专员' : 'Domain Specialist')).trim();
         const tone = String(
-          body.tone || (isZh ? '结论先行，聚焦事实与可执行建议。' : 'Direct, factual, actionable.')
+          body.tone || (isZh ? '清晰自然，聚焦事实与实用建议。' : 'Clear, natural, factual, and helpful.')
         ).trim();
         const engine = normalizeEngineKind(body.engine || 'acp');
         const model = String(
-          body.model || (engine === 'local' ? '' : 'gemini-4-hydrogen-high')
+          body.model || (engine === 'local' ? '' : 'gemini-4-hydrogen-medium')
         ).trim();
         const keywords = String(body.keywords || name).trim();
         const sandbox = body.sandbox === undefined ? 1 : body.sandbox ? 1 : 0;
@@ -1005,9 +1873,119 @@ export async function startServer(opts = {}) {
           sendJson(res, 404, { error: 'Bot not found' });
           return;
         }
-        const updated = db.resetBotConversation(botId) || db.getEntity(botId);
+        const updatedRaw = db.resetBotConversation(botId) || db.getEntity(botId);
+        const updated = enrichEntity(updatedRaw);
         sseHub.broadcast('entity_updated', { entity: updated });
         sendJson(res, 200, { ok: true, bot: updated, entity: updated });
+        return;
+      }
+
+      // GET /api/bots/:id/sessions & POST /api/bots/:id/sessions (new blank session + archive previous)
+      const sessionsListMatch = pathname.match(/^\/api\/bots\/([^/]+)\/sessions$/);
+      if (sessionsListMatch) {
+        const botId = decodeParam(sessionsListMatch[1]);
+        const existing = db.getEntity(botId);
+        if (!existing) {
+          sendJson(res, 404, { error: 'Bot not found' });
+          return;
+        }
+        if (method === 'GET') {
+          const activeCtx = enrichEntity(existing)?.contextUsage || null;
+          const sessions = db.listBotSessions(botId).map((s) => {
+            if (s.isActive && activeCtx) {
+              return {
+                ...s,
+                contextUsed: activeCtx.used ?? s.contextUsed,
+                contextWindow: activeCtx.windowSize ?? s.contextWindow,
+              };
+            }
+            if ((!s.contextUsed || s.contextUsed <= 0) && s.agyConversationId) {
+              const tx = readTranscriptContextUsage(s.agyConversationId);
+              if (tx && tx.used > 0) {
+                return {
+                  ...s,
+                  contextUsed: tx.used,
+                  contextWindow: s.contextWindow || inferContextWindow({ model: tx.model || existing.model, engine: 'acp' }),
+                };
+              }
+            }
+            return s;
+          });
+          sendJson(res, 200, { ok: true, botId, sessions });
+          return;
+        }
+        if (method === 'POST') {
+          for (const active of orchestrator.getActiveRuns()) {
+            if (active.threadId === botId) {
+              orchestrator.cancelRun(active.runId);
+            }
+          }
+          const prevCtx = enrichEntity(existing)?.contextUsage || null;
+          const created = db.createNewBotSession(botId, {
+            contextUsed: prevCtx?.used || 0,
+            contextWindow: prevCtx?.windowSize || 0,
+          });
+          const updatedEntity = enrichEntity(created.entity);
+          sseHub.broadcast('thread_cleared', { threadId: botId, entity: updatedEntity });
+          sseHub.broadcast('entity_updated', { entity: updatedEntity });
+          sendJson(res, 201, {
+            ok: true,
+            session: created.session,
+            previousSession: created.previousSession,
+            entity: updatedEntity,
+            reusedEmpty: Boolean(created.reusedEmpty),
+          });
+          return;
+        }
+      }
+
+      // POST /api/bots/:id/sessions/:sessionId/activate
+      const activateSessionMatch = pathname.match(/^\/api\/bots\/([^/]+)\/sessions\/([^/]+)\/activate$/);
+      if (method === 'POST' && activateSessionMatch) {
+        const botId = decodeParam(activateSessionMatch[1]);
+        const sessionId = decodeParam(activateSessionMatch[2]);
+        const existing = db.getEntity(botId);
+        if (!existing) {
+          sendJson(res, 404, { error: 'Bot not found' });
+          return;
+        }
+        for (const active of orchestrator.getActiveRuns()) {
+          if (active.threadId === botId) {
+            orchestrator.cancelRun(active.runId);
+          }
+        }
+        const curCtx = enrichEntity(existing)?.contextUsage || null;
+        const switched = db.activateBotSession(botId, sessionId, {
+          currentContextUsed: curCtx?.used || 0,
+          currentContextWindow: curCtx?.windowSize || 0,
+        });
+        if (!switched) {
+          sendJson(res, 404, { error: 'Session not found' });
+          return;
+        }
+        const updatedEntity = enrichEntity(switched.entity);
+        sseHub.broadcast('entity_updated', { entity: updatedEntity });
+        sendJson(res, 200, {
+          ok: true,
+          session: switched.session,
+          entity: updatedEntity,
+          messages: switched.messages,
+        });
+        return;
+      }
+
+      // DELETE /api/bots/:id/sessions/:sessionId
+      const deleteSessionMatch = pathname.match(/^\/api\/bots\/([^/]+)\/sessions\/([^/]+)$/);
+      if (method === 'DELETE' && deleteSessionMatch) {
+        const botId = decodeParam(deleteSessionMatch[1]);
+        const sessionId = decodeParam(deleteSessionMatch[2]);
+        const resDel = db.deleteBotSession(botId, sessionId);
+        if (!resDel.deleted) {
+          const status = resDel.reason === 'cannot_delete_active' ? 400 : 404;
+          sendJson(res, status, { error: resDel.reason === 'cannot_delete_active' ? 'Cannot delete active session' : 'Session not found' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, deleted: true, sessionId });
         return;
       }
 
@@ -1051,7 +2029,7 @@ export async function startServer(opts = {}) {
           await deleteAvatarFileIfManaged(existing.avatarUrl);
 
           const avatarUrl = `/api/avatars/${filename}`;
-          const updated = db.updateBot(botId, { avatarUrl }) || db.getEntity(botId);
+          const updated = enrichEntity(db.updateBot(botId, { avatarUrl }) || db.getEntity(botId));
           sseHub.broadcast('entity_updated', { entity: updated });
           sendJson(res, 200, { ok: true, avatarUrl, bot: updated, entity: updated });
           return;
@@ -1059,7 +2037,7 @@ export async function startServer(opts = {}) {
 
         if (method === 'DELETE') {
           await deleteAvatarFileIfManaged(existing.avatarUrl);
-          const updated = db.updateBot(botId, { avatarUrl: '' }) || db.getEntity(botId);
+          const updated = enrichEntity(db.updateBot(botId, { avatarUrl: '' }) || db.getEntity(botId));
           sseHub.broadcast('entity_updated', { entity: updated });
           sendJson(res, 200, { ok: true, bot: updated, entity: updated });
           return;
@@ -1152,8 +2130,9 @@ export async function startServer(opts = {}) {
             const lang = db.getSetting('ui_lang', 'en') === 'zh' ? 'zh' : 'en';
             await Promise.resolve(writeBotPromptFile(dataDir, updated, lang));
           }
-          sseHub.broadcast('entity_updated', { entity: updated });
-          sendJson(res, 200, { bot: updated, entity: updated, sessionReset });
+          const enrichedUpdated = enrichEntity(updated);
+          sseHub.broadcast('entity_updated', { entity: enrichedUpdated });
+          sendJson(res, 200, { bot: enrichedUpdated, entity: enrichedUpdated, sessionReset });
           return;
         }
 
@@ -1186,26 +2165,47 @@ export async function startServer(opts = {}) {
         }
       }
 
-      // POST /api/uploads
+      // POST /api/uploads (supports both JSON base64/dataUrl and raw binary body)
       if (method === 'POST' && pathname === '/api/uploads') {
-        const body = await readJsonBody(req, 12 * 1024 * 1024);
-        const rawName = String(body?.name || 'file').trim();
-        let mimeType = String(body?.mimeType || '').trim().toLowerCase();
-        let base64Payload = String(body?.dataBase64 || '').trim();
-        if (!base64Payload && body?.dataUrl) {
-          const dm = String(body.dataUrl).trim().match(/^data:([^;]+);base64,([A-Za-z0-9+/=\s]+)$/);
-          if (dm) {
-            mimeType = mimeType || dm[1].toLowerCase();
-            base64Payload = dm[2];
+        const contentType = String(req.headers['content-type'] || '')
+          .toLowerCase()
+          .split(';')[0]
+          .trim();
+        const isJsonUpload = !contentType || contentType === 'application/json';
+
+        let rawName = 'file';
+        let mimeType = '';
+        let buf = null;
+
+        if (isJsonUpload) {
+          const body = await readJsonBody(req, 12 * 1024 * 1024);
+          rawName = String(body?.name || 'file').trim();
+          mimeType = String(body?.mimeType || '').trim().toLowerCase();
+          let base64Payload = String(body?.dataBase64 || '').trim();
+          if (!base64Payload && body?.dataUrl) {
+            const dm = String(body.dataUrl).trim().match(/^data:([^;]+);base64,([A-Za-z0-9+/=\s]+)$/);
+            if (dm) {
+              mimeType = mimeType || dm[1].toLowerCase();
+              base64Payload = dm[2];
+            }
           }
+          if (!base64Payload) {
+            sendJson(res, 400, { error: 'Attachment payload is required' });
+            return;
+          }
+          const cleanBase64 = base64Payload.replace(/\s+/g, '');
+          buf = Buffer.from(cleanBase64, 'base64');
+        } else {
+          mimeType = contentType;
+          const queryName = String(parsedUrl.searchParams.get('name') || '').trim();
+          const headerNameRaw = String(req.headers['x-filename'] || '').trim();
+          const headerName = headerNameRaw ? decodeParam(headerNameRaw) : '';
+          const fallbackExt = MIME_DEFAULT_EXT.get(mimeType) || '';
+          rawName = queryName || headerName || `file${fallbackExt}`;
+          buf = await readRawBody(req, MAX_UPLOAD_BYTES);
         }
-        if (!base64Payload) {
-          sendJson(res, 400, { error: 'Attachment payload is required' });
-          return;
-        }
-        const cleanBase64 = base64Payload.replace(/\s+/g, '');
-        const buf = Buffer.from(cleanBase64, 'base64');
-        if (!buf.length || buf.length > MAX_UPLOAD_BYTES) {
+
+        if (!buf || !buf.length || buf.length > MAX_UPLOAD_BYTES) {
           sendJson(res, 400, { error: 'Attachment must be between 1 byte and 8MB' });
           return;
         }
@@ -1267,8 +2267,11 @@ export async function startServer(opts = {}) {
         }
 
         if (method === 'GET') {
-          const messages = db.getMessages(threadId);
-          sendJson(res, 200, { threadId, messages });
+          const before = parsedUrl.searchParams.get('before');
+          const after = parsedUrl.searchParams.get('after');
+          const limit = parsedUrl.searchParams.get('limit');
+          const page = db.getMessagesPage(threadId, { before, after, limit });
+          sendJson(res, 200, { threadId, ...page });
           return;
         }
 
@@ -1339,9 +2342,11 @@ export async function startServer(opts = {}) {
             }
           }
 
+          const sendMode = body.mode === 'interrupt' ? 'interrupt' : 'queue';
           const result = orchestrator.handleUserMessage(threadId, text, {
             lang: body.lang,
             attachments: validatedAttachments,
+            mode: sendMode,
           });
           const status = result?.cleared ? 200 : 202;
           if (dedupKey) {
@@ -1361,7 +2366,7 @@ export async function startServer(opts = {}) {
           sendJson(res, 404, { error: 'Thread not found' });
           return;
         }
-        const updated = db.markRead(threadId) || db.getEntity(threadId);
+        const updated = enrichEntity(db.markRead(threadId) || db.getEntity(threadId));
         sseHub.broadcast('entity_updated', { entity: updated });
         sendJson(res, 200, { ok: true, entity: updated });
         return;
@@ -1381,6 +2386,33 @@ export async function startServer(opts = {}) {
         return;
       }
 
+      // GET /api/settings/permission-grants & DELETE /api/settings/permission-grants(/:id)
+      if (pathname === '/api/settings/permission-grants') {
+        if (method === 'GET') {
+          sendJson(res, 200, { grants: db.listPermissionGrants() });
+          return;
+        }
+        if (method === 'DELETE') {
+          const deleted = db.clearPermissionGrants();
+          sseHub.broadcast('permission_grants_changed', { grants: [] });
+          sendJson(res, 200, { ok: true, deleted });
+          return;
+        }
+      }
+
+      const permGrantMatch = pathname.match(/^\/api\/settings\/permission-grants\/([^/]+)$/);
+      if (method === 'DELETE' && permGrantMatch) {
+        const grantId = decodeParam(permGrantMatch[1]);
+        const deleted = db.deletePermissionGrant(grantId);
+        if (!deleted) {
+          sendJson(res, 404, { error: 'Permission grant not found' });
+          return;
+        }
+        sseHub.broadcast('permission_grants_changed', { grants: db.listPermissionGrants() });
+        sendJson(res, 200, { ok: true, id: grantId });
+        return;
+      }
+
       // POST /api/permissions/:id
       const permMatch = pathname.match(/^\/api\/permissions\/([^/]+)$/);
       if (method === 'POST' && permMatch) {
@@ -1389,7 +2421,13 @@ export async function startServer(opts = {}) {
         const result = orchestrator.resolvePermission(permId, {
           optionId: body.optionId,
           cancelled: Boolean(body.cancelled),
+          remember: Boolean(body.remember),
+          scope: body.scope === 'thread' ? 'thread' : 'global',
         });
+        if (result.invalidOption) {
+          sendJson(res, 400, { error: 'Invalid permission optionId' });
+          return;
+        }
         if (!result.ok) {
           sendJson(res, 404, { error: 'Permission request not found or already resolved' });
           return;
@@ -1403,6 +2441,15 @@ export async function startServer(opts = {}) {
       if (method === 'POST' && cancelMatch) {
         const runId = decodeParam(cancelMatch[1]);
         const result = orchestrator.cancelRun(runId);
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      // POST /api/runs/:id/promote — interrupt active turn and run this queued item immediately
+      const promoteMatch = pathname.match(/^\/api\/runs\/([^/]+)\/promote$/);
+      if (method === 'POST' && promoteMatch) {
+        const runId = decodeParam(promoteMatch[1]);
+        const result = orchestrator.promoteRun(runId);
         sendJson(res, 200, { ok: true, ...result });
         return;
       }

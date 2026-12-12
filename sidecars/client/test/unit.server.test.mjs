@@ -20,11 +20,25 @@ import {
   buildSpecialistSystemPrompt,
   writeBotPromptFile,
 } from '../server/prompts.mjs';
-import { createDatabase, normalizeEngineKind } from '../server/db.mjs';
-import { createOrchestrator, parseActionBlocks, parseCreateBotIntent } from '../server/orchestrator.mjs';
+import { createDatabase, normalizeEngineKind, resolveDataDir } from '../server/db.mjs';
+import {
+  extractPermissionSignature,
+  isAlwaysAllowOption,
+  isRejectOption,
+  pickAllowOption,
+  pickOnceEquivalentOption,
+  tokenizeSimpleCommand,
+} from '../server/permission-grants.mjs';
+import {
+  createOrchestrator,
+  parseActionBlocks,
+  parseCreateBotIntent,
+  stripStreamingActionTags,
+} from '../server/orchestrator.mjs';
 import { startServer } from '../main.mjs';
 import {
   buildAcpChildEnv,
+  closeAcpClient,
   createAcpClient,
   mapAcpModelId,
   normalizeAcpProxyConfig,
@@ -38,6 +52,19 @@ import {
   runLocalTurn,
 } from '../server/engine-local.mjs';
 import { createSseHub } from '../server/sse-hub.mjs';
+import { readTranscriptContextUsage, computeEntityContextUsage } from '../server/context-usage.mjs';
+import { encodeQrMatrix, renderQrSvg } from '../server/qr.mjs';
+import {
+  buildPairingUri,
+  classifyRequest,
+  createRateLimiter,
+  extractAuthCredential,
+  generateClientToken,
+  generatePairingCode,
+  normalizePairingCode,
+  parseTailscaleServeJson,
+  sha256Hex,
+} from '../server/auth.mjs';
 
 async function createTempDir(prefix = 'agy-bot-unit-') {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -284,9 +311,9 @@ test('orchestrator.mjs parseActionBlocks & parseCreateBotIntent handle valid and
 });
 
 test('engine-acp.mjs resolves binary across platforms and maps model aliases', async () => {
-  assert.equal(mapAcpModelId(''), 'gemini-4-hydrogen-high');
-  assert.equal(mapAcpModelId('pro'), 'gemini-4-neon-high');
-  assert.equal(mapAcpModelId('flash'), 'gemini-4-hydrogen-high');
+  assert.equal(mapAcpModelId(''), 'gemini-4-hydrogen-medium');
+  assert.equal(mapAcpModelId('pro'), 'gemini-4-neon-medium');
+  assert.equal(mapAcpModelId('flash'), 'gemini-4-hydrogen-medium');
   assert.equal(mapAcpModelId('flash_lite'), 'gemini-4-hydrogen-low');
   assert.equal(mapAcpModelId('claude-sonnet-5-5-high'), 'claude-sonnet-5-5-high');
 
@@ -362,6 +389,20 @@ test('engine-acp.mjs parses macOS scutil proxy output, normalizes proxy config, 
   );
   assert.equal(directEnv.HTTPS_PROXY, undefined);
   assert.equal(directEnv.http_proxy, undefined);
+
+  // Unreachable auto proxy and non-existent ephemeral CA bundles must be stripped instead of poisoning agy acp
+  const unreachableEnv = buildAcpChildEnv(
+    {
+      PATH: '/usr/bin',
+      HTTPS_PROXY: 'http://127.0.0.1:59999',
+      ALL_PROXY: 'socks5://127.0.0.1:59999',
+      GRPC_DEFAULT_SSL_ROOTS_FILE_PATH: '/nonexistent/ephemeral_proxy_cert.pem',
+    },
+    { mode: 'auto', effectiveUrl: '', source: 'unreachable', reachable: false }
+  );
+  assert.equal(unreachableEnv.HTTPS_PROXY, undefined);
+  assert.equal(unreachableEnv.ALL_PROXY, undefined);
+  assert.equal(unreachableEnv.GRPC_DEFAULT_SSL_ROOTS_FILE_PATH, undefined);
 });
 
 test('engine-acp.mjs idle watchdog resets on activity & permissions while enforcing stall & maxTurnMs caps', async () => {
@@ -2183,5 +2224,1298 @@ test('HTTP notification settings endpoints expose defaults, validate scope, and 
   } finally {
     await srv.close();
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('qr.mjs encodes ISO/IEC 18004 matrices across versions (including v>=7 & UTF-8) and renders crisp SVG', () => {
+  const shortQr = encodeQrMatrix('HELLO-AGY', { ecLevel: 'M' });
+  assert.equal(shortQr.version, 1);
+  assert.equal(shortQr.size, 21);
+  // Top-left, top-right, bottom-left finder centers must be dark (1)
+  assert.equal(shortQr.modules[3][3], 1);
+  assert.equal(shortQr.modules[3][shortQr.size - 4], 1);
+  assert.equal(shortQr.modules[shortQr.size - 4][3], 1);
+  // Always-dark module at (size - 8, 8)
+  assert.equal(shortQr.modules[shortQr.size - 8][8], 1);
+  // Timing pattern alternation along row 6
+  assert.equal(shortQr.modules[6][8], 1);
+  assert.equal(shortQr.modules[6][9], 0);
+  assert.equal(shortQr.modules[6][10], 1);
+
+  const pairingUri = buildPairingUri({
+    baseUrl: 'https://demo-node.tail1234.ts.net:8790',
+    code: 'AB3K-9PQ2-MN7X',
+    hostName: '测试主机-Mac',
+  });
+  const pairQr = encodeQrMatrix(pairingUri, { ecLevel: 'M' });
+  assert.ok(pairQr.version >= 4 && pairQr.version <= 8);
+
+  // Force Version >= 7 to exercise Version Info BCH bit placement
+  const longPayload = `agybot://pair?v=1&url=${encodeURIComponent('https://very-long-hostname-example.tail123456.ts.net:8790')}&code=AB3K-9PQ2-MN7X&host=${'A'.repeat(90)}`;
+  const v7Qr = encodeQrMatrix(longPayload, { ecLevel: 'M' });
+  assert.ok(v7Qr.version >= 7);
+  assert.equal(v7Qr.size, 17 + v7Qr.version * 4);
+
+  const svg = renderQrSvg(pairingUri, { margin: 4 });
+  assert.match(svg, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 \d+ \d+"/);
+  assert.match(svg, /<rect width="100%" height="100%" fill="#FFFFFF"\/>/);
+  assert.match(svg, /<path d="M\d+ \d+h\d+v1h-\d+z/);
+
+  assert.throws(() => encodeQrMatrix('X'.repeat(500), { ecLevel: 'M' }), /too large/i);
+});
+
+test('auth.mjs classifies host vs remote requests, parses Tailscale Serve JSON, builds URIs, and rate-limits failures', () => {
+  const tok = generateClientToken();
+  assert.match(tok.token, /^agy_tok_[A-Za-z0-9_-]{40,}$/);
+  assert.equal(tok.hash, sha256Hex(tok.token));
+  assert.equal(tok.prefix, tok.token.slice(0, 14));
+
+  for (let i = 0; i < 200; i += 1) {
+    const sample = generatePairingCode();
+    assert.match(sample.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  }
+  const code = generatePairingCode();
+  assert.match(code.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  assert.equal(normalizePairingCode(` ${code.code.toLowerCase()} `), code.normalized);
+  assert.equal(code.hash, sha256Hex(code.normalized));
+
+  const uri = buildPairingUri({
+    baseUrl: 'https://demo.tail1234.ts.net:8790/',
+    code: code.code,
+    hostName: 'Mac Studio',
+  });
+  const parsedUri = new URL(uri);
+  assert.equal(parsedUri.protocol, 'agybot:');
+  assert.equal(parsedUri.searchParams.get('v'), '1');
+  assert.equal(parsedUri.searchParams.get('url'), 'https://demo.tail1234.ts.net:8790');
+  assert.equal(parsedUri.searchParams.get('code'), code.code);
+  assert.equal(parsedUri.searchParams.get('host'), 'Mac Studio');
+
+  // Request classification: direct local vs Tailscale proxied
+  const localInfo = classifyRequest(
+    { headers: { host: '127.0.0.1:8790' }, socket: { remoteAddress: '127.0.0.1' } },
+    []
+  );
+  assert.equal(localInfo.isDirectLocalHost, true);
+  assert.equal(localInfo.isAllowedHost, true);
+
+  const tailscaleInfo = classifyRequest(
+    {
+      headers: {
+        host: 'demo.tail1234.ts.net:8790',
+        'x-forwarded-for': '100.64.0.9',
+        'tailscale-user-login': 'user@example.com',
+      },
+      socket: { remoteAddress: '127.0.0.1' },
+    },
+    []
+  );
+  assert.equal(tailscaleInfo.isDirectLocalHost, false);
+  assert.equal(tailscaleInfo.isAllowedHost, true);
+  assert.equal(tailscaleInfo.isHttps, true);
+
+  const proxiedLoopback = classifyRequest(
+    {
+      headers: { host: '127.0.0.1:8790', 'x-forwarded-for': '203.0.113.5' },
+      socket: { remoteAddress: '127.0.0.1' },
+    },
+    []
+  );
+  assert.equal(proxiedLoopback.isDirectLocalHost, false);
+
+  // Credential extraction priority: Authorization > X-Agy-Bot-Token > Cookie
+  assert.deepEqual(
+    extractAuthCredential({
+      headers: {
+        authorization: 'Bearer agy_tok_header',
+        'x-agy-bot-token': 'agy_tok_custom',
+        cookie: 'agy_bot_session=agy_tok_cookie',
+      },
+    }),
+    { token: 'agy_tok_header', via: 'header' }
+  );
+  assert.deepEqual(
+    extractAuthCredential({
+      headers: {
+        'x-agy-bot-token': 'agy_tok_custom',
+        cookie: 'agy_bot_session=agy_tok_cookie',
+      },
+    }),
+    { token: 'agy_tok_custom', via: 'header' }
+  );
+  assert.deepEqual(
+    extractAuthCredential({ headers: { cookie: 'foo=bar; agy_bot_session=agy_tok_cookie' } }),
+    { token: 'agy_tok_cookie', via: 'cookie' }
+  );
+
+  // Tailscale Serve parser
+  const serveMatches = parseTailscaleServeJson(
+    {
+      Web: {
+        'node-a.tail1234.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:9999' } } },
+        'node-a.tail1234.ts.net:8790': { Handlers: { '/': { Proxy: 'http://127.0.0.1:8790' } } },
+      },
+    },
+    8790
+  );
+  assert.equal(serveMatches.length, 1);
+  assert.equal(serveMatches[0].url, 'https://node-a.tail1234.ts.net:8790');
+  assert.equal(serveMatches[0].exactPortMatch, true);
+
+  const serve443 = parseTailscaleServeJson(
+    { Web: { 'node-b.tail1234.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:8790' } } } } },
+    8790
+  );
+  assert.equal(serve443[0].url, 'https://node-b.tail1234.ts.net');
+
+  // Rate limiter
+  const rl = createRateLimiter({ windowMs: 1000, maxAttempts: 2 });
+  assert.equal(rl.check('ip1', 100).allowed, true);
+  rl.recordFailure('ip1', 100);
+  rl.recordFailure('ip1', 200);
+  const blocked = rl.check('ip1', 300);
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.retryAfterSec >= 1);
+  assert.equal(rl.check('ip1', 1200).allowed, true);
+});
+
+test('db.mjs migrates legacy messages to monotonic seq/updated_seq, paginates cursors, computes sync deltas, and exchanges pairing codes atomically', async () => {
+  const dir = await createTempDir('agy-bot-db-sync-');
+  try {
+    // Seed a legacy v0.2.3 schema without seq / updated_seq / cleared_seq
+    const legacy = new DatabaseSync(path.join(dir, 'agy-bot.db'));
+    legacy.exec(`
+      CREATE TABLE bots (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL DEFAULT 'bot',
+        name TEXT NOT NULL,
+        short TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT '',
+        subtitle TEXT NOT NULL DEFAULT '',
+        color TEXT NOT NULL DEFAULT '#5EB5F7',
+        bg1 TEXT NOT NULL DEFAULT '#1E3A5F',
+        bg2 TEXT NOT NULL DEFAULT '#0F223A',
+        avatar_url TEXT NOT NULL DEFAULT '',
+        pinned INTEGER NOT NULL DEFAULT 0,
+        unread INTEGER NOT NULL DEFAULT 0,
+        last_time TEXT NOT NULL DEFAULT '',
+        last_preview TEXT NOT NULL DEFAULT '',
+        last_message_at TEXT NOT NULL DEFAULT '',
+        engine TEXT NOT NULL DEFAULT 'acp',
+        model TEXT NOT NULL DEFAULT 'gemini-4-hydrogen-high',
+        tone TEXT NOT NULL DEFAULT '',
+        sandbox INTEGER NOT NULL DEFAULT 1,
+        skills_json TEXT NOT NULL DEFAULT '[]',
+        keywords TEXT NOT NULL DEFAULT '',
+        members_json TEXT NOT NULL DEFAULT '[]',
+        agy_conversation_id TEXT,
+        custom INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 100,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        sender_id TEXT,
+        type TEXT NOT NULL DEFAULT 'text',
+        text TEXT NOT NULL DEFAULT '',
+        meta_json TEXT,
+        time TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO bots (id, kind, name, short, pinned, created_at) VALUES
+        ('chief', 'chief', 'Chief', 'CH', 1, '2026-12-01T00:00:00.000Z');
+      INSERT INTO messages (id, thread_id, role, text, time, created_at) VALUES
+        ('leg_1', 'chief', 'user', 'one', '10:00', '2026-12-01T10:00:00.000Z'),
+        ('leg_2', 'chief', 'bot', 'two', '10:01', '2026-12-01T10:01:00.000Z'),
+        ('leg_3', 'chief', 'user', 'three', '10:02', '2026-12-01T10:02:00.000Z');
+    `);
+    legacy.close();
+
+    const db = createDatabase(dir);
+    try {
+      const migrated = db.getMessages('chief');
+      assert.deepEqual(
+        migrated.map((m) => [m.id, m.seq, m.updatedSeq]),
+        [
+          ['leg_1', 1, 1],
+          ['leg_2', 2, 2],
+          ['leg_3', 3, 3],
+        ]
+      );
+
+      const m4 = db.addMessage({ threadId: 'chief', role: 'bot', text: 'four' });
+      const m5 = db.addMessage({ threadId: 'chief', role: 'user', text: 'five' });
+      assert.equal(m4.seq, 4);
+      assert.equal(m5.seq, 5);
+
+      // Page newest 2
+      const p1 = db.getMessagesPage('chief', { limit: 2 });
+      assert.deepEqual(p1.messages.map((m) => m.id), [m4.id, m5.id]);
+      assert.equal(p1.hasMoreBefore, true);
+      assert.equal(p1.hasMoreAfter, false);
+      assert.equal(p1.oldestCursor, '4');
+      assert.equal(p1.newestCursor, '5');
+
+      // Page before cursor (by seq and by message id)
+      const p2 = db.getMessagesPage('chief', { before: p1.oldestCursor, limit: 2 });
+      assert.deepEqual(p2.messages.map((m) => m.id), ['leg_2', 'leg_3']);
+      assert.equal(p2.hasMoreBefore, true);
+      assert.equal(p2.hasMoreAfter, true);
+
+      const pById = db.getMessagesPage('chief', { before: 'leg_2', limit: 5 });
+      assert.deepEqual(pById.messages.map((m) => m.id), ['leg_1']);
+      assert.equal(pById.hasMoreBefore, false);
+
+      // Page after cursor
+      const pAfter = db.getMessagesPage('chief', { after: 'leg_2', limit: 2 });
+      assert.deepEqual(pAfter.messages.map((m) => m.id), ['leg_3', m4.id]);
+      assert.equal(pAfter.hasMoreAfter, true);
+
+      // Invalid combinations reject with 400
+      assert.throws(() => db.getMessagesPage('chief', { before: '2', after: '1' }), (err) => err.statusCode === 400);
+      assert.throws(() => db.getMessagesPage('chief', { before: 'nonexistent_id' }), (err) => err.statusCode === 400);
+
+      // updateMessage advances updatedSeq while keeping seq unchanged!
+      const cursorBeforeEdit = db.getSyncCursor();
+      const edited = db.updateMessage('leg_2', { text: 'two edited' });
+      assert.equal(edited.seq, 2);
+      assert.ok(edited.updatedSeq > cursorBeforeEdit);
+
+      const delta1 = db.getSyncDelta({ since: cursorBeforeEdit, limit: 10 });
+      assert.equal(delta1.hasMore, false);
+      assert.deepEqual(delta1.messages.map((m) => m.id), ['leg_2']);
+      assert.equal(delta1.messages[0].text, 'two edited');
+
+      // clearThreadMessages advances clearedSeq and reports in clearedThreads
+      const cursorBeforeClear = delta1.syncCursor;
+      const clearedEntity = db.clearThreadMessages('chief');
+      assert.ok(clearedEntity.clearedSeq > cursorBeforeClear);
+      const delta2 = db.getSyncDelta({ since: cursorBeforeClear, limit: 10 });
+      assert.deepEqual(delta2.clearedThreads, [{ threadId: 'chief', clearedSeq: clearedEntity.clearedSeq }]);
+
+      // Atomic pairing code exchange: valid once, then consumed; expired rejected
+      const pCode = generatePairingCode();
+      db.createPairingCode({
+        codeHash: pCode.hash,
+        label: 'test',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+      const tok1 = generateClientToken();
+      const ex1 = db.exchangePairingCode({
+        codeHash: pCode.hash,
+        deviceName: 'Test Mac',
+        platform: 'macos',
+        tokenHash: tok1.hash,
+        tokenPrefix: tok1.prefix,
+      });
+      assert.equal(ex1.ok, true);
+      assert.equal(ex1.device.name, 'Test Mac');
+      assert.equal(db.findActiveTokenByHash(tok1.hash).id, ex1.device.id);
+
+      const tok2 = generateClientToken();
+      const ex2 = db.exchangePairingCode({
+        codeHash: pCode.hash,
+        deviceName: 'Replay Mac',
+        platform: 'macos',
+        tokenHash: tok2.hash,
+        tokenPrefix: tok2.prefix,
+      });
+      assert.equal(ex2.ok, false);
+      assert.equal(ex2.reason, 'consumed');
+
+      const expCode = generatePairingCode();
+      db.createPairingCode({
+        codeHash: expCode.hash,
+        expiresAt: new Date(Date.now() - 5_000).toISOString(),
+      });
+      const exExp = db.exchangePairingCode({
+        codeHash: expCode.hash,
+        deviceName: 'Late Device',
+        platform: 'ios',
+        tokenHash: tok2.hash,
+        tokenPrefix: tok2.prefix,
+      });
+      assert.equal(exExp.ok, false);
+      assert.equal(exExp.reason, 'expired');
+    } finally {
+      db.close();
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('sse-hub.mjs assigns monotonic event IDs, replays missed events via Last-Event-ID, signals syncRequired on overflow, and disconnects revoked token clients', () => {
+  const hub = createSseHub({ keepaliveMs: 60_000, maxClientsPerPort: 4, replayBufferSize: 3 });
+
+  const makeMockClient = (headers = {}) => {
+    const req = new EventEmitter();
+    req.socket = Object.assign(new EventEmitter(), {
+      localPort: 8790,
+      destroyed: false,
+      destroy() {
+        this.destroyed = true;
+      },
+    });
+    req.headers = headers;
+    const chunks = [];
+    const res = new EventEmitter();
+    res.socket = req.socket;
+    res.writableEnded = false;
+    res.destroyed = false;
+    res.writeHead = () => {};
+    res.flushHeaders = () => {};
+    res.write = (s) => chunks.push(String(s));
+    res.end = () => { res.writableEnded = true; };
+    return { req, res, chunks };
+  };
+
+  try {
+    const id1 = hub.broadcast('message_added', { n: 1 });
+    const id2 = hub.broadcast('message_added', { n: 2 });
+    const id3 = hub.broadcast('message_added', { n: 3 });
+    assert.deepEqual([id1, id2, id3], [1, 2, 3]);
+
+    // Client reconnecting with Last-Event-ID: 1 replays events 2 and 3
+    const c1 = makeMockClient({ 'last-event-id': '1' });
+    hub.addClient(c1.req, c1.res, { clientId: 'dev-1', tokenId: 'tok-a' });
+    const joined1 = c1.chunks.join('');
+    assert.match(joined1, /"replayed":2,"syncRequired":false/);
+    assert.match(joined1, /id: 2\nevent: message_added/);
+    assert.match(joined1, /id: 3\nevent: message_added/);
+
+    // Overflow buffer (capacity 3): broadcast 4 & 5 -> oldest buffered is now 3
+    hub.broadcast('message_added', { n: 4 });
+    hub.broadcast('message_added', { n: 5 });
+
+    const c2 = makeMockClient({ 'last-event-id': '1' });
+    hub.addClient(c2.req, c2.res, { clientId: 'dev-2', tokenId: 'tok-b' });
+    assert.match(c2.chunks.join(''), /"replayed":0,"syncRequired":true/);
+
+    // Revoking tok-a sends auth_revoked and disconnects c1 only
+    const kicked = hub.disconnectByTokenId('tok-a');
+    assert.equal(kicked, 1);
+    assert.match(c1.chunks.join(''), /event: auth_revoked/);
+    assert.equal(c1.res.writableEnded, true);
+    assert.equal(c2.res.writableEnded, false);
+    assert.equal(hub.clientCount(), 1);
+  } finally {
+    hub.closeAll();
+  }
+});
+
+test('orchestrator.mjs supports mode="interrupt" and promoteRun() to interrupt running turns while preserving queued turns', async () => {
+  const dir = await createTempDir('agy-bot-orch-interrupt-');
+  const receivedPrompts = [];
+  const heldResponses = new Map();
+  let server = null;
+  let db = null;
+  let orch = null;
+
+  try {
+    server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const parsed = JSON.parse(body);
+        const lastUser = [...(parsed.messages || [])].reverse().find((m) => m.role === 'user')?.content || '';
+        receivedPrompts.push(lastUser);
+
+        const finish = () => {
+          if (res.writableEnded || res.destroyed) return;
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write(
+            `data: ${JSON.stringify({
+              model: parsed.model || 'test-local',
+              choices: [{ delta: { content: `reply:${lastUser}` } }],
+            })}\n\n`
+          );
+          res.end('data: [DONE]\n\n');
+        };
+
+        if (lastUser.includes('HOLD_TURN')) {
+          heldResponses.set(lastUser, { res, finish });
+          req.on('close', () => {
+            heldResponses.delete(lastUser);
+          });
+        } else {
+          finish();
+        }
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+
+    db = createDatabase(dir);
+    db.createBot({ id: 'b1', name: 'Bot1', engine: 'local', model: 'm1' });
+    const events = [];
+    const mockHub = {
+      broadcast(event, data) {
+        events.push({ event, data });
+      },
+    };
+    orch = createOrchestrator({
+      db,
+      dataDir: dir,
+      sseHub: mockHub,
+      getLocalConfig: () => ({ baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'test', defaultModel: 'm1' }),
+      mockEngine: false,
+    });
+
+    // 1. Start a long-running turn (held) and queue a follow-up behind it
+    const r1 = orch.handleUserMessage('b1', 'HOLD_TURN_1', { mode: 'queue' });
+    assert.equal(r1.status, 'running');
+    await new Promise((r) => setTimeout(r, 80));
+
+    const r2 = orch.handleUserMessage('b1', 'QUEUED_AFTER_1', { mode: 'queue' });
+    assert.equal(r2.status, 'queued');
+    assert.ok(orch.getActiveRuns().some((x) => x.runId === r2.runId && x.promptPreview === 'QUEUED_AFTER_1'));
+
+    // 2. Interrupt with a brand-new urgent message (mode: 'interrupt')
+    //    Should cancel r1, run r3 IMMEDIATELY, and STILL run r2 right after r3!
+    const r3 = orch.handleUserMessage('b1', 'URGENT_NOW', { mode: 'interrupt' });
+    assert.equal(r3.status, 'running');
+    assert.equal(r3.mode, 'interrupt');
+
+    for (let i = 0; i < 40; i += 1) {
+      if (orch.getActiveRuns().length === 0) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(orch.getActiveRuns().length, 0);
+
+    const botReplies = db
+      .getMessages('b1')
+      .filter((m) => m.role === 'bot')
+      .map((m) => m.text);
+    assert.ok(botReplies.includes('reply:URGENT_NOW'), `expected URGENT_NOW reply, got ${JSON.stringify(botReplies)}`);
+    assert.ok(botReplies.includes('reply:QUEUED_AFTER_1'), `expected preserved QUEUED_AFTER_1 reply, got ${JSON.stringify(botReplies)}`);
+    assert.ok(
+      botReplies.indexOf('reply:URGENT_NOW') < botReplies.indexOf('reply:QUEUED_AFTER_1'),
+      'interrupt message should execute before previously queued turn'
+    );
+
+    // 3. Test promoteRun(): hold turn A, queue B and C, promote C -> interrupts A and executes C before B
+    const rA = orch.handleUserMessage('b1', 'HOLD_TURN_A', { mode: 'queue' });
+    await new Promise((r) => setTimeout(r, 80));
+    const rB = orch.handleUserMessage('b1', 'QUEUED_B', { mode: 'queue' });
+    const rC = orch.handleUserMessage('b1', 'QUEUED_C', { mode: 'queue' });
+    assert.equal(rB.status, 'queued');
+    assert.equal(rC.status, 'queued');
+
+    const promoted = orch.promoteRun(rC.runId);
+    assert.equal(promoted.promoted, true);
+    assert.deepEqual(promoted.interruptedRunIds, [rA.runId]);
+
+    for (let i = 0; i < 40; i += 1) {
+      if (orch.getActiveRuns().length === 0) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(orch.getActiveRuns().length, 0);
+
+    const finalReplies = db
+      .getMessages('b1')
+      .filter((m) => m.role === 'bot')
+      .map((m) => m.text);
+    assert.ok(finalReplies.includes('reply:QUEUED_C'));
+    assert.ok(finalReplies.includes('reply:QUEUED_B'));
+    assert.ok(
+      finalReplies.indexOf('reply:QUEUED_C') < finalReplies.indexOf('reply:QUEUED_B'),
+      'promoted queued run C should execute ahead of B'
+    );
+  } finally {
+    if (orch) await orch.shutdown().catch(() => {});
+    if (db) db.close();
+    if (server) await new Promise((resolve) => server.close(resolve));
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('db.mjs bot_sessions lifecycle archives/restores sessions and context-usage.mjs reads transcript.jsonl accurately', async () => {
+  const dir = await createTempDir('agy-bot-sessions-ctx-');
+  const prevRoot = process.env.AGY_BOT_TRANSCRIPT_ROOT;
+  let db = null;
+  try {
+    db = createDatabase(dir);
+    db.createBot({ id: 'bot-s', name: 'SessionBot', engine: 'acp', model: 'gemini-pro-orchestrator-neon' });
+    db.updateBot('bot-s', { agyConversationId: 'conv-alpha-1111' });
+    db.addMessage({ threadId: 'bot-s', role: 'user', text: 'First topic question' });
+    db.addMessage({ threadId: 'bot-s', role: 'bot', senderId: 'bot-s', text: 'First topic answer' });
+    assert.equal(db.getMessages('bot-s').length, 2);
+
+    // Start new session -> archives session 1 & leaves fresh blank active canvas
+    const created = db.createNewBotSession('bot-s', { contextUsed: 191652, contextWindow: 1_000_000 });
+    assert.equal(created.reusedEmpty, false);
+    assert.equal(created.entity.agyConversationId, null);
+    assert.equal(db.getMessages('bot-s').length, 0);
+
+    // Add message to session 2
+    db.addMessage({ threadId: 'bot-s', role: 'user', text: 'Second fresh topic' });
+    assert.equal(db.getMessages('bot-s').length, 1);
+
+    const sessions = db.listBotSessions('bot-s');
+    assert.equal(sessions.length, 2);
+    assert.equal(sessions[0].isActive, true);
+    assert.equal(sessions[1].isActive, false);
+    assert.equal(sessions[1].agyConversationId, 'conv-alpha-1111');
+    assert.equal(sessions[1].contextUsed, 191652);
+    assert.equal(sessions[1].messageCount, 2);
+
+    // Switch back to archived session 1 -> restores messages & agyConversationId
+    const switched = db.activateBotSession('bot-s', sessions[1].id);
+    assert.equal(switched.entity.agyConversationId, 'conv-alpha-1111');
+    assert.equal(switched.messages.length, 2);
+    assert.equal(db.getMessages('bot-s').length, 2);
+
+    // Deleting active session fails; deleting archived session succeeds
+    assert.equal(db.deleteBotSession('bot-s', sessions[1].id).deleted, false);
+    assert.equal(db.deleteBotSession('bot-s', sessions[0].id).deleted, true);
+    assert.equal(db.listBotSessions('bot-s').length, 1);
+
+    // Verify transcript.jsonl tail parsing
+    const brainRoot = path.join(dir, 'brain');
+    const logDir = path.join(brainRoot, 'conv-alpha-1111', '.system_generated', 'logs');
+    await fs.mkdir(logDir, { recursive: true });
+    await fs.writeFile(
+      path.join(logDir, 'transcript.jsonl'),
+      [
+        JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'hi' }),
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          model: 'gemini-pro-orchestrator-neon',
+          input_tokens: 3286,
+          cache_read_tokens: 188242,
+          output_tokens: 124,
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    process.env.AGY_BOT_TRANSCRIPT_ROOT = brainRoot;
+    const rawCtx = readTranscriptContextUsage('conv-alpha-1111');
+    assert.equal(rawCtx.used, 191652);
+    assert.equal(rawCtx.cacheReadTokens, 188242);
+
+    const computed = computeEntityContextUsage(switched.entity);
+    assert.equal(computed.used, 191652);
+    assert.equal(computed.windowSize, 1_000_000);
+    assert.equal(computed.percent, 19.2);
+  } finally {
+    if (prevRoot === undefined) delete process.env.AGY_BOT_TRANSCRIPT_ROOT;
+    else process.env.AGY_BOT_TRANSCRIPT_ROOT = prevRoot;
+    if (db) db.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('engine-local.mjs captures SSE usage via stream_options (with 400 retry) and context-usage.mjs estimates local fallback', async () => {
+  const seenPayloads = [];
+  let rejectStreamOptionsOnce = true;
+
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      const body = JSON.parse(raw || '{}');
+      seenPayloads.push(body);
+      if (rejectStreamOptionsOnce && body.stream_options) {
+        rejectStreamOptionsOnce = false;
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Unsupported parameter: stream_options' } }));
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+      });
+      res.write(`data: ${JSON.stringify({
+        choices: [{ delta: { content: 'Local answer.' }, finish_reason: null }],
+      })}\n\n`);
+      res.write(`data: ${JSON.stringify({
+        choices: [],
+        usage: {
+          prompt_tokens: 1200,
+          completion_tokens: 240,
+          total_tokens: 1440,
+          prompt_tokens_details: { cached_tokens: 800 },
+        },
+      })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+
+  try {
+    // 1. First request fails 400 on stream_options, automatically retries without stream_options, still captures usage
+    const r1 = await runLocalTurn({
+      bot: { id: 'local-1', name: 'Local', engine: 'local', model: 'demo-local-8b' },
+      systemPrompt: 'You are concise.',
+      historyMessages: [],
+      userPrompt: 'Explain tokens briefly.',
+      config: { baseUrl, apiKey: 'test', model: 'demo-local-8b' },
+    });
+    assert.equal(r1.text, 'Local answer.');
+    assert.equal(seenPayloads.length, 2);
+    assert.deepEqual(seenPayloads[0].stream_options, { include_usage: true });
+    assert.equal(seenPayloads[1].stream_options, undefined);
+    assert.deepEqual(r1.usage, {
+      inputTokens: 1200,
+      outputTokens: 240,
+      cacheReadTokens: 800,
+      totalTokens: 1440,
+    });
+
+    // 2. computeEntityContextUsage uses exact local_usage when present, and sliding-window estimate otherwise
+    const localBot = { id: 'local-1', kind: 'bot', name: 'Local', engine: 'local', model: 'demo-local-8b' };
+    const localModels = [{ id: 'demo-local-8b', maxModelLen: 65536 }];
+    const exactCtx = computeEntityContextUsage(localBot, {
+      localModels,
+      lastMessageUsage: r1.usage,
+      recentMessages: [{ role: 'user', text: 'hello' }],
+    });
+    assert.equal(exactCtx.source, 'local_usage');
+    assert.equal(exactCtx.used, 1440);
+    assert.equal(exactCtx.cacheReadTokens, 800);
+    assert.equal(exactCtx.windowSize, 65536);
+
+    const estCtx = computeEntityContextUsage(localBot, {
+      localModels,
+      lastMessageUsage: null,
+      recentMessages: [
+        { role: 'user', text: '请帮我总结本地模型上下文统计方案，包含中英文混排。' },
+        { role: 'bot', text: 'Sure, here is a sliding-window token estimate covering recent history.' },
+      ],
+    });
+    assert.equal(estCtx.source, 'estimated');
+    assert.ok(estCtx.used > 160);
+    assert.equal(estCtx.windowSize, 65536);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('db.mjs resolveDataDir defaults to ~/.agy-bot/data and migrates live WAL plugin DB atomically without overwriting', async () => {
+  const tmpRoot = await createTempDir('agy-bot-migrate-');
+  const prevOverride = process.env.AGY_BOT_DATA_DIR;
+  let liveWriter = null;
+  try {
+    delete process.env.AGY_BOT_DATA_DIR;
+    const fakeHome = path.join(tmpRoot, 'home');
+    const legacyDir = path.join(tmpRoot, 'legacy-plugin-data');
+    await fs.mkdir(legacyDir, { recursive: true });
+
+    // Seed a real WAL-mode SQLite DB and keep an open writer holding uncheckpointed WAL data
+    const legacySeedDb = createDatabase(legacyDir);
+    legacySeedDb.createBot({ id: 'bot_before_wal', name: 'BeforeWAL', role: 'Tester' });
+    legacySeedDb.close();
+
+    const legacyDbPath = path.join(legacyDir, 'agy-bot.db');
+    liveWriter = new DatabaseSync(legacyDbPath);
+    liveWriter.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;');
+    liveWriter
+      .prepare('INSERT INTO messages (id, thread_id, role, text, time, created_at, seq, updated_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('msg_uncheckpointed_wal', 'bot_before_wal', 'user', 'live-wal-row', '12:00', new Date().toISOString(), 999, 999);
+
+    await fs.mkdir(path.join(legacyDir, 'avatars'), { recursive: true });
+    await fs.writeFile(path.join(legacyDir, 'avatars', 'chief.png'), 'pngdata', 'utf8');
+    await fs.mkdir(path.join(legacyDir, 'uploads'), { recursive: true });
+    await fs.writeFile(path.join(legacyDir, 'uploads', 'att_1-photo.png'), 'imgdata', 'utf8');
+
+    const resolved = resolveDataDir({ homeDir: fakeHome, legacyDir });
+    assert.equal(resolved, path.join(fakeHome, '.agy-bot', 'data'));
+
+    // Companion -wal / -shm / .migrating temp files must NOT be blindly copied into targetDir
+    const targetFiles = await fs.readdir(resolved);
+    assert.ok(!targetFiles.some((f) => f.endsWith('-wal') || f.endsWith('-shm') || f.includes('.migrating.')));
+
+    // Migrated DB must contain the uncheckpointed WAL row intact
+    const migratedDb = createDatabase(resolved);
+    try {
+      assert.ok(migratedDb.getEntity('bot_before_wal'));
+      assert.ok(migratedDb.getMessages('bot_before_wal').some((m) => m.id === 'msg_uncheckpointed_wal' && m.text === 'live-wal-row'));
+    } finally {
+      migratedDb.close();
+    }
+    assert.equal(await fs.readFile(path.join(resolved, 'avatars', 'chief.png'), 'utf8'), 'pngdata');
+    assert.equal(await fs.readFile(path.join(resolved, 'uploads', 'att_1-photo.png'), 'utf8'), 'imgdata');
+
+    // Subsequent calls never overwrite existing ~/.agy-bot/data/agy-bot.db
+    liveWriter
+      .prepare('INSERT INTO messages (id, thread_id, role, text, time, created_at, seq, updated_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('msg_after_migration', 'bot_before_wal', 'user', 'should-not-overwrite', '12:01', new Date().toISOString(), 1000, 1000);
+    resolveDataDir({ homeDir: fakeHome, legacyDir });
+    const migratedDb2 = createDatabase(resolved);
+    try {
+      assert.ok(!migratedDb2.getMessages('bot_before_wal').some((m) => m.id === 'msg_after_migration'));
+    } finally {
+      migratedDb2.close();
+    }
+
+    // Explicit AGY_BOT_DATA_DIR always takes precedence
+    const explicitDir = path.join(tmpRoot, 'custom');
+    process.env.AGY_BOT_DATA_DIR = explicitDir;
+    assert.equal(resolveDataDir({ homeDir: fakeHome, legacyDir }), explicitDir);
+  } finally {
+    if (liveWriter) {
+      try {
+        liveWriter.close();
+      } catch {
+        // ignore
+      }
+    }
+    if (prevOverride === undefined) delete process.env.AGY_BOT_DATA_DIR;
+    else process.env.AGY_BOT_DATA_DIR = prevOverride;
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('db.mjs one-time upload path migration rewrites legacy sidecar_data paths to current dataDir/uploads', async () => {
+  const tmpDir = await createTempDir('agy-bot-upload-mig-');
+  const db1 = createDatabase(tmpDir);
+  try {
+    const uploadsDir = path.join(tmpDir, 'uploads');
+    await fs.mkdir(uploadsDir, { recursive: true });
+    await fs.writeFile(path.join(uploadsDir, 'att_legacy1-shot.png'), 'pngbytes', 'utf8');
+
+    db1.addMessage({
+      id: 'msg_legacy_att',
+      threadId: 'chief',
+      role: 'user',
+      text: 'look',
+      meta: {
+        attachments: [
+          {
+            id: 'att_legacy1',
+            name: 'shot.png',
+            path: '/Users/olduser/.gemini/antigravity/sidecar_data/agy-bot/client/data/uploads/att_legacy1-shot.png',
+            mimeType: 'image/png',
+            kind: 'image',
+          },
+          {
+            id: 'att_other',
+            name: 'local.png',
+            path: '/tmp/custom-other/local.png',
+            mimeType: 'image/png',
+            kind: 'image',
+          },
+        ],
+      },
+    });
+  } finally {
+    db1.close();
+  }
+
+  const rawDb = new DatabaseSync(path.join(tmpDir, 'agy-bot.db'));
+  rawDb.prepare("DELETE FROM app_settings WHERE key = 'migration_rewrite_legacy_upload_paths_v1'").run();
+  rawDb.close();
+
+  const db2 = createDatabase(tmpDir);
+  try {
+    const msgs = db2.getMessages('chief');
+    const target = msgs.find((m) => m.id === 'msg_legacy_att');
+    assert.equal(target.meta.attachments[0].path, path.join(tmpDir, 'uploads', 'att_legacy1-shot.png'));
+    assert.equal(target.meta.attachments[1].path, '/tmp/custom-other/local.png');
+    assert.equal(db2.getSetting('migration_rewrite_legacy_upload_paths_v1'), '1');
+  } finally {
+    db2.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('orchestrator.mjs isolates group ACP sessions from 1-on-1 DMs, injects group history into prompts, and routes via Chief dispatch status card', async () => {
+  // Verify streaming action tag stripping & GROUP_DELEGATE parsing first
+  assert.equal(
+    stripStreamingActionTags('Hello <<<ACTION:GROUP_DELEGATE {"tasks":[{"botId":"b1"}]'),
+    'Hello'
+  );
+  assert.equal(stripStreamingActionTags('<<<ACTION:GROUP_DELEGATE {"tasks":[]}>>>'), '');
+  assert.equal(stripStreamingActionTags('Draft <<'), 'Draft');
+  const parsedGroupAct = parseActionBlocks(
+    '<<<ACTION:GROUP_DELEGATE {"tasks":[{"botId":"bot_travel","brief":"Plan HK hotel"}]}>>>'
+  );
+  assert.equal(parsedGroupAct.visibleText, '');
+  assert.equal(parsedGroupAct.actions.length, 1);
+  assert.equal(parsedGroupAct.actions[0].type, 'GROUP_DELEGATE');
+
+  const tmpDir = await createTempDir('agy-bot-group-routing-');
+  const mockAcpBin = path.join(tmpDir, 'mock-acp-group.mjs');
+  const logFile = path.join(tmpDir, 'acp-group.jsonl');
+
+  await fs.writeFile(
+    mockAcpBin,
+    `import fs from 'node:fs';
+const logPath = ${JSON.stringify(logFile)};
+const record = (obj) => fs.appendFileSync(logPath, JSON.stringify(obj) + '\\n');
+let buf = '';
+let seq = 0;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+
+process.stdin.on('data', (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    record(msg);
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === 'session/new') {
+      seq += 1;
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'grp-sess-' + seq } });
+    } else if (msg.method === 'session/resume' || msg.method === 'session/load') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params?.sessionId } });
+    } else if (msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
+      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/prompt') {
+      const sid = msg.params?.sessionId;
+      const text = String(msg.params?.prompt?.[0]?.text || '');
+      const latest = text.split('[用户最新消息]').pop() || text;
+      let reply = 'ok:' + sid;
+      if (text.includes('[群聊调度上下文') && latest.includes('香港住哪')) {
+        reply = '<<<ACTION:GROUP_DELEGATE {"tasks":[{"botId":"bot_travel","brief":"结合航班截图和汇丰进度推荐香港高性价比安全住宿"}]}>>>';
+      } else if (text.includes('[群聊调度上下文') && latest.includes('帮我拍个板')) {
+        reply = '综合来看直接周三去周五回最稳。';
+      } else if (text.includes('你的身份：内容官')) {
+        reply = '内容官收到汇丰参考编号 ND7RQ55G，属在港线上激活通道。';
+      } else if (text.includes('你的身份：行程官')) {
+        reply = '行程官建议优先东涌福朋喜来登或诺富特东荟城，离机场近且方便次日早班机。';
+      }
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } } },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    }
+  }
+});
+`
+  );
+
+  const prevBin = process.env.AGY_BOT_ACP_BIN;
+  const prevArgs = process.env.AGY_BOT_ACP_ARGS;
+  let db = null;
+  let orch = null;
+
+  try {
+    await closeAcpClient();
+    process.env.AGY_BOT_ACP_BIN = process.execPath;
+    process.env.AGY_BOT_ACP_ARGS = JSON.stringify([mockAcpBin]);
+
+    db = createDatabase(tmpDir);
+    db.setSetting('ui_lang', 'zh');
+    db.updateBot('chief', { agyConversationId: 'dm-chief-sess' });
+    db.createBot({
+      id: 'bot_content',
+      name: '内容官',
+      role: '自媒体内容推荐',
+      keywords: '内容官, 自媒体, 推特',
+      engine: 'acp',
+      model: 'gemini-4-hydrogen-high',
+      agyConversationId: 'dm-content-sess',
+    });
+    db.createBot({
+      id: 'bot_travel',
+      name: '行程官',
+      role: '负责日程管理',
+      keywords: '行程官, 机票, 酒店, 住宿',
+      engine: 'acp',
+      model: 'gemini-4-hydrogen-high',
+      agyConversationId: 'dm-travel-sess',
+    });
+    // Reproduce exact member ordering where 内容官 is listed BEFORE Chief and 行程官
+    const grp = db.createGroup({
+      id: 'grp_hk',
+      name: '香港之行',
+      members: ['bot_content', 'chief', 'bot_travel'],
+    });
+
+    const sseEvents = [];
+    orch = createOrchestrator({
+      db,
+      dataDir: tmpDir,
+      sseHub: { broadcast: (event, data) => sseEvents.push({ event, data }) },
+      mockEngine: false,
+    });
+
+    const waitForRunDone = async (runId) => {
+      for (let i = 0; i < 150; i += 1) {
+        if (sseEvents.some((e) => e.event === 'run_status' && e.data?.runId === runId && e.data?.status === 'done')) {
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      throw new Error(`Timed out waiting for run ${runId}`);
+    };
+
+    // 1. Explicit @内容官: only 内容官 replies, using an isolated group session (NOT dm-content-sess)
+    const r1 = orch.handleUserMessage(grp.id, '@内容官 汇丰参考编号 ND7RQ55G 怎么激活？', { lang: 'zh' });
+    await waitForRunDone(r1.runId);
+
+    const msgsAfter1 = db.getMessages(grp.id);
+    const botMsgs1 = msgsAfter1.filter((m) => m.role === 'bot');
+    assert.equal(botMsgs1.length, 1);
+    assert.equal(botMsgs1[0].senderId, 'bot_content');
+    assert.equal(db.getEntity('bot_content').agyConversationId, 'dm-content-sess');
+    const contentGrpSess = db.getGroupBotConversationId(grp.id, 'bot_content');
+    assert.ok(contentGrpSess && contentGrpSess !== 'dm-content-sess');
+
+    // 2. Unmentioned message: Chief evaluates & delegates to 行程官 via routing_trace card ONLY (no duplicate Chief text, no 内容官!)
+    const r2 = orch.handleUserMessage(grp.id, '我在香港住哪比较合适，性价比高的，安全的。', { lang: 'zh' });
+    await waitForRunDone(r2.runId);
+
+    const msgsAfter2 = db.getMessages(grp.id).slice(msgsAfter1.length);
+    const botMsgs2 = msgsAfter2.filter((m) => m.role === 'bot');
+    assert.equal(botMsgs2.length, 2, 'Should emit exactly 1 routing_trace card + 1 specialist reply');
+    assert.equal(botMsgs2[0].type, 'routing_trace');
+    assert.equal(botMsgs2[0].senderId, 'chief');
+    assert.equal(botMsgs2[0].meta?.summaryTitle, '已派发给 行程官');
+    assert.equal(botMsgs2[0].meta?.steps?.every((s) => s.done), true);
+    assert.equal(botMsgs2[1].type, 'text');
+    assert.equal(botMsgs2[1].senderId, 'bot_travel');
+    assert.match(botMsgs2[1].text, /行程官建议/);
+
+    // Verify zero Chief prose message and zero 内容官 message on Turn 2
+    assert.equal(botMsgs2.some((m) => m.senderId === 'chief' && m.type === 'text'), false);
+    assert.equal(botMsgs2.some((m) => m.senderId === 'bot_content'), false);
+
+    // Verify all 1-on-1 DM sessions remain strictly untouched while group sessions are stored separately
+    assert.equal(db.getEntity('chief').agyConversationId, 'dm-chief-sess');
+    assert.equal(db.getEntity('bot_travel').agyConversationId, 'dm-travel-sess');
+    assert.ok(db.getGroupBotConversationId(grp.id, 'chief') && db.getGroupBotConversationId(grp.id, 'chief') !== 'dm-chief-sess');
+    assert.ok(db.getGroupBotConversationId(grp.id, 'bot_travel') && db.getGroupBotConversationId(grp.id, 'bot_travel') !== 'dm-travel-sess');
+
+    // Verify ACP session/prompt payloads actually carried group history (including earlier @内容官 ND7RQ55G)
+    const rawLog = (await fs.readFile(logFile, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    const prompts = rawLog.filter((m) => m.method === 'session/prompt').map((m) => String(m.params?.prompt?.[0]?.text || ''));
+    const chiefRouterPrompt = prompts.find((p) => p.includes('[群聊调度上下文') && p.includes('香港住哪'));
+    const travelPrompt = prompts.find((p) => p.includes('你的身份：行程官'));
+    assert.ok(chiefRouterPrompt && chiefRouterPrompt.includes('ND7RQ55G'), 'Chief router must see earlier @内容官 group message');
+    assert.ok(travelPrompt && travelPrompt.includes('ND7RQ55G'), 'Delegated 行程官 must see earlier group history');
+    assert.ok(travelPrompt && travelPrompt.includes('首席派单要求：结合航班截图和汇丰进度推荐香港高性价比安全住宿'));
+
+    // Verify raw <<<ACTION:GROUP_DELEGATE>>> was never leaked into run_status partialText
+    const leakedStatus = sseEvents.some(
+      (e) => e.event === 'run_status' && String(e.data?.partialText || '').includes('<<<ACTION:')
+    );
+    assert.equal(leakedStatus, false);
+
+    // 3. Unmentioned executive question: Chief answers directly with ZERO extra specialist dragged in
+    const countBefore3 = db.getMessages(grp.id).length;
+    const r3 = orch.handleUserMessage(grp.id, '整体你帮我拍个板吧', { lang: 'zh' });
+    await waitForRunDone(r3.runId);
+    const botMsgs3 = db.getMessages(grp.id).slice(countBefore3).filter((m) => m.role === 'bot');
+    assert.equal(botMsgs3.length, 1);
+    assert.equal(botMsgs3[0].senderId, 'chief');
+    assert.equal(botMsgs3[0].type, 'text');
+    assert.match(botMsgs3[0].text, /周三去周五回/);
+
+    // 4. Clearing group thread clears isolated group_bot_sessions without touching 1-on-1 DM sessions
+    orch.clearThread(grp.id);
+    assert.equal(db.getGroupBotConversationId(grp.id, 'chief'), null);
+    assert.equal(db.getGroupBotConversationId(grp.id, 'bot_travel'), null);
+    assert.equal(db.getEntity('chief').agyConversationId, 'dm-chief-sess');
+    assert.equal(db.getEntity('bot_travel').agyConversationId, 'dm-travel-sess');
+
+    // 5. Group without Chief picks ONLY the single best-matched specialist (never 2 overlapping replies)
+    const noChiefGrp = db.createGroup({
+      id: 'grp_no_chief',
+      name: '专员群',
+      members: ['bot_content', 'bot_travel'],
+    });
+    const r4 = orch.handleUserMessage(noChiefGrp.id, '帮我选一家香港酒店', { lang: 'zh' });
+    await waitForRunDone(r4.runId);
+    const noChiefBotMsgs = db.getMessages(noChiefGrp.id).filter((m) => m.role === 'bot');
+    assert.equal(noChiefBotMsgs.length, 1);
+    assert.equal(noChiefBotMsgs[0].senderId, 'bot_travel');
+  } finally {
+    await orch?.shutdown?.();
+    await closeAcpClient();
+    try { db?.close?.(); } catch {}
+    if (prevBin === undefined) delete process.env.AGY_BOT_ACP_BIN;
+    else process.env.AGY_BOT_ACP_BIN = prevBin;
+    if (prevArgs === undefined) delete process.env.AGY_BOT_ACP_ARGS;
+    else process.env.AGY_BOT_ACP_ARGS = prevArgs;
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('permission-grants.mjs extracts fail-closed signatures and picks Sidecar-authoritative options', () => {
+  // Safe plugin CLI commands
+  const gcal = extractPermissionSignature({
+    name: 'run_command',
+    kind: 'execute',
+    rawInput: { CommandLine: 'gcalendar events list --from 2026-12-08' },
+  });
+  assert.equal(gcal.grantable, true);
+  assert.equal(gcal.signature, 'cmd:gcalendar');
+  assert.equal(gcal.displayLabel, 'gcalendar');
+  assert.equal(gcal.matchKind, 'cmd');
+
+  const gmailEnv = extractPermissionSignature({
+    name: 'run_command',
+    rawInput: { CommandLine: 'AGY_ACCOUNT=work gmail search "from:foo subject:(a OR b)"' },
+  });
+  assert.equal(gmailEnv.grantable, true);
+  assert.equal(gmailEnv.signature, 'cmd:gmail');
+
+  const safeQuoted = extractPermissionSignature({
+    name: 'run_command',
+    rawInput: { CommandLine: 'gcalendar mutate create --description "Line 1\\nLine 2" --title "A && B" --note "Cost: \\$50"' },
+  });
+  assert.equal(safeQuoted.grantable, true);
+  assert.equal(safeQuoted.signature, 'cmd:gcalendar');
+
+  const absPath = extractPermissionSignature({
+    name: 'run_command',
+    rawInput: { CommandLine: '/opt/homebrew/bin/gcalendar list' },
+  });
+  assert.equal(absPath.grantable, true);
+  assert.equal(absPath.signature, 'cmd_path:/opt/homebrew/bin/gcalendar');
+
+  // Multi-purpose CLI subcommand scoping
+  const ghPr = extractPermissionSignature({
+    name: 'run_command',
+    rawInput: { CommandLine: 'gh pr view 12' },
+  });
+  assert.equal(ghPr.grantable, true);
+  assert.equal(ghPr.signature, 'cmd:gh:pr');
+  assert.equal(ghPr.displayLabel, 'gh pr');
+
+  assert.equal(
+    extractPermissionSignature({ name: 'run_command', rawInput: { CommandLine: 'gh --version' } }).grantable,
+    false
+  );
+
+  // Fail-closed compound / injection / unsafe env / disallowed binary rejections
+  const unsafeCmds = [
+    'gcalendar list && rm -rf /',
+    'gcalendar list || true',
+    'gcalendar list; whoami',
+    'gmail list | cat',
+    'gcalendar list > /tmp/out',
+    'gcalendar list < /etc/passwd',
+    'gcalendar list\nrm -rf /',
+    '$SHELL -c "rm -rf /"',
+    "gcalendar $'\\x3b'id",
+    'gcalendar "`id`"',
+    'gcalendar "$(id)"',
+    'gcalendar "${IFS}"',
+    'gcalendar\\;rm',
+    '"PATH=/tmp" gcalendar',
+    'PATH=/tmp gcalendar list',
+    'NODE_OPTIONS=--require=/tmp/evil.js gcalendar list',
+    'bash -c "gcalendar list"',
+    '/bin/bash -c "gcalendar list"',
+    'python3 -c "import os"',
+    'find . -exec rm {} +',
+    'cp a b',
+    'open /Applications/Calculator.app',
+    'rm -rf /tmp/test',
+    'sudo gcalendar list',
+    'agy plugin install evil',
+    './gcalendar list',
+    '/opt/homebrew/bin/gcalendar/ list',
+    'gcalendar "unclosed',
+  ];
+  for (const cmd of unsafeCmds) {
+    const res = extractPermissionSignature({ name: 'run_command', rawInput: { CommandLine: cmd } });
+    assert.equal(res.grantable, false, `Expected command to be rejected: ${cmd}`);
+  }
+  assert.equal(tokenizeSimpleCommand('gcalendar\x00list').ok, false);
+
+  // MCP tool
+  const mcp = extractPermissionSignature({
+    name: 'call_mcp_tool',
+    rawInput: { ServerName: 'google-calendar', ToolName: 'create_event' },
+  });
+  assert.equal(mcp.grantable, true);
+  assert.equal(mcp.signature, 'mcp:google-calendar/create_event');
+
+  // Read-only safe tool allowlist vs mutating/unknown tool rejection
+  const readTool = extractPermissionSignature({ name: 'read_file', kind: 'read', rawInput: { Path: '/tmp/a.txt' } });
+  assert.equal(readTool.grantable, true);
+  assert.equal(readTool.signature, 'tool:read_file');
+
+  assert.equal(
+    extractPermissionSignature({ name: 'write_file', kind: 'edit', rawInput: { Path: '~/.zshrc' } }).grantable,
+    false
+  );
+  assert.equal(
+    extractPermissionSignature({ name: 'execute_command', kind: 'other', rawInput: { cmd: 'rm -rf /' } }).grantable,
+    false
+  );
+
+  // Option selection: allow_once preferred over allow_always for Sidecar revocability
+  const opts = [
+    { optionId: 'allow_always', name: 'Always', kind: 'allow_always' },
+    { optionId: 'allow_once', name: 'Once', kind: 'allow_once' },
+    { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+  ];
+  assert.equal(pickAllowOption(opts)?.optionId, 'allow_once');
+  assert.equal(pickOnceEquivalentOption(opts, 'allow_always'), 'allow_once');
+  assert.equal(isAlwaysAllowOption(opts, 'allow_always'), true);
+  assert.equal(isRejectOption(opts, 'reject_once'), true);
+  assert.equal(pickAllowOption([])?.optionId, 'allow_once');
+  assert.equal(pickAllowOption([{ optionId: 'reject_once', kind: 'reject_once' }]), null);
+});
+
+test('db.mjs permission_grants CRUD preserves id/hitCount on conflict, respects scope, and cleans up on deleteBot', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-bot-grants-db-'));
+  const db = createDatabase(tmpDir);
+  try {
+    const g1 = db.upsertPermissionGrant({
+      signature: 'cmd:gcalendar',
+      scope: 'global',
+      scopeId: '',
+      toolName: 'run_command',
+      displayLabel: 'gcalendar',
+      matchKind: 'cmd',
+      sampleDetail: 'gcalendar events list',
+    });
+    assert.ok(g1.id.startsWith('grant_'));
+    assert.equal(g1.hitCount, 0);
+
+    assert.equal(db.touchPermissionGrantHit(g1.id), true);
+    const g1Updated = db.upsertPermissionGrant({
+      signature: 'cmd:gcalendar',
+      scope: 'global',
+      scopeId: '',
+      toolName: 'run_command',
+      displayLabel: 'gcalendar',
+      matchKind: 'cmd',
+      sampleDetail: 'gcalendar mutate create',
+    });
+    assert.equal(g1Updated.id, g1.id);
+    assert.equal(g1Updated.hitCount, 1);
+    assert.equal(g1Updated.sampleDetail, 'gcalendar mutate create');
+
+    // Empty threadId matches global cleanly; thread-scoped overrides global for matching thread
+    assert.equal(db.findMatchingPermissionGrant('cmd:gcalendar', '')?.id, g1.id);
+    const bot = db.createBot({ id: 'bot_scoped', name: 'Scoped', role: 'Tester' });
+    const gThread = db.upsertPermissionGrant({
+      signature: 'cmd:gcalendar',
+      scope: 'thread',
+      scopeId: bot.id,
+      toolName: 'run_command',
+      displayLabel: 'gcalendar',
+      matchKind: 'cmd',
+      sampleDetail: 'gcalendar thread',
+    });
+    assert.equal(db.findMatchingPermissionGrant('cmd:gcalendar', bot.id)?.id, gThread.id);
+    assert.equal(db.findMatchingPermissionGrant('cmd:gcalendar', 'chief')?.id, g1.id);
+
+    // Deleting bot removes thread-scoped grants but keeps global grants
+    assert.equal(db.deleteBot(bot.id), true);
+    assert.equal(db.getPermissionGrant(gThread.id), null);
+    assert.ok(db.getPermissionGrant(g1.id));
+
+    assert.equal(db.deletePermissionGrant(g1.id), true);
+    assert.equal(db.deletePermissionGrant(g1.id), false);
+
+    db.upsertPermissionGrant({ signature: 'cmd:gmail', displayLabel: 'gmail' });
+    assert.equal(db.clearPermissionGrants(), 1);
+    assert.deepEqual(db.listPermissionGrants(), []);
+  } finally {
+    db.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('prompts.mjs avoids formulaic conclusion-first templates across all prompt builders', () => {
+  const forbidden = /结论先行|先给结论|conclusions first/i;
+  const spec = { id: 'spec1', kind: 'bot', name: 'Spec', role: 'Analyst', sandbox: true };
+  const grp = { id: 'grp1', kind: 'group', name: 'Team', role: 'Collab', members: ['chief', 'spec1'] };
+
+  for (const lang of ['en', 'zh']) {
+    const chiefPrompt = buildChiefSystemPrompt([spec], lang, INITIAL_BOTS[0]);
+    const specPrompt = buildSpecialistSystemPrompt(spec, lang);
+    const groupChiefPrompt = buildGroupSystemPrompt(grp, INITIAL_BOTS[0], [], lang, {
+      mode: 'chief_router',
+      members: [INITIAL_BOTS[0], spec],
+    });
+    const groupSpecPrompt = buildGroupSystemPrompt(grp, spec, [], lang, {
+      mode: 'responder',
+      members: [INITIAL_BOTS[0], spec],
+    });
+    assert.doesNotMatch(chiefPrompt, forbidden);
+    assert.doesNotMatch(specPrompt, forbidden);
+    assert.doesNotMatch(groupChiefPrompt, forbidden);
+    assert.doesNotMatch(groupSpecPrompt, forbidden);
+  }
+  assert.doesNotMatch(INITIAL_BOTS[0].tone, forbidden);
+  assert.equal(INITIAL_BOTS[0].model, 'gemini-4-neon-medium');
+});
+
+test('db.mjs one-time tone migration strips legacy boilerplate while preserving custom rules and bot models', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-bot-tone-mig-'));
+  const db1 = createDatabase(tmpDir);
+  db1.close();
+
+  const dbPath = path.join(tmpDir, 'agy-bot.db');
+  const rawDb = new DatabaseSync(dbPath);
+  rawDb.prepare("DELETE FROM app_settings WHERE key = 'migration_strip_legacy_bluf_tone_v1'").run();
+  rawDb.prepare("UPDATE bots SET model = ?, tone = ?, agy_conversation_id = ? WHERE id = 'chief'").run(
+    'gemini-4-neon-xhigh',
+    'Direct, practical, conclusions first, no fluff.\nCustom Chief Rule',
+    'conv_chief_legacy'
+  );
+  rawDb.close();
+
+  const db2 = createDatabase(tmpDir);
+  try {
+    const customSpec = db2.createBot({
+      id: 'spec_legacy',
+      name: '内容官',
+      role: 'Content',
+      model: 'gemini-pro-orchestrator-neon',
+      tone: '结论先行，聚焦事实与可执行建议。\n保留我的自定义规则',
+      agyConversationId: 'conv_spec_legacy',
+    });
+    db2.setGroupBotConversationId('grp_1', customSpec.id, 'conv_grp_legacy');
+    db2.addMessage({ threadId: 'chief', role: 'user', text: 'keep me' });
+  } finally {
+    db2.close();
+  }
+
+  // Re-clear migration flag once to test migrating spec_legacy alongside chief
+  const rawDb2 = new DatabaseSync(dbPath);
+  rawDb2.prepare("DELETE FROM app_settings WHERE key = 'migration_strip_legacy_bluf_tone_v1'").run();
+  rawDb2.close();
+
+  const db3 = createDatabase(tmpDir);
+  try {
+    const chief = db3.getEntity('chief');
+    assert.equal(chief.model, 'gemini-4-neon-xhigh');
+    assert.equal(chief.tone, 'Clear, practical, and natural.\nCustom Chief Rule');
+    assert.equal(chief.agyConversationId, null);
+    assert.ok(db3.getMessages('chief').some((m) => m.text === 'keep me'));
+
+    const spec = db3.getEntity('spec_legacy');
+    assert.equal(spec.model, 'gemini-pro-orchestrator-neon');
+    assert.equal(spec.tone, '清晰自然，聚焦事实与实用建议。\n保留我的自定义规则');
+    assert.equal(spec.agyConversationId, null);
+    assert.equal(db3.getGroupBotConversationId('grp_1', 'spec_legacy'), null);
+    assert.equal(db3.getSetting('migration_strip_legacy_bluf_tone_v1'), '1');
+
+    // Subsequent manual user edits must NOT be touched once migration flag is set
+    db3.updateBot('spec_legacy', { tone: '结论先行，聚焦事实与可执行建议。' });
+  } finally {
+    db3.close();
+  }
+
+  const db4 = createDatabase(tmpDir);
+  try {
+    assert.equal(db4.getEntity('spec_legacy').tone, '结论先行，聚焦事实与可执行建议。');
+  } finally {
+    db4.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });

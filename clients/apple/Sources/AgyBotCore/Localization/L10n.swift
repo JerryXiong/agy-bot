@@ -1,0 +1,996 @@
+import Foundation
+
+public enum AppLanguage: String, Codable, CaseIterable, Sendable {
+    case system
+    case en
+    case zh
+
+    public var resolvedCode: String {
+        switch self {
+        case .en: return "en"
+        case .zh: return "zh"
+        case .system:
+            let preferred = Locale.preferredLanguages.first?.lowercased() ?? "en"
+            return preferred.hasPrefix("zh") ? "zh" : "en"
+        }
+    }
+}
+
+public enum SpeechLocale: String, Codable, CaseIterable, Sendable, Identifiable {
+    case auto
+    case zhCN = "zh-CN"
+    case enUS = "en-US"
+    case zhHK = "zh-HK"
+    case zhTW = "zh-TW"
+    case jaJP = "ja-JP"
+
+    public var id: String { rawValue }
+
+    public func resolvedLocaleIdentifier(
+        uiLanguage: AppLanguage,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        switch self {
+        case .auto:
+            if uiLanguage.resolvedCode == "zh" {
+                return "zh-CN"
+            }
+            if preferredLanguages.contains(where: { $0.lowercased().hasPrefix("zh") }) {
+                return "zh-CN"
+            }
+            return "en-US"
+        case .zhCN, .enUS, .zhHK, .zhTW, .jaJP:
+            return rawValue
+        }
+    }
+
+    public func shortBadge(
+        uiLanguage: AppLanguage,
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        switch resolvedLocaleIdentifier(uiLanguage: uiLanguage, preferredLanguages: preferredLanguages) {
+        case "zh-CN": return "中"
+        case "zh-HK": return "粵"
+        case "zh-TW": return "繁"
+        case "ja-JP": return "日"
+        default: return "EN"
+        }
+    }
+
+    public var nativeDisplayName: String {
+        switch self {
+        case .auto: return "Auto"
+        case .zhCN: return "简体中文 (zh-CN)"
+        case .enUS: return "English (en-US)"
+        case .zhHK: return "粵語 (zh-HK)"
+        case .zhTW: return "繁體中文 (zh-TW)"
+        case .jaJP: return "日本語 (ja-JP)"
+        }
+    }
+}
+
+public enum AppAppearance: String, Codable, CaseIterable, Sendable {
+    case system
+    case light
+    case dark
+}
+
+public enum FontSizeLevel: String, Codable, CaseIterable, Sendable {
+    case compact
+    case standard
+    case comfortable
+    case large
+
+    public var bodySize: Double {
+        switch self {
+        case .compact: return 12.5
+        case .standard: return 13.5
+        case .comfortable: return 15.0
+        case .large: return 16.5
+        }
+    }
+
+    public var codeSize: Double {
+        switch self {
+        case .compact: return 11.2
+        case .standard: return 12.2
+        case .comfortable: return 13.2
+        case .large: return 14.4
+        }
+    }
+
+    public var scaleFactor: Double {
+        bodySize / 13.5
+    }
+
+    public func stepped(by delta: Int) -> FontSizeLevel {
+        let all = Self.allCases
+        guard let idx = all.firstIndex(of: self) else { return self }
+        let next = max(0, min(all.count - 1, idx + delta))
+        return all[next]
+    }
+}
+
+public enum HotkeyPreset: String, Codable, CaseIterable, Sendable {
+    case optionSpace
+    case commandShiftA
+    case disabled
+}
+
+public enum L10nKey: String, CaseIterable, Sendable {
+    case appName
+    case statusLive
+    case statusConnecting
+    case statusReconnecting
+    case statusOffline
+    case statusAuthRequired
+    case searchPlaceholder
+    case newBotOrGroup
+    case settings
+    case inspector
+    case close
+    case cancel
+    case save
+    case delete
+    case confirm
+    case copy
+    case copied
+    case stop
+    case send
+    case attachFiles
+    case loadOlderMessages
+    case loadingOlder
+    case noMessagesYet
+    case composerChiefPlaceholder
+    case composerGroupPlaceholder
+    case composerBotPlaceholder
+    case quickSwitchModel
+    case acpCloudModels
+    case localOpenAIModels
+    case noLocalModels
+    case thinkingTitle
+    case thinkingLive
+    case toolRunning
+    case stepsCount
+    case permissionTitle
+    case permissionDetails
+    case permissionApprove
+    case permissionAlwaysAllow
+    case permissionWillRemember
+    case permissionReject
+    case settingsAutoGrants
+    case permGrantsEmpty
+    case permGrantsUnsupported
+    case permGrantsClearAll
+    case permGrantRevoke
+    case permGrantHits
+    case permGrantScopeGlobal
+    case permGrantScopeThread
+    case permGrantRevokedToast
+    case permGrantsClearedToast
+    case createTitle
+    case createTabBot
+    case createTabGroup
+    case fieldName
+    case fieldRole
+    case fieldTone
+    case fieldEngine
+    case fieldModel
+    case fieldKeywords
+    case fieldSandbox
+    case fieldDescription
+    case fieldMembers
+    case engineAcp
+    case engineLocal
+    case createBotBtn
+    case createGroupBtn
+    case inspectorProfile
+    case inspectorSession
+    case inspectorHistory
+    case inspectorDanger
+    case sessionUnbound
+    case resetSession
+    case clearHistory
+    case deleteEntity
+    case pinToTop
+    case unpin
+    case serverProfiles
+    case addServer
+    case switchServer
+    case connectLocalTitle
+    case connectTitle
+    case connectSubtitle
+    case connectTabUri
+    case connectTabCode
+    case connectTabToken
+    case connectTabLocal
+    case fieldPairingUri
+    case fieldServerUrl
+    case fieldPairingCode
+    case fieldDeviceName
+    case fieldAccessToken
+    case fieldProfileName
+    case pairAndConnect
+    case connectNow
+    case probingLocal
+    case authRevokedNotice
+    case menuOpenChief
+    case menuRunningCount
+    case menuUnreadCount
+    case menuQuit
+    case settingsConnections
+    case settingsAppearance
+    case settingsShortcuts
+    case settingsNotifications
+    case settingsCache
+    case appearanceLabel
+    case appearanceSystem
+    case appearanceLight
+    case appearanceDark
+    case languageLabel
+    case languageSystem
+    case hotkeyLabel
+    case hotkeyOptionSpace
+    case hotkeyCmdShiftA
+    case hotkeyDisabled
+    case hotkeyHint
+    case notifEnable
+    case notifSound
+    case notifDockBadge
+    case clearLocalCache
+    case cacheCleared
+    case rosterThinking
+    case rosterTool
+    case rosterReplying
+    case rosterPermWaiting
+    case dropFilesHint
+    case imagePreviewTitle
+    case revealInFinder
+    case copyPath
+    case fontSizeLabel
+    case fontSizeCompact
+    case fontSizeStandard
+    case fontSizeComfortable
+    case fontSizeLarge
+    case toggleThemeTooltip
+    case fontSizeTooltip
+    case slashCommandsHint
+    case cmdNewSessionTitle
+    case cmdNewSessionDesc
+    case cmdResetTitle
+    case cmdResetDesc
+    case cmdStopTitle
+    case cmdStopDesc
+    case newSessionStartedToast
+    case threadClearedToast
+    case runStoppedToast
+    case noActiveRunToast
+    case queueMessage
+    case sendImmediately
+    case queueMessageTooltip
+    case sendImmediatelyTooltip
+    case queuedMessagesHeader
+    case removeQueuedTooltip
+    case interruptedAndSentToast
+    case promotedQueuedToast
+    case acpConnected
+    case acpStandby
+    case acpProxyIssue
+    case acpUnavailable
+    case acpDiagTitle
+    case acpDiagProcess
+    case acpDiagSessions
+    case acpDiagProxy
+    case acpDiagBinary
+    case acpDiagSidecarMode
+    case acpModeManaged
+    case acpModePlugin
+    case acpModeRemote
+    case acpRefreshStatus
+    case acpRestartSidecar
+    case sessionsHistory
+    case newSessionAction
+    case activeSessionBadge
+    case untitledSession
+    case noArchivedSessions
+    case sessionSwitchedToast
+    case sessionDeletedToast
+    case contextUsageTitle
+    case contextUsedLabel
+    case contextWindowLabel
+    case contextCacheLabel
+    case contextSessionIdLabel
+    case contextStartNewBtn
+    case startingManagedSidecar
+    case contextEstimatedTag
+    case engineBadgeBuiltIn
+    case engineBadgePlugin
+    case engineBadgeRemote
+    case legacyPluginBanner
+    case incompatibleHostError
+    case recheckPluginBtn
+    case voiceInputTooltip
+    case voiceListeningHint
+    case voiceStopTooltip
+    case voicePermissionDenied
+    case voiceNoMicrophoneDevice
+    case settingsPairing
+    case settingsModels
+    case settingsServers
+    case settingsGeneral
+    case settingsAbout
+    case openWebConsole
+    case fontSizePreviewText
+    case fontSizeShortcutHint
+    case pairingPairAnotherDevice
+    case pairingHostTitle
+    case pairingHostSubtitle
+    case pairingTailscaleReady
+    case pairingLoopbackOnly
+    case pairingTailscaleCommandHint
+    case pairingEndpointLabel
+    case pairingDeviceLabel
+    case pairingDevicePlaceholder
+    case pairingGenerateBtn
+    case pairingRegenerateBtn
+    case pairingCopyCode
+    case pairingCopyUri
+    case pairingExpiresIn
+    case pairingExpired
+    case pairingDevicesTitle
+    case pairingNoDevices
+    case pairingRevokeBtn
+    case pairingRevokedToast
+    case pairingNewDeviceToast
+    case pairingRemoteOnlyHint
+    case pairingNotConnectedHint
+    case pairingLocalhostWarning
+    case aboutSubtitle
+    case aboutAppVersion
+    case aboutBuildTime
+    case aboutEngineVersion
+    case aboutEngineMode
+    case aboutProtocolVersion
+    case aboutAcpCli
+    case aboutArchitecture
+    case aboutCopyDiagnostics
+    case aboutDiagnosticsCopied
+    case modelsAcpTitle
+    case modelsAcpSubtitle
+    case modelsAcpConnected
+    case modelsAcpReady
+    case modelsAcpUnavailable
+    case modelsAcpModelsCount
+    case modelsProxyModeLabel
+    case modelsProxyAuto
+    case modelsProxyDirect
+    case modelsProxyCustom
+    case modelsProxyUrlLabel
+    case modelsProxySaveBtn
+    case modelsProxySavedToast
+    case modelsOpenAiTitle
+    case modelsOpenAiSubtitle
+    case modelsOpenAiConnected
+    case modelsOpenAiDisconnected
+    case modelsPresetLabel
+    case modelsBaseUrlLabel
+    case modelsBaseUrlPlaceholder
+    case modelsApiKeyLabel
+    case modelsApiKeyPlaceholder
+    case modelsApiKeySavedBadge
+    case modelsClearApiKey
+    case modelsSaveAndTestBtn
+    case modelsDiscoveredTitle
+    case modelsEndpointUnreachable
+    case modelsLocalConnectedToast
+    case modelsOfflineHint
+    case modelsGroupsTitle
+    case modelsAddGroupBtn
+    case modelsGroupNameLabel
+    case modelsGroupNamePlaceholder
+    case modelsManualModelsLabel
+    case modelsManualModelsPlaceholder
+    case modelsGroupDeletedToast
+    case modelsEditGroupTitle
+    case modelsNewGroupTitle
+    case modelsSelectModelPlaceholder
+    case modelsCustomModelIdToggle
+    case modelsConfigureGroupsBtn
+    case acpDiagEndpoint
+    case settingsVoiceInput
+    case voiceLocaleLabel
+    case voiceLocaleAuto
+    case voiceLocaleHint
+    case voiceLocaleSwitchTooltip
+    case voiceLocaleUnavailable
+    case acpDiscoveredModels
+}
+
+public enum L10n {
+    public static let en: [L10nKey: String] = [
+        .appName: "Agy Bot",
+        .statusLive: "Live",
+        .statusConnecting: "Connecting...",
+        .statusReconnecting: "Reconnecting...",
+        .statusOffline: "Offline",
+        .statusAuthRequired: "Pairing Needed",
+        .searchPlaceholder: "Search Chief, bots, groups...",
+        .newBotOrGroup: "New Bot or Group",
+        .settings: "Settings",
+        .inspector: "Inspector",
+        .close: "Close",
+        .cancel: "Cancel",
+        .save: "Save",
+        .delete: "Delete",
+        .confirm: "Confirm",
+        .copy: "Copy",
+        .copied: "Copied",
+        .stop: "Stop",
+        .send: "Send",
+        .attachFiles: "Attach files or images",
+        .loadOlderMessages: "Load older messages",
+        .loadingOlder: "Loading older...",
+        .noMessagesYet: "Start a conversation with {name}.",
+        .composerChiefPlaceholder: "Message Chief or delegate a task...",
+        .composerGroupPlaceholder: "Message {name} (type @ to mention a bot)...",
+        .composerBotPlaceholder: "Message {name}...",
+        .quickSwitchModel: "Switch Model",
+        .acpCloudModels: "Official Antigravity ACP",
+        .localOpenAIModels: "Local OpenAI-Compatible",
+        .noLocalModels: "No local models detected",
+        .thinkingTitle: "Reasoning & Tool Calls",
+        .thinkingLive: "Thinking...",
+        .toolRunning: "Running tools...",
+        .stepsCount: "{n} tools",
+        .permissionTitle: "Tool Permission Required",
+        .permissionDetails: "Parameters",
+        .permissionApprove: "Allow",
+        .permissionAlwaysAllow: "Always Allow {tool}",
+        .permissionWillRemember: "Will remember: {tool}",
+        .permissionReject: "Reject",
+        .settingsAutoGrants: "Auto-Approved Tools",
+        .permGrantsEmpty: "No tools have been set to Always Allow yet.",
+        .permGrantsUnsupported: "Connected Sidecar version does not support persistent tool grants.",
+        .permGrantsClearAll: "Clear All Grants",
+        .permGrantRevoke: "Revoke",
+        .permGrantHits: "{n} auto-approved",
+        .permGrantScopeGlobal: "Global",
+        .permGrantScopeThread: "Thread",
+        .permGrantRevokedToast: "Tool auto-grant revoked",
+        .permGrantsClearedToast: "All tool auto-grants cleared",
+        .createTitle: "Create Bot or Group",
+        .createTabBot: "Specialist Bot",
+        .createTabGroup: "Group Chat",
+        .fieldName: "Name",
+        .fieldRole: "Role / Domain",
+        .fieldTone: "Persona & Guidelines",
+        .fieldEngine: "Execution Engine",
+        .fieldModel: "Model",
+        .fieldKeywords: "Routing Keywords",
+        .fieldSandbox: "Sandbox Isolation",
+        .fieldDescription: "Description",
+        .fieldMembers: "Members",
+        .engineAcp: "Official ACP (Cloud)",
+        .engineLocal: "Local OpenAI API",
+        .createBotBtn: "Create Specialist",
+        .createGroupBtn: "Create Group",
+        .inspectorProfile: "Profile & Routing",
+        .inspectorSession: "ACP Session",
+        .inspectorHistory: "Conversation History",
+        .inspectorDanger: "Danger Zone",
+        .sessionUnbound: "Not bound yet",
+        .resetSession: "Reset Session",
+        .clearHistory: "Clear History",
+        .deleteEntity: "Delete",
+        .pinToTop: "Pin to Top",
+        .unpin: "Unpin",
+        .serverProfiles: "Servers",
+        .addServer: "Add / Pair Server...",
+        .switchServer: "Switch Server",
+        .connectLocalTitle: "Local Host (127.0.0.1:8790)",
+        .connectTitle: "Connect to Agy Bot Host",
+        .connectSubtitle: "Auto-detects localhost:8790 on your Mac, or pair remotely over Tailscale HTTPS.",
+        .connectTabUri: "Pairing URI",
+        .connectTabCode: "Pairing Code",
+        .connectTabToken: "Token",
+        .connectTabLocal: "Localhost",
+        .fieldPairingUri: "Paste agybot://pair URI",
+        .fieldServerUrl: "Server URL",
+        .fieldPairingCode: "12-Character Pairing Code",
+        .fieldDeviceName: "This Mac Name",
+        .fieldAccessToken: "Access Token (agy_tok_...)",
+        .fieldProfileName: "Display Name",
+        .pairAndConnect: "Pair & Connect",
+        .connectNow: "Connect",
+        .probingLocal: "Checking local Agy Bot sidecar...",
+        .authRevokedNotice: "Device token was revoked or remote host requires pairing.",
+        .menuOpenChief: "Open Agy Bot",
+        .menuRunningCount: "{n} running",
+        .menuUnreadCount: "{n} unread",
+        .menuQuit: "Quit Agy Bot",
+        .settingsConnections: "Connections",
+        .settingsAppearance: "Appearance",
+        .settingsShortcuts: "Shortcuts",
+        .settingsNotifications: "Notifications",
+        .settingsCache: "Cache",
+        .appearanceLabel: "Theme",
+        .appearanceSystem: "System",
+        .appearanceLight: "Light",
+        .appearanceDark: "Dark",
+        .languageLabel: "Language",
+        .languageSystem: "Follow System",
+        .hotkeyLabel: "Global Summon Shortcut",
+        .hotkeyOptionSpace: "Option + Space (⌥Space)",
+        .hotkeyCmdShiftA: "Command + Shift + A (⌘⇧A)",
+        .hotkeyDisabled: "Disabled",
+        .hotkeyHint: "Works system-wide without requiring Accessibility permissions.",
+        .notifEnable: "Enable native macOS notifications",
+        .notifSound: "Play notification sound",
+        .notifDockBadge: "Show unread count on Dock icon",
+        .clearLocalCache: "Clear Local SQLite Cache",
+        .cacheCleared: "Local cache cleared",
+        .rosterThinking: "Thinking...",
+        .rosterTool: "Running tools...",
+        .rosterReplying: "Replying...",
+        .rosterPermWaiting: "Approval needed",
+        .dropFilesHint: "Drop images or files to attach",
+        .imagePreviewTitle: "Image Preview",
+        .revealInFinder: "Reveal in Finder",
+        .copyPath: "Copy Path",
+        .fontSizeLabel: "Font Size",
+        .fontSizeCompact: "Small",
+        .fontSizeStandard: "Default",
+        .fontSizeComfortable: "Large",
+        .fontSizeLarge: "XL",
+        .toggleThemeTooltip: "Toggle Light / Dark theme",
+        .fontSizeTooltip: "Adjust reading font size",
+        .slashCommandsHint: "Slash Commands",
+        .cmdNewSessionTitle: "New Session",
+        .cmdNewSessionDesc: "Archive current chat into history and open a clean new ACP session",
+        .cmdResetTitle: "Reset & Clear History",
+        .cmdResetDesc: "Clear messages in this thread and reset ACP session",
+        .cmdStopTitle: "Stop Generation",
+        .cmdStopDesc: "Cancel the currently running agent turn",
+        .newSessionStartedToast: "Archived previous session — started fresh canvas",
+        .threadClearedToast: "Cleared history and reset session",
+        .runStoppedToast: "Requested stop for active run",
+        .noActiveRunToast: "No active run in this thread",
+        .queueMessage: "Queue",
+        .sendImmediately: "Send Now",
+        .queueMessageTooltip: "Queue behind current turn (Enter)",
+        .sendImmediatelyTooltip: "Interrupt current turn and send now (⌘↩)",
+        .queuedMessagesHeader: "Queued Messages ({n})",
+        .removeQueuedTooltip: "Cancel queued message",
+        .interruptedAndSentToast: "Interrupted current run — sending now",
+        .promotedQueuedToast: "Interrupted current run — running queued message",
+        .acpConnected: "ACP · Connected",
+        .acpStandby: "ACP · Ready",
+        .acpProxyIssue: "ACP · Proxy Unreachable",
+        .acpUnavailable: "ACP · Unavailable",
+        .acpDiagTitle: "ACP Engine Diagnostics",
+        .acpDiagProcess: "ACP Worker",
+        .acpDiagSessions: "Loaded Sessions",
+        .acpDiagProxy: "Upstream Proxy",
+        .acpDiagBinary: "CLI Binary",
+        .acpDiagSidecarMode: "Host Mode",
+        .acpModeManaged: "Built-in",
+        .acpModePlugin: "Plugin",
+        .acpModeRemote: "Remote",
+        .acpRefreshStatus: "Refresh",
+        .acpRestartSidecar: "Restart Sidecar",
+        .sessionsHistory: "Session History",
+        .newSessionAction: "New Session",
+        .activeSessionBadge: "Active",
+        .untitledSession: "Untitled Session",
+        .noArchivedSessions: "No previous sessions yet.",
+        .sessionSwitchedToast: "Switched to session",
+        .sessionDeletedToast: "Deleted archived session",
+        .contextUsageTitle: "Context Window",
+        .contextUsedLabel: "Context Used",
+        .contextWindowLabel: "Window Limit",
+        .contextCacheLabel: "Prompt Cache",
+        .contextSessionIdLabel: "ACP Session",
+        .contextStartNewBtn: "Start New Session (/new)",
+        .startingManagedSidecar: "Starting built-in Agy Bot engine...",
+        .contextEstimatedTag: "Est.",
+        .engineBadgeBuiltIn: "Mac Built-in",
+        .engineBadgePlugin: "Agy Plugin",
+        .engineBadgeRemote: "Remote",
+        .legacyPluginBanner: "Legacy Agy plugin (v{ver}) occupies :8790 — data migrated to ~/.agy-bot/data on Built-in Engine (:{port}). Upgrade or uninstall old plugin, then click Re-check :8790.",
+        .incompatibleHostError: "Host runs legacy v{ver} (incompatible protocol). Please upgrade Agy Bot plugin to v0.3.2+.",
+        .recheckPluginBtn: "Re-check :8790",
+        .voiceInputTooltip: "Voice input (Apple Speech)",
+        .voiceListeningHint: "Listening...",
+        .voiceStopTooltip: "Stop voice input",
+        .voicePermissionDenied: "Allow Microphone & Speech Recognition in System Settings -> Privacy & Security.",
+        .voiceNoMicrophoneDevice: "No microphone input detected. Connect a mic, headset, or iPhone Continuity Microphone.",
+        .settingsPairing: "Pairing",
+        .settingsModels: "Models",
+        .settingsServers: "Servers",
+        .settingsGeneral: "General",
+        .settingsAbout: "About",
+        .openWebConsole: "Open Web Console",
+        .fontSizePreviewText: "The quick brown fox jumps over the lazy dog. 敏捷的AI助手团队实时协作。",
+        .fontSizeShortcutHint: "Shortcuts: ⌘- smaller · ⌘+ larger · ⌘0 reset",
+        .pairingPairAnotherDevice: "Pair Another Device...",
+        .pairingHostTitle: "Pair Remote Devices",
+        .pairingHostSubtitle: "Generate a one-time pairing code or QR code so another Mac or mobile device can securely connect to this host.",
+        .pairingTailscaleReady: "Tailscale HTTPS Ready",
+        .pairingLoopbackOnly: "Localhost Only (Tailscale Serve Not Detected)",
+        .pairingTailscaleCommandHint: "Run once on this Mac to expose HTTPS inside your Tailnet:",
+        .pairingEndpointLabel: "Host Address",
+        .pairingDeviceLabel: "Device Label (Optional)",
+        .pairingDevicePlaceholder: "e.g. MacBook Pro, iPhone",
+        .pairingGenerateBtn: "Generate Pairing Code",
+        .pairingRegenerateBtn: "Regenerate",
+        .pairingCopyCode: "Copy Code",
+        .pairingCopyUri: "Copy Pairing URI",
+        .pairingExpiresIn: "Expires in {time}",
+        .pairingExpired: "Expired — regenerate to pair",
+        .pairingDevicesTitle: "Paired Devices",
+        .pairingNoDevices: "No remote devices paired yet.",
+        .pairingRevokeBtn: "Revoke",
+        .pairingRevokedToast: "Device access revoked",
+        .pairingNewDeviceToast: "Paired device: {name}",
+        .pairingRemoteOnlyHint: "You are currently connected to a remote host ({name}). For security, generating pairing codes is only allowed on the host Mac itself.",
+        .pairingNotConnectedHint: "Start or connect to the local Agy Bot engine first to generate pairing codes.",
+        .pairingLocalhostWarning: "Using http://127.0.0.1 only works on this Mac. Configure Tailscale Serve or enter a reachable HTTPS URL for remote devices.",
+        .aboutSubtitle: "Native macOS Multi-Agent IM Workbench",
+        .aboutAppVersion: "macOS Client",
+        .aboutBuildTime: "Built",
+        .aboutEngineVersion: "Sidecar Engine",
+        .aboutEngineMode: "Active Mode",
+        .aboutProtocolVersion: "Protocol",
+        .aboutAcpCli: "ACP CLI",
+        .aboutArchitecture: "Architecture",
+        .aboutCopyDiagnostics: "Copy Diagnostics",
+        .aboutDiagnosticsCopied: "Diagnostics copied to clipboard",
+        .modelsAcpTitle: "Official Antigravity ACP (Gemini / Claude)",
+        .modelsAcpSubtitle: "Connects to your local `agy` CLI for Gemini 4, Claude 5.5, and full agent tool execution.",
+        .modelsAcpConnected: "Connected",
+        .modelsAcpReady: "Ready (Standby)",
+        .modelsAcpUnavailable: "CLI Not Detected",
+        .modelsAcpModelsCount: "{n} cloud models available",
+        .modelsProxyModeLabel: "Upstream Proxy",
+        .modelsProxyAuto: "Auto",
+        .modelsProxyDirect: "Direct",
+        .modelsProxyCustom: "Custom",
+        .modelsProxyUrlLabel: "Proxy URL",
+        .modelsProxySaveBtn: "Apply Proxy",
+        .modelsProxySavedToast: "ACP upstream proxy updated",
+        .modelsOpenAiTitle: "OpenAI-Compatible API (Local & Custom)",
+        .modelsOpenAiSubtitle: "Connect oMLX, LM Studio, Ollama, or any remote OpenAI-compatible provider (e.g. DeepSeek, OpenRouter).",
+        .modelsOpenAiConnected: "Connected · {n} models",
+        .modelsOpenAiDisconnected: "Not Connected",
+        .modelsPresetLabel: "Provider Preset",
+        .modelsBaseUrlLabel: "Base URL",
+        .modelsBaseUrlPlaceholder: "http://127.0.0.1:8012/v1 or https://api.example.com/v1",
+        .modelsApiKeyLabel: "API Key",
+        .modelsApiKeyPlaceholder: "Optional for local servers, required for cloud APIs",
+        .modelsApiKeySavedBadge: "Saved: {masked}",
+        .modelsClearApiKey: "Clear Key",
+        .modelsSaveAndTestBtn: "Save & Test",
+        .modelsDiscoveredTitle: "Detected Models",
+        .modelsEndpointUnreachable: "Unable to reach /v1/models — check Base URL, port, and API key.",
+        .modelsLocalConnectedToast: "Connected — detected {n} models",
+        .modelsOfflineHint: "Connect to a local or remote Agy Bot server first to configure engines.",
+        .modelsGroupsTitle: "Custom Model Groups (OpenAI-Compatible)",
+        .modelsAddGroupBtn: "Add Model Group",
+        .modelsGroupNameLabel: "Group Name",
+        .modelsGroupNamePlaceholder: "e.g. Mac Studio oMLX, Ollama, DeepSeek",
+        .modelsManualModelsLabel: "Extra Model IDs",
+        .modelsManualModelsPlaceholder: "Optional comma-separated IDs (e.g. deepseek-chat, deepseek-reasoner)",
+        .modelsGroupDeletedToast: "Model group removed",
+        .modelsEditGroupTitle: "Edit Model Group",
+        .modelsNewGroupTitle: "New Model Group",
+        .modelsSelectModelPlaceholder: "Select a model...",
+        .modelsCustomModelIdToggle: "Custom Model ID",
+        .modelsConfigureGroupsBtn: "Configure Model Groups...",
+        .acpDiagEndpoint: "Endpoint",
+        .settingsVoiceInput: "Voice Input",
+        .voiceLocaleLabel: "Recognition Language",
+        .voiceLocaleAuto: "Auto (Smart)",
+        .voiceLocaleHint: "Independent from UI language. Mandarin (zh-CN) natively supports mixed Chinese & English dictation.",
+        .voiceLocaleSwitchTooltip: "Speech recognition language",
+        .voiceLocaleUnavailable: "Apple Speech recognizer is unavailable for {locale}. Enable Dictation for this language in macOS System Settings -> Keyboard.",
+        .acpDiscoveredModels: "ACP Discovered",
+    ]
+
+    public static let zh: [L10nKey: String] = [
+        .appName: "Agy Bot",
+        .statusLive: "实时在线",
+        .statusConnecting: "连接中...",
+        .statusReconnecting: "重连中...",
+        .statusOffline: "离线",
+        .statusAuthRequired: "需要配对",
+        .searchPlaceholder: "搜索首席、专员或群组...",
+        .newBotOrGroup: "新建专员或群组",
+        .settings: "设置",
+        .inspector: "档案与路由",
+        .close: "关闭",
+        .cancel: "取消",
+        .save: "保存",
+        .delete: "删除",
+        .confirm: "确认",
+        .copy: "复制",
+        .copied: "已复制",
+        .stop: "停止",
+        .send: "发送",
+        .attachFiles: "添加文件或图片",
+        .loadOlderMessages: "加载更早消息",
+        .loadingOlder: "正在加载历史...",
+        .noMessagesYet: "开始与 {name} 对话吧。",
+        .composerChiefPlaceholder: "给首席发消息，或直接派发多步骤任务...",
+        .composerGroupPlaceholder: "在 {name} 发言（输入 @ 可点名专员）...",
+        .composerBotPlaceholder: "给 {name} 发消息...",
+        .quickSwitchModel: "切换模型",
+        .acpCloudModels: "官方 Antigravity ACP",
+        .localOpenAIModels: "本机 OpenAI 兼容模型",
+        .noLocalModels: "未检测到本机模型",
+        .thinkingTitle: "思考过程与工具调用",
+        .thinkingLive: "正在思考...",
+        .toolRunning: "正在执行工具...",
+        .stepsCount: "{n} 次工具",
+        .permissionTitle: "需要确认工具权限",
+        .permissionDetails: "调用参数",
+        .permissionApprove: "允许",
+        .permissionAlwaysAllow: "始终允许 {tool}",
+        .permissionWillRemember: "将记住授权：{tool}",
+        .permissionReject: "拒绝",
+        .settingsAutoGrants: "自动授权工具",
+        .permGrantsEmpty: "暂未设置始终允许的工具。",
+        .permGrantsUnsupported: "当前连接的 Sidecar 版本暂不支持持久化工具授权。",
+        .permGrantsClearAll: "清空全部授权",
+        .permGrantRevoke: "撤销",
+        .permGrantHits: "已自动放行 {n} 次",
+        .permGrantScopeGlobal: "全局",
+        .permGrantScopeThread: "当前会话",
+        .permGrantRevokedToast: "已撤销工具自动授权",
+        .permGrantsClearedToast: "已清空所有工具自动授权",
+        .createTitle: "新建专员或群组",
+        .createTabBot: "垂直专员",
+        .createTabGroup: "协作群组",
+        .fieldName: "名称",
+        .fieldRole: "职责 / 领域",
+        .fieldTone: "人设与回复风格",
+        .fieldEngine: "执行引擎",
+        .fieldModel: "模型",
+        .fieldKeywords: "路由关键词",
+        .fieldSandbox: "沙箱隔离",
+        .fieldDescription: "群组描述",
+        .fieldMembers: "选择成员",
+        .engineAcp: "官方 ACP（云端）",
+        .engineLocal: "本机 OpenAI API",
+        .createBotBtn: "创建专员",
+        .createGroupBtn: "创建群组",
+        .inspectorProfile: "档案与模型",
+        .inspectorSession: "ACP 会话绑定",
+        .inspectorHistory: "对话记录",
+        .inspectorDanger: "危险操作",
+        .sessionUnbound: "尚未建立会话",
+        .resetSession: "重置会话",
+        .clearHistory: "清空历史",
+        .deleteEntity: "删除",
+        .pinToTop: "置顶",
+        .unpin: "取消置顶",
+        .serverProfiles: "服务器切换",
+        .addServer: "添加 / 配对服务器...",
+        .switchServer: "切换服务器",
+        .connectLocalTitle: "本机宿主机 (127.0.0.1:8790)",
+        .connectTitle: "连接 Agy Bot 宿主机",
+        .connectSubtitle: "本机运行 Sidecar 时自动秒连，也可通过 Tailscale HTTPS 扫码/配对码接入。",
+        .connectTabUri: "配对链接",
+        .connectTabCode: "配对码",
+        .connectTabToken: "Token",
+        .connectTabLocal: "本机直连",
+        .fieldPairingUri: "粘贴 agybot://pair 链接",
+        .fieldServerUrl: "服务器地址",
+        .fieldPairingCode: "12 位一次性配对码",
+        .fieldDeviceName: "本机设备名称",
+        .fieldAccessToken: "访问 Token (agy_tok_...)",
+        .fieldProfileName: "显示名称",
+        .pairAndConnect: "配对并连接",
+        .connectNow: "连接",
+        .probingLocal: "正在探测本机 Agy Bot Sidecar...",
+        .authRevokedNotice: "当前设备 Token 已失效或宿主机开启了远程强制鉴权，请重新配对。",
+        .menuOpenChief: "打开 Agy Bot",
+        .menuRunningCount: "{n} 个任务运行中",
+        .menuUnreadCount: "{n} 条未读",
+        .menuQuit: "退出 Agy Bot",
+        .settingsConnections: "连接与配对",
+        .settingsAppearance: "外观与语言",
+        .settingsShortcuts: "快捷键",
+        .settingsNotifications: "通知与角标",
+        .settingsCache: "本地缓存",
+        .appearanceLabel: "主题外观",
+        .appearanceSystem: "跟随系统",
+        .appearanceLight: "浅色模式",
+        .appearanceDark: "深色模式",
+        .languageLabel: "界面语言",
+        .languageSystem: "跟随系统",
+        .hotkeyLabel: "全局呼出快捷键",
+        .hotkeyOptionSpace: "Option + Space (⌥Space)",
+        .hotkeyCmdShiftA: "Command + Shift + A (⌘⇧A)",
+        .hotkeyDisabled: "关闭",
+        .hotkeyHint: "基于系统原生热键注册，无需开启辅助功能权限。",
+        .notifEnable: "开启 macOS 原生系统通知",
+        .notifSound: "播放提示音",
+        .notifDockBadge: "在 Dock 图标显示未读角标",
+        .clearLocalCache: "清空本地 SQLite 缓存",
+        .cacheCleared: "本地缓存已清空",
+        .rosterThinking: "正在思考...",
+        .rosterTool: "正在执行工具...",
+        .rosterReplying: "正在输出回复...",
+        .rosterPermWaiting: "等待权限确认",
+        .dropFilesHint: "松开即可上传图片或文件",
+        .imagePreviewTitle: "图片预览",
+        .revealInFinder: "在访达中显示",
+        .copyPath: "复制路径",
+        .fontSizeLabel: "字体大小",
+        .fontSizeCompact: "紧凑",
+        .fontSizeStandard: "标准",
+        .fontSizeComfortable: "偏大",
+        .fontSizeLarge: "特大",
+        .toggleThemeTooltip: "切换浅色 / 深色主题",
+        .fontSizeTooltip: "调整对话字体大小",
+        .slashCommandsHint: "快捷指令",
+        .cmdNewSessionTitle: "新建会话",
+        .cmdNewSessionDesc: "归档当前对话至历史记录，立即开启全新空白 ACP 会话",
+        .cmdResetTitle: "清空历史并重置",
+        .cmdResetDesc: "清空当前会话所有消息并重置 ACP 会话",
+        .cmdStopTitle: "停止当前任务",
+        .cmdStopDesc: "立即中断当前正在运行的 Agent 回复",
+        .newSessionStartedToast: "已归档旧会话，开启全新空白会话",
+        .threadClearedToast: "已清空对话历史并重置会话",
+        .runStoppedToast: "已请求停止当前任务",
+        .noActiveRunToast: "当前会话没有运行中的任务",
+        .queueMessage: "排队",
+        .sendImmediately: "立刻发送",
+        .queueMessageTooltip: "排队等待当前轮完成后发送（Enter）",
+        .sendImmediatelyTooltip: "打断当前生成并立刻发送（⌘↩）",
+        .queuedMessagesHeader: "排队中的消息（{n}）",
+        .removeQueuedTooltip: "取消该排队消息",
+        .interruptedAndSentToast: "已打断当前生成，正在立刻发送",
+        .promotedQueuedToast: "已打断当前生成，立即执行该消息",
+        .acpConnected: "ACP · 已连接",
+        .acpStandby: "ACP · 就绪待命",
+        .acpProxyIssue: "ACP · 代理不可达",
+        .acpUnavailable: "ACP · 未检测到 agy",
+        .acpDiagTitle: "ACP 引擎连接状态",
+        .acpDiagProcess: "ACP 进程",
+        .acpDiagSessions: "已加载会话",
+        .acpDiagProxy: "上游代理",
+        .acpDiagBinary: "agy 路径",
+        .acpDiagSidecarMode: "托管模式",
+        .acpModeManaged: "内置托管",
+        .acpModePlugin: "插件复用",
+        .acpModeRemote: "远程宿主机",
+        .acpRefreshStatus: "刷新状态",
+        .acpRestartSidecar: "重启 Sidecar",
+        .sessionsHistory: "历史会话",
+        .newSessionAction: "新建会话",
+        .activeSessionBadge: "当前",
+        .untitledSession: "未命名会话",
+        .noArchivedSessions: "暂无已归档的历史会话。",
+        .sessionSwitchedToast: "已切换至目标会话",
+        .sessionDeletedToast: "已删除归档会话",
+        .contextUsageTitle: "当前上下文窗口",
+        .contextUsedLabel: "已用上下文",
+        .contextWindowLabel: "窗口上限",
+        .contextCacheLabel: "缓存命中",
+        .contextSessionIdLabel: "ACP 会话 ID",
+        .contextStartNewBtn: "归档并开启新会话 (/new)",
+        .startingManagedSidecar: "正在启动内置 Agy Bot 引擎...",
+        .contextEstimatedTag: "估算",
+        .engineBadgeBuiltIn: "Mac 内置引擎",
+        .engineBadgePlugin: "Agy 插件引擎",
+        .engineBadgeRemote: "远程宿主机",
+        .legacyPluginBanner: "检测到旧版 Agy 插件 (v{ver}) 占用 :8790，数据已自动迁移至 ~/.agy-bot/data 并运行 Mac 内置引擎 (:{port})。升级至 v0.3.2+ 或卸载旧插件后，点「重新检测 :8790」即可统一端口。",
+        .incompatibleHostError: "宿主机为旧版 v{ver}（协议不兼容），请将 Agy Bot 插件升级至 v0.3.2+。",
+        .recheckPluginBtn: "重新检测 :8790",
+        .voiceInputTooltip: "语音输入（macOS 实时识别）",
+        .voiceListeningHint: "正在聆听...",
+        .voiceStopTooltip: "停止语音输入",
+        .voicePermissionDenied: "请在「系统设置 -> 隐私与安全性」中允许 Agy Bot 使用麦克风与语音识别。",
+        .voiceNoMicrophoneDevice: "未检测到麦克风输入设备（Mac Studio 需外接麦克风、蓝牙耳机或使用 iPhone 连续互通麦克风）。",
+        .settingsPairing: "远程配对",
+        .settingsModels: "模型与引擎",
+        .settingsServers: "服务器",
+        .settingsGeneral: "通用",
+        .settingsAbout: "关于",
+        .openWebConsole: "在浏览器打开控制台",
+        .fontSizePreviewText: "敏捷的 AI 助手团队实时协作，支持 Markdown 代码高亮与长上下文对话。",
+        .fontSizeShortcutHint: "快捷键：⌘- 缩小 · ⌘+ 放大 · ⌘0 恢复默认",
+        .pairingPairAnotherDevice: "配对其他设备...",
+        .pairingHostTitle: "配对远程设备",
+        .pairingHostSubtitle: "生成一次性配对码与二维码，让你的另一台 Mac（如 MBP）或移动设备通过 Tailscale 安全接入本机。",
+        .pairingTailscaleReady: "Tailscale HTTPS 已就绪",
+        .pairingLoopbackOnly: "仅本机环回（未检测到 Tailscale Serve）",
+        .pairingTailscaleCommandHint: "在本机终端运行一次即可在 Tailnet 内开启 HTTPS 映射：",
+        .pairingEndpointLabel: "远程访问地址",
+        .pairingDeviceLabel: "设备备注（可选）",
+        .pairingDevicePlaceholder: "例如：MacBook Pro、iPhone",
+        .pairingGenerateBtn: "生成配对码",
+        .pairingRegenerateBtn: "重新生成",
+        .pairingCopyCode: "复制配对码",
+        .pairingCopyUri: "复制配对链接",
+        .pairingExpiresIn: "{time} 后失效",
+        .pairingExpired: "配对码已过期，请重新生成",
+        .pairingDevicesTitle: "已配对设备",
+        .pairingNoDevices: "暂无已配对的远程设备。",
+        .pairingRevokeBtn: "吊销",
+        .pairingRevokedToast: "已吊销该设备访问权限",
+        .pairingNewDeviceToast: "新设备已完成配对：{name}",
+        .pairingRemoteOnlyHint: "当前正连接至远程宿主机（{name}）。出于安全限制，生成新配对码仅支持在宿主机本机的「设置 -> 远程配对」中操作。",
+        .pairingNotConnectedHint: "请先启动或连接到本机 Agy Bot 引擎后再生成配对码。",
+        .pairingLocalhostWarning: "当前地址为本机 127.0.0.1，其他设备无法直连。请先开启 Tailscale Serve 或填入可访问的 HTTPS 地址。",
+        .aboutSubtitle: "原生 macOS 多智能体协同工作台",
+        .aboutAppVersion: "客户端版本",
+        .aboutBuildTime: "构建时间",
+        .aboutEngineVersion: "引擎版本",
+        .aboutEngineMode: "当前模式",
+        .aboutProtocolVersion: "协议版本",
+        .aboutAcpCli: "ACP 路径",
+        .aboutArchitecture: "运行架构",
+        .aboutCopyDiagnostics: "复制诊断信息",
+        .aboutDiagnosticsCopied: "诊断信息已复制到剪贴板",
+        .modelsAcpTitle: "官方 Antigravity ACP（Gemini / Claude）",
+        .modelsAcpSubtitle: "通过本机 `agy` CLI 调用 Gemini 4、Claude 5.5 及完整工具链执行能力。",
+        .modelsAcpConnected: "已连接",
+        .modelsAcpReady: "已就绪（待命）",
+        .modelsAcpUnavailable: "未检测到 agy CLI",
+        .modelsAcpModelsCount: "可用云端模型 {n} 个",
+        .modelsProxyModeLabel: "上游代理",
+        .modelsProxyAuto: "自动检测",
+        .modelsProxyDirect: "直连",
+        .modelsProxyCustom: "自定义",
+        .modelsProxyUrlLabel: "代理地址",
+        .modelsProxySaveBtn: "保存代理",
+        .modelsProxySavedToast: "ACP 上游代理已更新",
+        .modelsOpenAiTitle: "OpenAI 兼容模型（本地 / 自定义 API）",
+        .modelsOpenAiSubtitle: "支持 oMLX、LM Studio、Ollama 等本地推理服务，也可填写任意远程 OpenAI 兼容 API（如 DeepSeek、OpenRouter 等）。",
+        .modelsOpenAiConnected: "已连接 · {n} 个模型",
+        .modelsOpenAiDisconnected: "未连接",
+        .modelsPresetLabel: "预设服务",
+        .modelsBaseUrlLabel: "接口地址",
+        .modelsBaseUrlPlaceholder: "http://127.0.0.1:8012/v1 或 https://api.example.com/v1",
+        .modelsApiKeyLabel: "API Key",
+        .modelsApiKeyPlaceholder: "本地服务可留空（如已设鉴权或用云端 API 则必填）",
+        .modelsApiKeySavedBadge: "已保存：{masked}",
+        .modelsClearApiKey: "清除密钥",
+        .modelsSaveAndTestBtn: "保存并测试连接",
+        .modelsDiscoveredTitle: "已识别可用模型",
+        .modelsEndpointUnreachable: "无法连接 /v1/models，请检查地址、端口或 API Key。",
+        .modelsLocalConnectedToast: "连接成功，检测到 {n} 个可用模型",
+        .modelsOfflineHint: "请先连接本机或远程 Agy Bot 服务器后再配置模型引擎。",
+        .modelsGroupsTitle: "自定义模型分组（OpenAI 兼容）",
+        .modelsAddGroupBtn: "新增模型分组",
+        .modelsGroupNameLabel: "分组名称",
+        .modelsGroupNamePlaceholder: "例如：本机 oMLX、Ollama、DeepSeek 云端",
+        .modelsManualModelsLabel: "手动模型列表",
+        .modelsManualModelsPlaceholder: "可选，逗号分隔（例如 deepseek-chat, deepseek-reasoner）",
+        .modelsGroupDeletedToast: "已删除该模型分组",
+        .modelsEditGroupTitle: "编辑模型分组",
+        .modelsNewGroupTitle: "新建模型分组",
+        .modelsSelectModelPlaceholder: "请选择模型...",
+        .modelsCustomModelIdToggle: "手动输入模型 ID",
+        .modelsConfigureGroupsBtn: "去配置模型分组…",
+        .acpDiagEndpoint: "服务地址",
+        .settingsVoiceInput: "语音输入",
+        .voiceLocaleLabel: "识别语言",
+        .voiceLocaleAuto: "自动（智能识别）",
+        .voiceLocaleHint: "与界面语言独立。简体中文（zh-CN）原生支持中英文混合听写。",
+        .voiceLocaleSwitchTooltip: "切换语音识别语言",
+        .voiceLocaleUnavailable: "当前系统不支持 {locale} 语音识别，请在 macOS「系统设置 -> 键盘 -> 听写」中启用对应语言。",
+        .acpDiscoveredModels: "ACP 自动发现",
+    ]
+
+    public static func text(_ key: L10nKey, lang: AppLanguage, vars: [String: String] = [:]) -> String {
+        let dict = lang.resolvedCode == "zh" ? zh : en
+        var str = dict[key] ?? en[key] ?? key.rawValue
+        for (k, v) in vars {
+            str = str.replacingOccurrences(of: "{\(k)}", with: v)
+        }
+        return str
+    }
+}

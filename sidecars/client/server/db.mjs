@@ -14,12 +14,94 @@ const CUSTOM_BOT_PALETTES = [
   ['#2DD4BF', '#153A39', '#0B2222'],
 ];
 
-export function resolveDataDir() {
+export function resolveLegacyPluginDataDir() {
   return (
-    process.env.AGY_BOT_DATA_DIR ||
     process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR ||
     path.join(os.homedir(), '.gemini', 'antigravity', 'sidecar_data', 'agy-bot', 'client', 'data')
   );
+}
+
+function cleanupTempSqliteFiles(basePath) {
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    try {
+      fs.unlinkSync(`${basePath}${suffix}`);
+    } catch {
+      // Ignore missing temp files
+    }
+  }
+}
+
+function copyLegacySqliteAtomically(legacyDbPath, targetDbPath) {
+  const tmpDbPath = path.join(
+    path.dirname(targetDbPath),
+    `.agy-bot.db.migrating.${process.pid}.${Date.now()}.${crypto.randomBytes(3).toString('hex')}`
+  );
+  const runVacuum = (readOnly) => {
+    let srcDb = null;
+    try {
+      srcDb = readOnly
+        ? new DatabaseSync(legacyDbPath, { readOnly: true })
+        : new DatabaseSync(legacyDbPath);
+      srcDb.exec('PRAGMA busy_timeout = 5000');
+      srcDb.prepare('VACUUM INTO ?').run(tmpDbPath);
+    } finally {
+      if (srcDb) {
+        try {
+          srcDb.close();
+        } catch {
+          // Ignore close failure
+        }
+      }
+    }
+  };
+
+  try {
+    try {
+      runVacuum(true);
+    } catch {
+      cleanupTempSqliteFiles(tmpDbPath);
+      runVacuum(false);
+    }
+    fs.renameSync(tmpDbPath, targetDbPath);
+  } finally {
+    cleanupTempSqliteFiles(tmpDbPath);
+  }
+}
+
+/**
+ * Default persistent data directory lives in ~/.agy-bot/data so uninstalling or reinstalling
+ * the Antigravity IDE plugin NEVER wipes user bots, history, sessions, or avatars.
+ * On first boot without ~/.agy-bot/data/agy-bot.db, existing plugin data is safely copied over
+ * using an atomic SQLite `VACUUM INTO` snapshot so live WAL frames are never dropped or corrupted.
+ */
+export function resolveDataDir({ homeDir = os.homedir(), legacyDir = null } = {}) {
+  if (process.env.AGY_BOT_DATA_DIR) {
+    return process.env.AGY_BOT_DATA_DIR;
+  }
+  const targetDir = path.join(homeDir, '.agy-bot', 'data');
+  const sourceLegacyDir = legacyDir || resolveLegacyPluginDataDir();
+  try {
+    const targetDb = path.join(targetDir, 'agy-bot.db');
+    const legacyDb = path.join(sourceLegacyDir, 'agy-bot.db');
+    if (sourceLegacyDir !== targetDir && !fs.existsSync(targetDb) && fs.existsSync(legacyDb)) {
+      fs.mkdirSync(targetDir, { recursive: true });
+      copyLegacySqliteAtomically(legacyDb, targetDb);
+      for (const entryName of fs.readdirSync(sourceLegacyDir)) {
+        if (
+          /^agy-bot\.db(?:-wal|-shm|-journal)?$/i.test(entryName) ||
+          entryName.startsWith('.agy-bot.db.migrating.')
+        ) {
+          continue;
+        }
+        const srcEntry = path.join(sourceLegacyDir, entryName);
+        const dstEntry = path.join(targetDir, entryName);
+        fs.cpSync(srcEntry, dstEntry, { recursive: true, force: false, errorOnExist: false });
+      }
+    }
+  } catch (err) {
+    console.warn('[agy-bot] Legacy DB migration failed:', err?.message || err);
+  }
+  return targetDir;
 }
 
 export function normalizeEngineKind(raw) {
@@ -100,13 +182,14 @@ function rowToEntity(row) {
     lastPreview: row.last_preview || '',
     lastMessageAt: row.last_message_at || row.created_at || '',
     engine: normalizeEngineKind(row.engine),
-    model: row.model || 'gemini-4-hydrogen-high',
+    model: row.model || 'gemini-4-hydrogen-medium',
     tone: row.tone || '',
     sandbox: Boolean(row.sandbox),
     skills: safeParseJson(row.skills_json, []),
     keywords: row.keywords || '',
     members: safeParseJson(row.members_json, []),
     agyConversationId: row.agy_conversation_id || null,
+    clearedSeq: Number(row.cleared_seq || 0),
     custom: Boolean(row.custom),
     createdAt: row.created_at,
   };
@@ -116,6 +199,8 @@ function rowToMessage(row) {
   if (!row) return null;
   return {
     id: row.id,
+    seq: Number(row.seq || 0),
+    updatedSeq: Number(row.updated_seq || 0),
     threadId: row.thread_id,
     role: row.role,
     senderId: row.sender_id || null,
@@ -124,6 +209,20 @@ function rowToMessage(row) {
     meta: safeParseJson(row.meta_json, null),
     time: row.time || '',
     createdAt: row.created_at,
+  };
+}
+
+function rowToClientToken(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    platform: row.platform || 'unknown',
+    tokenPrefix: row.token_prefix || '',
+    createdAt: row.created_at,
+    lastSeenAt: row.last_seen_at || null,
+    revokedAt: row.revoked_at || null,
+    active: !row.revoked_at,
   };
 }
 
@@ -170,13 +269,14 @@ export function createDatabase(dataDir = resolveDataDir()) {
       last_preview TEXT NOT NULL DEFAULT '',
       last_message_at TEXT NOT NULL DEFAULT '',
       engine TEXT NOT NULL DEFAULT 'acp',
-      model TEXT NOT NULL DEFAULT 'gemini-4-hydrogen-high',
+      model TEXT NOT NULL DEFAULT 'gemini-4-hydrogen-medium',
       tone TEXT NOT NULL DEFAULT '',
       sandbox INTEGER NOT NULL DEFAULT 1,
       skills_json TEXT NOT NULL DEFAULT '[]',
       keywords TEXT NOT NULL DEFAULT '',
       members_json TEXT NOT NULL DEFAULT '[]',
       agy_conversation_id TEXT,
+      cleared_seq INTEGER NOT NULL DEFAULT 0,
       custom INTEGER NOT NULL DEFAULT 0,
       sort_order INTEGER NOT NULL DEFAULT 100,
       created_at TEXT NOT NULL
@@ -191,7 +291,9 @@ export function createDatabase(dataDir = resolveDataDir()) {
       text TEXT NOT NULL DEFAULT '',
       meta_json TEXT,
       time TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      seq INTEGER NOT NULL DEFAULT 0,
+      updated_seq INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE INDEX IF NOT EXISTS idx_messages_thread_created
@@ -225,6 +327,63 @@ export function createDatabase(dataDir = resolveDataDir()) {
       bot_name TEXT NOT NULL DEFAULT '',
       started_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS client_tokens (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      platform TEXT NOT NULL DEFAULT 'unknown',
+      token_hash TEXT NOT NULL UNIQUE,
+      token_prefix TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      last_seen_at TEXT,
+      revoked_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS pairing_codes (
+      id TEXT PRIMARY KEY,
+      code_hash TEXT NOT NULL UNIQUE,
+      label TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      consumed_at TEXT,
+      consumed_by_token_id TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS bot_sessions (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      agy_conversation_id TEXT,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      context_used INTEGER NOT NULL DEFAULT 0,
+      context_window INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS group_bot_sessions (
+      group_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      bot_id TEXT NOT NULL,
+      agy_conversation_id TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (group_id, session_id, bot_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS permission_grants (
+      id TEXT PRIMARY KEY,
+      signature TEXT NOT NULL,
+      scope TEXT NOT NULL DEFAULT 'global',
+      scope_id TEXT NOT NULL DEFAULT '',
+      tool_name TEXT NOT NULL DEFAULT '',
+      display_label TEXT NOT NULL DEFAULT '',
+      match_kind TEXT NOT NULL DEFAULT 'cmd',
+      sample_detail TEXT NOT NULL DEFAULT '',
+      hit_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      last_used_at TEXT,
+      UNIQUE(signature, scope, scope_id)
+    );
   `);
 
   const botCols = db.prepare('PRAGMA table_info(bots)').all();
@@ -242,6 +401,70 @@ export function createDatabase(dataDir = resolveDataDir()) {
       WHERE last_message_at = ''
     `);
   }
+  if (!botCols.some((c) => c.name === 'cleared_seq')) {
+    db.exec('ALTER TABLE bots ADD COLUMN cleared_seq INTEGER NOT NULL DEFAULT 0');
+  }
+
+  const msgCols = db.prepare('PRAGMA table_info(messages)').all();
+  if (!msgCols.some((c) => c.name === 'seq')) {
+    db.exec('ALTER TABLE messages ADD COLUMN seq INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!msgCols.some((c) => c.name === 'updated_seq')) {
+    db.exec('ALTER TABLE messages ADD COLUMN updated_seq INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!msgCols.some((c) => c.name === 'session_id')) {
+    db.exec('ALTER TABLE messages ADD COLUMN session_id TEXT');
+  }
+
+  // Initialize and backfill monotonic global sync sequence (immune to SQLite VACUUM rowid renumbering)
+  const storedSeqRow = db.prepare("SELECT value_json FROM app_settings WHERE key = 'sync_seq'").get();
+  const storedSeqParsed = storedSeqRow ? Number(safeParseJson(storedSeqRow.value_json, 0)) : 0;
+  const maxMsgSeqRow = db
+    .prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq, COALESCE(MAX(updated_seq), 0) AS max_upd FROM messages')
+    .get();
+  const maxClearedRow = db.prepare('SELECT COALESCE(MAX(cleared_seq), 0) AS max_clr FROM bots').get();
+  let currentSyncSeq = Math.max(
+    Number.isFinite(storedSeqParsed) && storedSeqParsed > 0 ? Math.floor(storedSeqParsed) : 0,
+    Number(maxMsgSeqRow?.max_seq || 0),
+    Number(maxMsgSeqRow?.max_upd || 0),
+    Number(maxClearedRow?.max_clr || 0)
+  );
+
+  const unsequencedRows = db.prepare('SELECT id FROM messages WHERE seq = 0 ORDER BY rowid ASC').all();
+  if (unsequencedRows.length > 0) {
+    const stmtBackfill = db.prepare('UPDATE messages SET seq = ?, updated_seq = ? WHERE id = ?');
+    db.exec('BEGIN');
+    try {
+      for (const row of unsequencedRows) {
+        currentSyncSeq += 1;
+        stmtBackfill.run(currentSyncSeq, currentSyncSeq, row.id);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // Ensure any row with seq > 0 but updated_seq = 0 is aligned
+  db.exec('UPDATE messages SET updated_seq = seq WHERE seq > 0 AND updated_seq = 0');
+
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_seq
+      ON messages (seq) WHERE seq > 0;
+    CREATE INDEX IF NOT EXISTS idx_messages_thread_seq
+      ON messages (thread_id, seq);
+    CREATE INDEX IF NOT EXISTS idx_messages_thread_session_seq
+      ON messages (thread_id, session_id, seq);
+    CREATE INDEX IF NOT EXISTS idx_messages_updated_seq
+      ON messages (updated_seq);
+    CREATE INDEX IF NOT EXISTS idx_bot_sessions_bot
+      ON bot_sessions (bot_id, is_active DESC, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_client_tokens_hash
+      ON client_tokens (token_hash);
+    CREATE INDEX IF NOT EXISTS idx_pairing_codes_expires
+      ON pairing_codes (expires_at);
+  `);
 
   // Heal stale auto-generated group role/subtitle counts on startup (preserving custom descriptions).
   const existingGroups = db.prepare("SELECT id, role, subtitle, members_json FROM bots WHERE kind = 'group'").all();
@@ -280,15 +503,20 @@ export function createDatabase(dataDir = resolveDataDir()) {
     )
   `);
   const stmtDeleteBot = db.prepare('DELETE FROM bots WHERE id = ?');
+  const stmtDeleteBotSessions = db.prepare('DELETE FROM bot_sessions WHERE bot_id = ?');
   const stmtDeleteThreadMessages = db.prepare('DELETE FROM messages WHERE thread_id = ?');
   const stmtMarkRead = db.prepare('UPDATE bots SET unread = 0 WHERE id = ?');
   const stmtResetConversation = db.prepare('UPDATE bots SET agy_conversation_id = NULL WHERE id = ?');
 
   const stmtInsertMessage = db.prepare(`
-    INSERT INTO messages (id, thread_id, role, sender_id, type, text, meta_json, time, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO messages (id, thread_id, role, sender_id, type, text, meta_json, time, created_at, seq, updated_seq, session_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const stmtGetMessage = db.prepare('SELECT * FROM messages WHERE id = ?');
+  const stmtGetMessageSeqById = db.prepare('SELECT seq FROM messages WHERE thread_id = ? AND id = ?');
+  const stmtGetThreadSeqStats = db.prepare(
+    'SELECT COUNT(*) AS cnt, MIN(seq) AS min_seq, MAX(seq) AS max_seq FROM messages WHERE thread_id = ? AND session_id = ?'
+  );
   const stmtUpdateThreadPreview = db.prepare(
     'UPDATE bots SET last_time = ?, last_preview = ?, last_message_at = ? WHERE id = ?'
   );
@@ -310,6 +538,52 @@ export function createDatabase(dataDir = resolveDataDir()) {
       value_json = excluded.value_json,
       updated_at = excluded.updated_at
   `);
+
+  function persistSyncSeq(val) {
+    stmtSetSetting.run('sync_seq', JSON.stringify(val), new Date().toISOString());
+  }
+
+  if (currentSyncSeq > storedSeqParsed) {
+    persistSyncSeq(currentSyncSeq);
+  }
+
+  function nextSyncSeq() {
+    currentSyncSeq += 1;
+    persistSyncSeq(currentSyncSeq);
+    return currentSyncSeq;
+  }
+
+  function getSyncCursor() {
+    return currentSyncSeq;
+  }
+
+  const stmtInsertClientToken = db.prepare(`
+    INSERT INTO client_tokens (id, name, platform, token_hash, token_prefix, created_at, last_seen_at, revoked_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+  `);
+  const stmtGetClientTokenById = db.prepare('SELECT * FROM client_tokens WHERE id = ?');
+  const stmtFindActiveTokenByHash = db.prepare(
+    'SELECT * FROM client_tokens WHERE token_hash = ? AND revoked_at IS NULL'
+  );
+  const stmtListClientTokens = db.prepare(
+    'SELECT * FROM client_tokens ORDER BY (revoked_at IS NOT NULL) ASC, created_at DESC'
+  );
+  const stmtTouchClientToken = db.prepare('UPDATE client_tokens SET last_seen_at = ? WHERE id = ?');
+  const stmtRevokeClientToken = db.prepare(
+    'UPDATE client_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL'
+  );
+
+  const stmtInsertPairingCode = db.prepare(`
+    INSERT INTO pairing_codes (id, code_hash, label, created_at, expires_at, consumed_at, consumed_by_token_id)
+    VALUES (?, ?, ?, ?, ?, NULL, NULL)
+  `);
+  const stmtPrunePairingCodes = db.prepare(
+    'DELETE FROM pairing_codes WHERE expires_at <= ? OR consumed_at IS NOT NULL'
+  );
+  const stmtGetPairingCodeByHash = db.prepare('SELECT * FROM pairing_codes WHERE code_hash = ?');
+  const stmtConsumePairingCode = db.prepare(
+    'UPDATE pairing_codes SET consumed_at = ?, consumed_by_token_id = ? WHERE id = ? AND consumed_at IS NULL'
+  );
 
   function seedIfEmpty() {
     const row = stmtCountBots.get();
@@ -339,7 +613,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
           bot.lastPreview || '',
           bot.lastMessageAt || createdAt,
           normalizeEngineKind(bot.engine),
-          bot.model || 'gemini-4-neon-high',
+          bot.model || 'gemini-4-neon-medium',
           bot.tone || '',
           toIntBool(bot.sandbox, 1),
           JSON.stringify(Array.isArray(bot.skills) ? bot.skills : []),
@@ -355,6 +629,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
         seedMsgs.forEach((m) => {
           msgOffset += 1;
           const mCreatedAt = new Date(baseTime + msgOffset * 1000).toISOString();
+          const seq = nextSyncSeq();
           stmtInsertMessage.run(
             m.id || `seed_${bot.id}_${msgOffset}`,
             bot.id,
@@ -364,7 +639,10 @@ export function createDatabase(dataDir = resolveDataDir()) {
             m.text || '',
             m.meta ? JSON.stringify(m.meta) : null,
             m.time || bot.lastTime || nowHHMM(),
-            mCreatedAt
+            mCreatedAt,
+            seq,
+            seq,
+            null
           );
         });
       });
@@ -387,6 +665,38 @@ export function createDatabase(dataDir = resolveDataDir()) {
 
   seedIfEmpty();
 
+  function ensureActiveSession(threadId) {
+    const tid = String(threadId);
+    let row = db
+      .prepare('SELECT * FROM bot_sessions WHERE bot_id = ? AND is_active = 1 LIMIT 1')
+      .get(tid);
+    if (!row) {
+      const botRow = stmtGetEntity.get(tid);
+      const nowIso = new Date().toISOString();
+      const sessId = `sess_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+      const firstUser = db
+        .prepare("SELECT text FROM messages WHERE thread_id = ? AND session_id IS NULL AND role = 'user' ORDER BY seq ASC LIMIT 1")
+        .get(tid);
+      const title = firstUser?.text ? formatPreview(firstUser.text, 64) : '';
+      const createdAt = botRow?.created_at || nowIso;
+      const updatedAt = botRow?.last_message_at || nowIso;
+      db.prepare(`
+        INSERT INTO bot_sessions (id, bot_id, title, agy_conversation_id, is_active, context_used, context_window, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 1, 0, 0, ?, ?)
+      `).run(sessId, tid, title, botRow?.agy_conversation_id || null, createdAt, updatedAt);
+      db.prepare('UPDATE messages SET session_id = ? WHERE thread_id = ? AND session_id IS NULL').run(sessId, tid);
+      row = db.prepare('SELECT * FROM bot_sessions WHERE id = ?').get(sessId);
+    } else {
+      db.prepare('UPDATE messages SET session_id = ? WHERE thread_id = ? AND session_id IS NULL').run(row.id, tid);
+    }
+    return row;
+  }
+
+  // Ensure every existing bot/group has an active session owning legacy messages
+  for (const row of db.prepare('SELECT id FROM bots').all()) {
+    ensureActiveSession(row.id);
+  }
+
   function getSetting(key, fallback = null) {
     if (!key) return fallback;
     const row = stmtGetSetting.get(String(key));
@@ -400,6 +710,133 @@ export function createDatabase(dataDir = resolveDataDir()) {
     stmtSetSetting.run(String(key), JSON.stringify(value ?? null), nowIso);
     return getSetting(key);
   }
+
+  function runLegacyBlufToneMigrationOnce() {
+    const migrationKey = 'migration_strip_legacy_bluf_tone_v1';
+    if (getSetting(migrationKey, null) === '1') return;
+
+    const replacements = [
+      ['Direct, practical, conclusions first, no fluff.', 'Clear, practical, and natural.'],
+      ['结论先行，聚焦事实与可执行建议。', '清晰自然，聚焦事实与实用建议。'],
+      ['结论先行，聚焦本领域事实与可执行建议。', '清晰自然，聚焦本领域事实与实用建议。'],
+    ];
+
+    const allBots = db.prepare("SELECT id, tone FROM bots WHERE kind != 'group'").all();
+    const stmtUpdateToneAndReset = db.prepare('UPDATE bots SET tone = ?, agy_conversation_id = NULL WHERE id = ?');
+    const stmtResetActiveSessionAcp = db.prepare(
+      'UPDATE bot_sessions SET agy_conversation_id = NULL WHERE bot_id = ? AND is_active = 1'
+    );
+    const stmtClearBotGroupSessions = db.prepare('DELETE FROM group_bot_sessions WHERE bot_id = ?');
+
+    const changedIds = [];
+    db.exec('BEGIN');
+    try {
+      for (const row of allBots) {
+        const prevTone = String(row.tone || '');
+        if (!prevTone) continue;
+        let nextTone = prevTone;
+        for (const [legacyText, replacementText] of replacements) {
+          if (nextTone.includes(legacyText)) {
+            nextTone = nextTone.split(legacyText).join(replacementText);
+          }
+        }
+        if (nextTone !== prevTone) {
+          stmtUpdateToneAndReset.run(nextTone, row.id);
+          stmtResetActiveSessionAcp.run(row.id);
+          stmtClearBotGroupSessions.run(row.id);
+          changedIds.push(row.id);
+        }
+      }
+      stmtSetSetting.run(migrationKey, JSON.stringify('1'), new Date().toISOString());
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    if (changedIds.length > 0) {
+      const activeLang = getSetting('ui_lang', 'en') === 'zh' ? 'zh' : 'en';
+      for (const id of changedIds) {
+        try {
+          const updatedBot = rowToEntity(stmtGetEntity.get(id));
+          if (updatedBot) writeBotPromptFile(dataDir, updatedBot, activeLang);
+        } catch {
+          // Best-effort prompt snapshot refresh
+        }
+      }
+    }
+  }
+
+  runLegacyBlufToneMigrationOnce();
+
+  function runLegacyUploadPathsMigrationOnce() {
+    const migrationKey = 'migration_rewrite_legacy_upload_paths_v1';
+    if (getSetting(migrationKey, null) === '1') return;
+
+    const currentUploadsDir = path.join(dataDir, 'uploads');
+    const legacyUploadsDir = path.join(resolveLegacyPluginDataDir(), 'uploads');
+    const legacySidecarRe =
+      /(?:^|[\\/])sidecar_data[\\/]agy-bot[\\/]client[\\/]data[\\/]uploads[\\/]([^\\/]+)$/i;
+
+    const extractLegacyUploadBasename = (rawPath) => {
+      const p = String(rawPath || '').trim();
+      if (!p) return null;
+      const m = p.match(legacySidecarRe);
+      let base = m ? m[1] : null;
+      if (!base) {
+        const prefix = `${legacyUploadsDir}${path.sep}`;
+        const prefixPosix = `${legacyUploadsDir.replace(/\\/g, '/')}/`;
+        if (p.startsWith(prefix)) base = p.slice(prefix.length);
+        else if (p.startsWith(prefixPosix)) base = p.slice(prefixPosix.length);
+      }
+      if (!base || !/^[a-zA-Z0-9._-]+$/.test(base) || base.includes('..')) {
+        return null;
+      }
+      return base;
+    };
+
+    const candidateRows = db
+      .prepare("SELECT id, meta_json FROM messages WHERE meta_json IS NOT NULL AND meta_json LIKE '%attachments%'")
+      .all();
+    const stmtUpdateMeta = db.prepare('UPDATE messages SET meta_json = ? WHERE id = ?');
+
+    db.exec('BEGIN');
+    try {
+      for (const row of candidateRows) {
+        const meta = safeParseJson(row.meta_json, null);
+        if (!meta || !Array.isArray(meta.attachments)) continue;
+        let rowChanged = false;
+        for (const att of meta.attachments) {
+          if (!att || typeof att.path !== 'string') continue;
+          const basename = extractLegacyUploadBasename(att.path);
+          if (!basename) continue;
+          const candidatePath = path.join(currentUploadsDir, basename);
+          if (!fs.existsSync(candidatePath) && fs.existsSync(att.path)) {
+            try {
+              fs.mkdirSync(currentUploadsDir, { recursive: true });
+              fs.copyFileSync(att.path, candidatePath);
+            } catch {
+              // Best-effort copy when old path still exists on disk
+            }
+          }
+          if (candidatePath !== att.path && (fs.existsSync(candidatePath) || !fs.existsSync(att.path))) {
+            att.path = candidatePath;
+            rowChanged = true;
+          }
+        }
+        if (rowChanged) {
+          stmtUpdateMeta.run(JSON.stringify(meta), row.id);
+        }
+      }
+      stmtSetSetting.run(migrationKey, JSON.stringify('1'), new Date().toISOString());
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  runLegacyUploadPathsMigrationOnce();
 
   function listEntities() {
     return stmtListEntities.all().map(rowToEntity);
@@ -448,7 +885,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
         ? String(input.model).trim()
         : cleanEngine === 'local'
           ? ''
-          : 'gemini-4-hydrogen-high';
+          : 'gemini-4-hydrogen-medium';
     const members = kind === 'group' ? sanitizeGroupMembers(input.members) : [];
     const role =
       kind === 'group'
@@ -607,6 +1044,16 @@ export function createDatabase(dataDir = resolveDataDir()) {
 
     values.push(String(id));
     db.prepare(`UPDATE bots SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+    if (Object.prototype.hasOwnProperty.call(patch, 'agyConversationId')) {
+      const activeSess = ensureActiveSession(id);
+      if (activeSess) {
+        db.prepare('UPDATE bot_sessions SET agy_conversation_id = ?, updated_at = ? WHERE id = ?').run(
+          patch.agyConversationId ? String(patch.agyConversationId) : null,
+          new Date().toISOString(),
+          activeSess.id
+        );
+      }
+    }
     return getEntity(id);
   }
 
@@ -617,6 +1064,9 @@ export function createDatabase(dataDir = resolveDataDir()) {
     db.exec('BEGIN');
     try {
       stmtDeleteThreadMessages.run(existing.id);
+      stmtDeleteBotSessions.run(existing.id);
+      db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ? OR bot_id = ?').run(existing.id, existing.id);
+      db.prepare("DELETE FROM permission_grants WHERE scope = 'thread' AND scope_id = ?").run(existing.id);
       const res = stmtDeleteBot.run(existing.id);
 
       if (existing.kind !== 'group') {
@@ -647,21 +1097,191 @@ export function createDatabase(dataDir = resolveDataDir()) {
     }
   }
 
+  function resolveCursorSeq(threadId, rawCursor, label = 'cursor') {
+    const clean = String(rawCursor ?? '').trim();
+    if (!clean) return null;
+    if (/^\d+$/.test(clean)) {
+      const num = Number(clean);
+      if (!Number.isSafeInteger(num) || num <= 0) {
+        const err = new Error(`Invalid ${label} cursor`);
+        err.statusCode = 400;
+        throw err;
+      }
+      return num;
+    }
+    const found = stmtGetMessageSeqById.get(String(threadId), clean);
+    if (!found || !Number(found.seq)) {
+      const err = new Error(`Unknown ${label} cursor for thread`);
+      err.statusCode = 400;
+      throw err;
+    }
+    return Number(found.seq);
+  }
+
+  function getMessagesPage(threadId, opts = {}) {
+    const tid = String(threadId);
+    const hasBefore = opts?.before !== undefined && opts?.before !== null && String(opts.before).trim() !== '';
+    const hasAfter = opts?.after !== undefined && opts?.after !== null && String(opts.after).trim() !== '';
+    if (hasBefore && hasAfter) {
+      const err = new Error('Cannot specify both before and after cursors');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const defaultLimit = hasBefore || hasAfter ? 50 : 200;
+    const rawLimit = opts?.limit !== undefined && opts?.limit !== null && opts?.limit !== '' ? Number(opts.limit) : defaultLimit;
+    if (!Number.isFinite(rawLimit) || rawLimit < 1) {
+      const err = new Error('limit must be a positive integer');
+      err.statusCode = 400;
+      throw err;
+    }
+    const limit = Math.max(1, Math.min(500, Math.floor(rawLimit)));
+
+    const activeSession = opts?.sessionId
+      ? { id: String(opts.sessionId) }
+      : ensureActiveSession(tid);
+    const sid = activeSession.id;
+    const stats = stmtGetThreadSeqStats.get(tid, sid);
+    const latestSeq = Number(stats?.max_seq || 0);
+
+    let rows = [];
+    let hasMoreBefore = false;
+    let hasMoreAfter = false;
+
+    if (hasBefore) {
+      const beforeSeq = resolveCursorSeq(tid, opts.before, 'before');
+      const fetched = db
+        .prepare('SELECT * FROM messages WHERE thread_id = ? AND session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?')
+        .all(tid, sid, beforeSeq, limit + 1);
+      hasMoreBefore = fetched.length > limit;
+      rows = (hasMoreBefore ? fetched.slice(0, limit) : fetched).reverse();
+      hasMoreAfter = Boolean(
+        db.prepare('SELECT 1 FROM messages WHERE thread_id = ? AND session_id = ? AND seq >= ? LIMIT 1').get(tid, sid, beforeSeq)
+      );
+    } else if (hasAfter) {
+      const afterSeq = resolveCursorSeq(tid, opts.after, 'after');
+      const fetched = db
+        .prepare('SELECT * FROM messages WHERE thread_id = ? AND session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
+        .all(tid, sid, afterSeq, limit + 1);
+      hasMoreAfter = fetched.length > limit;
+      rows = hasMoreAfter ? fetched.slice(0, limit) : fetched;
+      hasMoreBefore = Boolean(
+        db.prepare('SELECT 1 FROM messages WHERE thread_id = ? AND session_id = ? AND seq <= ? LIMIT 1').get(tid, sid, afterSeq)
+      );
+    } else {
+      const fetched = db
+        .prepare('SELECT * FROM messages WHERE thread_id = ? AND session_id = ? ORDER BY seq DESC LIMIT ?')
+        .all(tid, sid, limit + 1);
+      hasMoreBefore = fetched.length > limit;
+      rows = (hasMoreBefore ? fetched.slice(0, limit) : fetched).reverse();
+      hasMoreAfter = false;
+    }
+
+    const messages = rows.map(rowToMessage);
+    return {
+      messages,
+      hasMoreBefore,
+      hasMoreAfter,
+      oldestCursor: messages.length ? String(messages[0].seq) : null,
+      newestCursor: messages.length ? String(messages[messages.length - 1].seq) : null,
+      latestSeq,
+    };
+  }
+
+  function getThreadMeta(threadId, loadedMessages = null) {
+    const tid = String(threadId);
+    const activeSession = ensureActiveSession(tid);
+    const stats = stmtGetThreadSeqStats.get(tid, activeSession.id);
+    const totalCount = Number(stats?.cnt || 0);
+    const minSeq = stats?.min_seq != null ? Number(stats.min_seq) : null;
+    const maxSeq = stats?.max_seq != null ? Number(stats.max_seq) : 0;
+
+    if (Array.isArray(loadedMessages)) {
+      const oldestLoadedSeq = loadedMessages.length ? Number(loadedMessages[0].seq || 0) : null;
+      const newestLoadedSeq = loadedMessages.length
+        ? Number(loadedMessages[loadedMessages.length - 1].seq || 0)
+        : null;
+      const hasMoreBefore =
+        loadedMessages.length > 0
+          ? Boolean(minSeq !== null && oldestLoadedSeq !== null && minSeq < oldestLoadedSeq)
+          : totalCount > 0;
+      return {
+        totalCount,
+        hasMoreBefore,
+        oldestCursor: oldestLoadedSeq ? String(oldestLoadedSeq) : null,
+        newestCursor: newestLoadedSeq ? String(newestLoadedSeq) : null,
+        latestSeq: maxSeq,
+      };
+    }
+
+    return {
+      totalCount,
+      hasMoreBefore: totalCount > 0,
+      oldestCursor: minSeq ? String(minSeq) : null,
+      newestCursor: maxSeq ? String(maxSeq) : null,
+      latestSeq: maxSeq,
+    };
+  }
+
+  function getSyncDelta({ since = 0, limit = 200 } = {}) {
+    const rawSince = Number(since || 0);
+    const sinceSeq = Number.isFinite(rawSince) && rawSince > 0 ? Math.floor(rawSince) : 0;
+    const rawLimit = Number(limit || 200);
+    const pageLimit = Math.max(1, Math.min(500, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 200));
+
+    const fetched = db
+      .prepare(`
+        SELECT m.* FROM messages m
+        LEFT JOIN bot_sessions s ON s.id = m.session_id
+        WHERE m.updated_seq > ?
+          AND (m.session_id IS NULL OR s.is_active = 1)
+        ORDER BY m.updated_seq ASC
+        LIMIT ?
+      `)
+      .all(sinceSeq, pageLimit + 1);
+    const hasMore = fetched.length > pageLimit;
+    const slice = hasMore ? fetched.slice(0, pageLimit) : fetched;
+    const messages = slice.map(rowToMessage);
+
+    const clearedThreads = db
+      .prepare('SELECT id, cleared_seq FROM bots WHERE cleared_seq > ? ORDER BY cleared_seq ASC')
+      .all(sinceSeq)
+      .map((r) => ({
+        threadId: r.id,
+        clearedSeq: Number(r.cleared_seq || 0),
+      }));
+
+    const syncCursor = getSyncCursor();
+    const nextCursor =
+      hasMore && messages.length ? Number(messages[messages.length - 1].updatedSeq || syncCursor) : syncCursor;
+
+    return {
+      syncCursor,
+      nextCursor,
+      hasMore,
+      messages,
+      clearedThreads,
+      entities: listEntities(),
+    };
+  }
+
   function getMessages(threadId, opts = {}) {
+    const tid = String(threadId);
     const limit = Math.max(1, Math.min(1000, Number(opts?.limit || 200)));
+    const sid = opts?.sessionId ? String(opts.sessionId) : ensureActiveSession(tid).id;
     const rows = db
       .prepare(
         `
         SELECT * FROM (
-          SELECT rowid AS _rid, * FROM messages
-          WHERE thread_id = ?
-          ORDER BY rowid DESC
+          SELECT * FROM messages
+          WHERE thread_id = ? AND session_id = ?
+          ORDER BY seq DESC
           LIMIT ?
         )
-        ORDER BY _rid ASC
+        ORDER BY seq ASC
         `
       )
-      .all(String(threadId), limit);
+      .all(tid, sid, limit);
     return rows.map(rowToMessage);
   }
 
@@ -690,6 +1310,8 @@ export function createDatabase(dataDir = resolveDataDir()) {
           : JSON.stringify(input.meta);
     const time = input.time || nowHHMM();
     const createdAt = input.createdAt || new Date().toISOString();
+    const seq = nextSyncSeq();
+    const activeSess = input.sessionId ? { id: String(input.sessionId), title: '' } : ensureActiveSession(input.threadId);
 
     stmtInsertMessage.run(
       id,
@@ -700,8 +1322,23 @@ export function createDatabase(dataDir = resolveDataDir()) {
       text,
       metaJson,
       time,
-      createdAt
+      createdAt,
+      seq,
+      seq,
+      activeSess.id
     );
+
+    if (activeSess?.id) {
+      if (role === 'user' && text.trim() && !activeSess.title) {
+        db.prepare('UPDATE bot_sessions SET title = ?, updated_at = ? WHERE id = ?').run(
+          formatPreview(text, 64),
+          createdAt,
+          activeSess.id
+        );
+      } else {
+        db.prepare('UPDATE bot_sessions SET updated_at = ? WHERE id = ?').run(createdAt, activeSess.id);
+      }
+    }
 
     if (input.updatePreview !== false && type !== 'routing_trace' && text.trim()) {
       let preview = formatPreview(text);
@@ -761,6 +1398,9 @@ export function createDatabase(dataDir = resolveDataDir()) {
     }
 
     if (sets.length > 0) {
+      const updatedSeq = nextSyncSeq();
+      sets.push('updated_seq = ?');
+      values.push(updatedSeq);
       values.push(String(id));
       db.prepare(`UPDATE messages SET ${sets.join(', ')} WHERE id = ?`).run(...values);
     }
@@ -775,7 +1415,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
     ) {
       const latestRow = db
         .prepare(
-          "SELECT id FROM messages WHERE thread_id = ? AND type != 'routing_trace' ORDER BY rowid DESC LIMIT 1"
+          "SELECT id FROM messages WHERE thread_id = ? AND type != 'routing_trace' ORDER BY seq DESC LIMIT 1"
         )
         .get(updated.threadId);
       if (latestRow && latestRow.id === updated.id) {
@@ -798,22 +1438,382 @@ export function createDatabase(dataDir = resolveDataDir()) {
 
   function resetBotConversation(id) {
     stmtResetConversation.run(String(id));
+    const activeSess = ensureActiveSession(id);
+    if (activeSess) {
+      db.prepare('UPDATE bot_sessions SET agy_conversation_id = NULL, context_used = 0, updated_at = ? WHERE id = ?').run(
+        new Date().toISOString(),
+        activeSess.id
+      );
+      db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ? AND session_id = ?').run(
+        String(id),
+        activeSess.id
+      );
+    }
     return getEntity(id);
   }
 
   function clearThreadMessages(threadId) {
     const tid = String(threadId);
+    const activeSess = ensureActiveSession(tid);
     db.exec('BEGIN');
     try {
-      stmtDeleteThreadMessages.run(tid);
+      const clearedSeq = nextSyncSeq();
+      db.prepare('DELETE FROM messages WHERE thread_id = ? AND session_id = ?').run(tid, activeSess.id);
+      db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ? AND session_id = ?').run(tid, activeSess.id);
       stmtResetConversation.run(tid);
-      db.prepare("UPDATE bots SET unread = 0, last_preview = '', last_time = '' WHERE id = ?").run(tid);
+      db.prepare("UPDATE bot_sessions SET agy_conversation_id = NULL, title = '', context_used = 0, updated_at = ? WHERE id = ?").run(
+        new Date().toISOString(),
+        activeSess.id
+      );
+      db.prepare(
+        "UPDATE bots SET unread = 0, last_preview = '', last_time = '', cleared_seq = ? WHERE id = ?"
+      ).run(clearedSeq, tid);
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
     }
     return getEntity(tid);
+  }
+
+  function getGroupBotConversationId(groupId, botId) {
+    const gid = String(groupId || '').trim();
+    const bid = String(botId || '').trim();
+    if (!gid || !bid) return null;
+    const activeSess = ensureActiveSession(gid);
+    if (!activeSess?.id) return null;
+    const row = db
+      .prepare('SELECT agy_conversation_id FROM group_bot_sessions WHERE group_id = ? AND session_id = ? AND bot_id = ?')
+      .get(gid, activeSess.id, bid);
+    return row?.agy_conversation_id || null;
+  }
+
+  function setGroupBotConversationId(groupId, botId, conversationId) {
+    const gid = String(groupId || '').trim();
+    const bid = String(botId || '').trim();
+    if (!gid || !bid) return null;
+    const activeSess = ensureActiveSession(gid);
+    if (!activeSess?.id) return null;
+    const cleanCid = conversationId ? String(conversationId).trim() : '';
+    if (!cleanCid) {
+      db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ? AND session_id = ? AND bot_id = ?').run(
+        gid,
+        activeSess.id,
+        bid
+      );
+      return null;
+    }
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO group_bot_sessions (group_id, session_id, bot_id, agy_conversation_id, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(group_id, session_id, bot_id) DO UPDATE SET
+        agy_conversation_id = excluded.agy_conversation_id,
+        updated_at = excluded.updated_at
+    `).run(gid, activeSess.id, bid, cleanCid, nowIso);
+    return cleanCid;
+  }
+
+  function clearGroupBotSessions(groupId, sessionId = null) {
+    const gid = String(groupId || '').trim();
+    if (!gid) return 0;
+    const info = sessionId
+      ? db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ? AND session_id = ?').run(gid, String(sessionId))
+      : db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ?').run(gid);
+    return Number(info?.changes || 0);
+  }
+
+  function rowToBotSession(row) {
+    if (!row) return null;
+    const stats = db
+      .prepare('SELECT COUNT(*) AS cnt FROM messages WHERE thread_id = ? AND session_id = ?')
+      .get(row.bot_id, row.id);
+    const lastMsg = db
+      .prepare("SELECT text, time FROM messages WHERE thread_id = ? AND session_id = ? AND type != 'routing_trace' ORDER BY seq DESC LIMIT 1")
+      .get(row.bot_id, row.id);
+    return {
+      id: row.id,
+      botId: row.bot_id,
+      title: row.title || (lastMsg?.text ? formatPreview(lastMsg.text, 48) : ''),
+      agyConversationId: row.agy_conversation_id || null,
+      isActive: Boolean(row.is_active),
+      messageCount: Number(stats?.cnt || 0),
+      lastPreview: lastMsg?.text ? formatPreview(lastMsg.text, 64) : '',
+      contextUsed: Number(row.context_used || 0),
+      contextWindow: Number(row.context_window || 0),
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  function listBotSessions(botId) {
+    const tid = String(botId);
+    ensureActiveSession(tid);
+    const rows = db
+      .prepare('SELECT * FROM bot_sessions WHERE bot_id = ? ORDER BY is_active DESC, updated_at DESC')
+      .all(tid);
+    return rows
+      .map(rowToBotSession)
+      .filter((s) => s && (s.isActive || s.messageCount > 0));
+  }
+
+  function createNewBotSession(botId, { contextUsed = 0, contextWindow = 0 } = {}) {
+    const tid = String(botId);
+    const existingBot = getEntity(tid);
+    if (!existingBot) return null;
+
+    const current = ensureActiveSession(tid);
+    const currentCount = Number(
+      db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE thread_id = ? AND session_id = ?').get(tid, current.id)?.cnt || 0
+    );
+    const nowIso = new Date().toISOString();
+
+    if (currentCount === 0) {
+      db.prepare('UPDATE bot_sessions SET agy_conversation_id = NULL, context_used = 0, updated_at = ? WHERE id = ?').run(
+        nowIso,
+        current.id
+      );
+      stmtResetConversation.run(tid);
+      return {
+        session: rowToBotSession(db.prepare('SELECT * FROM bot_sessions WHERE id = ?').get(current.id)),
+        previousSession: null,
+        entity: getEntity(tid),
+        reusedEmpty: true,
+      };
+    }
+
+    const newSessId = `sess_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const firstUser = db
+      .prepare("SELECT text FROM messages WHERE thread_id = ? AND session_id = ? AND role = 'user' ORDER BY seq ASC LIMIT 1")
+      .get(tid, current.id);
+    const archiveTitle = current.title || (firstUser?.text ? formatPreview(firstUser.text, 64) : '');
+
+    db.exec('BEGIN');
+    try {
+      const clearedSeq = nextSyncSeq();
+      db.prepare(`
+        UPDATE bot_sessions
+        SET is_active = 0,
+            title = ?,
+            agy_conversation_id = COALESCE(agy_conversation_id, ?),
+            context_used = CASE WHEN ? > 0 THEN ? ELSE context_used END,
+            context_window = CASE WHEN ? > 0 THEN ? ELSE context_window END,
+            updated_at = ?
+        WHERE id = ?
+      `).run(
+        archiveTitle,
+        existingBot.agyConversationId || null,
+        Math.floor(Number(contextUsed) || 0),
+        Math.floor(Number(contextUsed) || 0),
+        Math.floor(Number(contextWindow) || 0),
+        Math.floor(Number(contextWindow) || 0),
+        nowIso,
+        current.id
+      );
+
+      db.prepare(`
+        INSERT INTO bot_sessions (id, bot_id, title, agy_conversation_id, is_active, context_used, context_window, created_at, updated_at)
+        VALUES (?, ?, '', NULL, 1, 0, ?, ?, ?)
+      `).run(newSessId, tid, Math.floor(Number(contextWindow) || 0), nowIso, nowIso);
+
+      db.prepare(
+        "UPDATE bots SET agy_conversation_id = NULL, unread = 0, last_preview = '', last_time = '', cleared_seq = ? WHERE id = ?"
+      ).run(clearedSeq, tid);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return {
+      session: rowToBotSession(db.prepare('SELECT * FROM bot_sessions WHERE id = ?').get(newSessId)),
+      previousSession: rowToBotSession(db.prepare('SELECT * FROM bot_sessions WHERE id = ?').get(current.id)),
+      entity: getEntity(tid),
+      reusedEmpty: false,
+    };
+  }
+
+  function activateBotSession(botId, sessionId, { currentContextUsed = 0, currentContextWindow = 0 } = {}) {
+    const tid = String(botId);
+    const sid = String(sessionId);
+    const target = db.prepare('SELECT * FROM bot_sessions WHERE id = ? AND bot_id = ?').get(sid, tid);
+    if (!target) return null;
+
+    const nowIso = new Date().toISOString();
+    const prevActive = ensureActiveSession(tid);
+    const existingBot = getEntity(tid);
+
+    db.exec('BEGIN');
+    try {
+      const clearedSeq = nextSyncSeq();
+      if (prevActive && prevActive.id !== sid) {
+        db.prepare(`
+          UPDATE bot_sessions
+          SET is_active = 0,
+              agy_conversation_id = COALESCE(agy_conversation_id, ?),
+              context_used = CASE WHEN ? > 0 THEN ? ELSE context_used END,
+              context_window = CASE WHEN ? > 0 THEN ? ELSE context_window END
+          WHERE id = ?
+        `).run(
+          existingBot?.agyConversationId || null,
+          Math.floor(Number(currentContextUsed) || 0),
+          Math.floor(Number(currentContextUsed) || 0),
+          Math.floor(Number(currentContextWindow) || 0),
+          Math.floor(Number(currentContextWindow) || 0),
+          prevActive.id
+        );
+      }
+
+      db.prepare('UPDATE bot_sessions SET is_active = 0 WHERE bot_id = ?').run(tid);
+      db.prepare('UPDATE bot_sessions SET is_active = 1, updated_at = ? WHERE id = ?').run(nowIso, sid);
+
+      const lastMsg = db
+        .prepare("SELECT text, time, created_at FROM messages WHERE thread_id = ? AND session_id = ? AND type != 'routing_trace' ORDER BY seq DESC LIMIT 1")
+        .get(tid, sid);
+      db.prepare(
+        'UPDATE bots SET agy_conversation_id = ?, unread = 0, last_preview = ?, last_time = ?, cleared_seq = ? WHERE id = ?'
+      ).run(
+        target.agy_conversation_id || null,
+        lastMsg?.text ? formatPreview(lastMsg.text) : '',
+        lastMsg?.time || '',
+        clearedSeq,
+        tid
+      );
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return {
+      session: rowToBotSession(db.prepare('SELECT * FROM bot_sessions WHERE id = ?').get(sid)),
+      entity: getEntity(tid),
+      messages: getMessages(tid, { sessionId: sid }),
+    };
+  }
+
+  function deleteBotSession(botId, sessionId) {
+    const tid = String(botId);
+    const sid = String(sessionId);
+    const target = db.prepare('SELECT * FROM bot_sessions WHERE id = ? AND bot_id = ?').get(sid, tid);
+    if (!target) return { deleted: false, reason: 'not_found' };
+    if (target.is_active) return { deleted: false, reason: 'cannot_delete_active' };
+    db.exec('BEGIN');
+    try {
+      db.prepare('DELETE FROM messages WHERE thread_id = ? AND session_id = ?').run(tid, sid);
+      db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ? AND session_id = ?').run(tid, sid);
+      db.prepare('DELETE FROM bot_sessions WHERE id = ?').run(sid);
+      db.exec('COMMIT');
+      return { deleted: true };
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  function createClientToken({ name, platform = 'unknown', tokenHash, tokenPrefix = '' }) {
+    const cleanName = String(name || '').trim().slice(0, 80) || 'Paired Device';
+    const cleanPlatform = String(platform || 'unknown').trim().toLowerCase().slice(0, 32) || 'unknown';
+    const id = `tok_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const nowIso = new Date().toISOString();
+    stmtInsertClientToken.run(
+      id,
+      cleanName,
+      cleanPlatform,
+      String(tokenHash),
+      String(tokenPrefix || '').slice(0, 24),
+      nowIso,
+      nowIso
+    );
+    return rowToClientToken(stmtGetClientTokenById.get(id));
+  }
+
+  function findActiveTokenByHash(tokenHash) {
+    if (!tokenHash) return null;
+    return rowToClientToken(stmtFindActiveTokenByHash.get(String(tokenHash)));
+  }
+
+  function listClientTokens() {
+    return stmtListClientTokens.all().map(rowToClientToken);
+  }
+
+  function touchClientToken(id, nowIso = new Date().toISOString()) {
+    if (!id) return;
+    stmtTouchClientToken.run(String(nowIso), String(id));
+  }
+
+  function revokeClientToken(id) {
+    if (!id) return null;
+    const nowIso = new Date().toISOString();
+    const res = stmtRevokeClientToken.run(nowIso, String(id));
+    if (!Number(res?.changes || 0)) return null;
+    return rowToClientToken(stmtGetClientTokenById.get(String(id)));
+  }
+
+  function createPairingCode({ codeHash, label = '', expiresAt }) {
+    const nowIso = new Date().toISOString();
+    stmtPrunePairingCodes.run(nowIso);
+    const id = `pair_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    stmtInsertPairingCode.run(
+      id,
+      String(codeHash),
+      String(label || '').trim().slice(0, 80),
+      nowIso,
+      String(expiresAt)
+    );
+    return { id, label: String(label || '').trim().slice(0, 80), createdAt: nowIso, expiresAt: String(expiresAt) };
+  }
+
+  function exchangePairingCode({
+    codeHash,
+    nowIso = new Date().toISOString(),
+    deviceName = 'Paired Device',
+    platform = 'unknown',
+    tokenHash,
+    tokenPrefix = '',
+  }) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = stmtGetPairingCodeByHash.get(String(codeHash || ''));
+      if (!row) {
+        db.exec('ROLLBACK');
+        return { ok: false, reason: 'invalid' };
+      }
+      if (row.consumed_at) {
+        db.exec('ROLLBACK');
+        return { ok: false, reason: 'consumed' };
+      }
+      if (row.expires_at <= nowIso) {
+        db.exec('ROLLBACK');
+        return { ok: false, reason: 'expired' };
+      }
+
+      const tokenId = `tok_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+      const cleanName = String(deviceName || '').trim().slice(0, 80) || 'Paired Device';
+      const cleanPlatform = String(platform || 'unknown').trim().toLowerCase().slice(0, 32) || 'unknown';
+      stmtInsertClientToken.run(
+        tokenId,
+        cleanName,
+        cleanPlatform,
+        String(tokenHash),
+        String(tokenPrefix || '').slice(0, 24),
+        nowIso,
+        nowIso
+      );
+      const consumed = stmtConsumePairingCode.run(nowIso, tokenId, row.id);
+      if (!Number(consumed?.changes || 0)) {
+        db.exec('ROLLBACK');
+        return { ok: false, reason: 'consumed' };
+      }
+      db.exec('COMMIT');
+      return {
+        ok: true,
+        device: rowToClientToken(stmtGetClientTokenById.get(tokenId)),
+      };
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   function createDispatchRun(run = {}) {
@@ -928,6 +1928,122 @@ export function createDatabase(dataDir = resolveDataDir()) {
     return Number(info?.changes || 0);
   }
 
+  function mapPermissionGrantRow(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      signature: row.signature,
+      scope: row.scope || 'global',
+      scopeId: row.scope_id || '',
+      toolName: row.tool_name || '',
+      displayLabel: row.display_label || row.signature,
+      matchKind: row.match_kind || 'cmd',
+      sampleDetail: row.sample_detail || '',
+      hitCount: Number(row.hit_count || 0),
+      createdAt: row.created_at,
+      lastUsedAt: row.last_used_at || null,
+    };
+  }
+
+  function listPermissionGrants() {
+    return db
+      .prepare('SELECT * FROM permission_grants ORDER BY COALESCE(last_used_at, created_at) DESC, created_at DESC')
+      .all()
+      .map(mapPermissionGrantRow);
+  }
+
+  function getPermissionGrant(id) {
+    const row = db.prepare('SELECT * FROM permission_grants WHERE id = ?').get(String(id || ''));
+    return mapPermissionGrantRow(row);
+  }
+
+  function findMatchingPermissionGrant(signature, threadId = '') {
+    const sig = String(signature || '').trim();
+    if (!sig) return null;
+    const tid = String(threadId || '').trim();
+    const row = tid
+      ? db
+          .prepare(
+            `SELECT * FROM permission_grants
+             WHERE signature = ?
+               AND ((scope = 'thread' AND scope_id = ?) OR (scope = 'global' AND scope_id = ''))
+             ORDER BY CASE WHEN scope = 'thread' THEN 0 ELSE 1 END
+             LIMIT 1`
+          )
+          .get(sig, tid)
+      : db
+          .prepare(
+            `SELECT * FROM permission_grants
+             WHERE signature = ? AND scope = 'global' AND scope_id = ''
+             LIMIT 1`
+          )
+          .get(sig);
+    return mapPermissionGrantRow(row);
+  }
+
+  function upsertPermissionGrant({
+    signature,
+    scope = 'global',
+    scopeId = '',
+    toolName = '',
+    displayLabel = '',
+    matchKind = 'cmd',
+    sampleDetail = '',
+  }) {
+    const sig = String(signature || '').trim();
+    if (!sig) {
+      throw new Error('Permission grant signature is required');
+    }
+    const cleanScope = scope === 'thread' && String(scopeId || '').trim() ? 'thread' : 'global';
+    const cleanScopeId = cleanScope === 'thread' ? String(scopeId).trim() : '';
+    const id = `grant_${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+
+    db.prepare(
+      `INSERT INTO permission_grants (
+        id, signature, scope, scope_id, tool_name, display_label, match_kind, sample_detail, hit_count, created_at, last_used_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL)
+      ON CONFLICT(signature, scope, scope_id) DO UPDATE SET
+        tool_name = excluded.tool_name,
+        display_label = excluded.display_label,
+        match_kind = excluded.match_kind,
+        sample_detail = excluded.sample_detail`
+    ).run(
+      id,
+      sig,
+      cleanScope,
+      cleanScopeId,
+      String(toolName || '').trim(),
+      String(displayLabel || sig).trim(),
+      String(matchKind || 'cmd').trim(),
+      String(sampleDetail || '').slice(0, 220),
+      now
+    );
+
+    const row = db
+      .prepare('SELECT * FROM permission_grants WHERE signature = ? AND scope = ? AND scope_id = ?')
+      .get(sig, cleanScope, cleanScopeId);
+    return mapPermissionGrantRow(row);
+  }
+
+  function touchPermissionGrantHit(id) {
+    const now = new Date().toISOString();
+    const info = db
+      .prepare('UPDATE permission_grants SET hit_count = hit_count + 1, last_used_at = ? WHERE id = ?')
+      .run(now, String(id || ''));
+    return Number(info?.changes || 0) > 0;
+  }
+
+  function deletePermissionGrant(id) {
+    const info = db.prepare('DELETE FROM permission_grants WHERE id = ?').run(String(id || ''));
+    return Number(info?.changes || 0) > 0;
+  }
+
+  function clearPermissionGrants() {
+    const info = db.prepare('DELETE FROM permission_grants').run();
+    return Number(info?.changes || 0);
+  }
+
   function close() {
     try {
       db.close();
@@ -947,11 +2063,29 @@ export function createDatabase(dataDir = resolveDataDir()) {
     updateBot,
     deleteBot,
     getMessages,
+    getMessagesPage,
+    getThreadMeta,
+    getSyncCursor,
+    getSyncDelta,
     addMessage,
     updateMessage,
     markRead,
     resetBotConversation,
     clearThreadMessages,
+    getGroupBotConversationId,
+    setGroupBotConversationId,
+    clearGroupBotSessions,
+    listBotSessions,
+    createNewBotSession,
+    activateBotSession,
+    deleteBotSession,
+    createClientToken,
+    findActiveTokenByHash,
+    listClientTokens,
+    touchClientToken,
+    revokeClientToken,
+    createPairingCode,
+    exchangePairingCode,
     createDispatchRun,
     updateDispatchRun,
     listDispatchRuns,
@@ -959,5 +2093,12 @@ export function createDatabase(dataDir = resolveDataDir()) {
     deleteActiveInteractiveRun,
     listActiveInteractiveRuns,
     clearActiveInteractiveRuns,
+    listPermissionGrants,
+    getPermissionGrant,
+    findMatchingPermissionGrant,
+    upsertPermissionGrant,
+    touchPermissionGrantHit,
+    deletePermissionGrant,
+    clearPermissionGrants,
   };
 }

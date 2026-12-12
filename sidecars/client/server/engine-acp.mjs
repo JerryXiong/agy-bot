@@ -8,6 +8,20 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ACP_CLIENT_VERSION = (() => {
+  try {
+    const manifestPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'plugin.json');
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    if (typeof parsed?.version === 'string' && parsed.version.trim()) {
+      return parsed.version.trim();
+    }
+  } catch {
+    // Fallback if manifest unavailable
+  }
+  return '0.0.0';
+})();
 
 let defaultProxyConfigGetter = null;
 
@@ -119,8 +133,15 @@ export async function resolveEffectiveAcpProxy(rawConfig, env = process.env, pla
     };
   }
 
-  let candidate = '';
-  let source = 'none';
+  const candidates = [];
+  const seenUrls = new Set();
+  const pushCandidate = (url, src) => {
+    if (url && !seenUrls.has(url)) {
+      seenUrls.add(url);
+      candidates.push({ url, source: src });
+    }
+  };
+
   const envProxy =
     env.AGY_BOT_UPSTREAM_PROXY ||
     env.HTTPS_PROXY ||
@@ -130,52 +151,64 @@ export async function resolveEffectiveAcpProxy(rawConfig, env = process.env, pla
     '';
   if (String(envProxy).trim()) {
     try {
-      candidate = validateProxyUrl(envProxy, { allowEmpty: true });
-      if (candidate) source = 'env';
+      pushCandidate(validateProxyUrl(envProxy, { allowEmpty: true }), 'env');
     } catch {
-      candidate = '';
+      // ignore invalid env proxy URL
     }
   }
 
-  if (!candidate && platform === 'darwin') {
+  if (platform === 'darwin') {
     try {
       const scutilOut = execFileSync('scutil', ['--proxy'], { encoding: 'utf8', timeout: 1500 });
-      candidate = parseScutilProxyOutput(scutilOut);
-      if (candidate) source = 'system';
+      pushCandidate(parseScutilProxyOutput(scutilOut), 'system');
     } catch {
-      candidate = '';
+      // ignore scutil failure
     }
   }
 
-  if (!candidate) {
+  if (candidates.length === 0) {
     return { mode: 'auto', customUrl: cfg.customUrl, effectiveUrl: '', source: 'none', detectedUrl: '', reachable: true };
   }
 
-  const reachable = await probeLocalProxyReachable(candidate, 150);
-  if (!reachable) {
-    return {
-      mode: 'auto',
-      customUrl: cfg.customUrl,
-      effectiveUrl: '',
-      source: 'unreachable',
-      detectedUrl: candidate,
-      reachable: false,
-    };
+  for (const item of candidates) {
+    const reachable = await probeLocalProxyReachable(item.url, 150);
+    if (reachable) {
+      return {
+        mode: 'auto',
+        customUrl: cfg.customUrl,
+        effectiveUrl: item.url,
+        source: item.source,
+        detectedUrl: item.url,
+        reachable: true,
+      };
+    }
   }
 
   return {
     mode: 'auto',
     customUrl: cfg.customUrl,
-    effectiveUrl: candidate,
-    source,
-    detectedUrl: candidate,
-    reachable: true,
+    effectiveUrl: '',
+    source: 'unreachable',
+    detectedUrl: candidates[0].url,
+    reachable: false,
   };
 }
 
 export function buildAcpChildEnv(baseEnv = process.env, proxyResolution = null) {
   const out = { ...(baseEnv || {}) };
-  if (proxyResolution?.mode === 'direct') {
+  for (const certVar of [
+    'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
+    'SSL_CERT_FILE',
+    'NODE_EXTRA_CA_CERTS',
+    'CURL_CA_BUNDLE',
+    'REQUESTS_CA_BUNDLE',
+  ]) {
+    if (out[certVar] && !isExistingFile(out[certVar])) {
+      delete out[certVar];
+    }
+  }
+  const effectiveUrl = String(proxyResolution?.effectiveUrl || '').trim();
+  if (proxyResolution?.mode === 'direct' || (proxyResolution && !effectiveUrl)) {
     delete out.HTTP_PROXY;
     delete out.HTTPS_PROXY;
     delete out.ALL_PROXY;
@@ -184,12 +217,13 @@ export function buildAcpChildEnv(baseEnv = process.env, proxyResolution = null) 
     delete out.all_proxy;
     return out;
   }
-  const effectiveUrl = String(proxyResolution?.effectiveUrl || '').trim();
   if (effectiveUrl) {
     out.HTTP_PROXY = effectiveUrl;
     out.HTTPS_PROXY = effectiveUrl;
     out.http_proxy = effectiveUrl;
     out.https_proxy = effectiveUrl;
+    delete out.ALL_PROXY;
+    delete out.all_proxy;
     const existingNoProxy = String(out.NO_PROXY || out.no_proxy || '')
       .split(',')
       .map((s) => s.trim())
@@ -288,10 +322,10 @@ export function isAcpAvailable() {
 
 export function mapAcpModelId(model) {
   const raw = String(model || '').trim();
-  if (!raw) return 'gemini-4-hydrogen-high';
+  if (!raw) return 'gemini-4-hydrogen-medium';
   const lower = raw.toLowerCase();
-  if (lower === 'pro' || lower === 'gemini 4 pro') return 'gemini-4-neon-high';
-  if (lower === 'flash' || lower === 'gemini 4 flash') return 'gemini-4-hydrogen-high';
+  if (lower === 'pro' || lower === 'gemini 4 pro') return 'gemini-4-neon-medium';
+  if (lower === 'flash' || lower === 'gemini 4 flash') return 'gemini-4-hydrogen-medium';
   if (lower === 'flash_lite' || lower === 'flash-lite' || lower === 'gemini 4 flash lite') {
     return 'gemini-4-hydrogen-low';
   }
@@ -452,10 +486,16 @@ function formatAcpToolSummary(tc) {
   return name;
 }
 
-function normalizeUsage(rawUsage, fallbackUsed = 0) {
+function normalizeUsage(rawUsage, fallbackUsed = 0, contextWindow = 0) {
   if (!rawUsage || typeof rawUsage !== 'object') {
     if (fallbackUsed > 0) {
-      return { inputTokens: fallbackUsed, outputTokens: 0, cacheReadTokens: 0 };
+      return {
+        inputTokens: fallbackUsed,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        contextUsed: fallbackUsed,
+        contextWindow: contextWindow > 0 ? contextWindow : 0,
+      };
     }
     return null;
   }
@@ -467,6 +507,8 @@ function normalizeUsage(rawUsage, fallbackUsed = 0) {
     ),
     thoughtTokens: Number(rawUsage.thoughtTokens ?? rawUsage.thought_tokens ?? 0),
     totalTokens: Number(rawUsage.totalTokens ?? rawUsage.total_tokens ?? 0),
+    contextUsed: fallbackUsed > 0 ? fallbackUsed : 0,
+    contextWindow: contextWindow > 0 ? contextWindow : 0,
   };
 }
 
@@ -499,6 +541,8 @@ export function createAcpClient(clientOpts = {}) {
         phase: 'idle',
         drainPromise: null,
         poisoned: false,
+        contextUsed: 0,
+        contextWindow: 0,
       };
       sessions.set(sessionId, entry);
     }
@@ -856,7 +900,7 @@ function rejectAllPending(err) {
           },
           clientInfo: {
             name: 'agy-bot-acp',
-            version: '0.2.3',
+            version: ACP_CLIENT_VERSION,
           },
         },
         20000
@@ -1061,7 +1105,8 @@ function rejectAllPending(err) {
 
     let partialText = '';
     let thinking = '';
-    let usedTokens = 0;
+    let usedTokens = sessionEntry.contextUsed || 0;
+    let contextWindowSize = sessionEntry.contextWindow || 0;
     const toolMap = new Map();
     const toolOrder = [];
     let settled = false;
@@ -1084,7 +1129,16 @@ function rejectAllPending(err) {
         steps: [],
         completedToolCount,
         model: sessions.get(sessionId)?.model || mapAcpModelId(bot?.model),
-        usage: usedTokens > 0 ? { inputTokens: usedTokens, outputTokens: 0, cacheReadTokens: 0 } : null,
+        usage:
+          usedTokens > 0
+            ? {
+                inputTokens: usedTokens,
+                outputTokens: 0,
+                cacheReadTokens: 0,
+                contextUsed: usedTokens,
+                contextWindow: contextWindowSize,
+              }
+            : null,
       };
     };
 
@@ -1196,8 +1250,14 @@ function rejectAllPending(err) {
           }
           onProgress?.(buildProgressPayload('tool_use'));
         } else if (kind === 'usage_update') {
-          if (typeof update.used === 'number') {
+          if (typeof update.used === 'number' && update.used >= 0) {
             usedTokens = update.used;
+            sessionEntry.contextUsed = update.used;
+          }
+          const rawSize = update.size ?? update.limit ?? update.contextWindow ?? update.maxTokens;
+          if (typeof rawSize === 'number' && rawSize > 0) {
+            contextWindowSize = rawSize;
+            sessionEntry.contextWindow = rawSize;
           }
         }
 
@@ -1262,7 +1322,7 @@ function rejectAllPending(err) {
           completedToolCount,
           conversationId: sessionId,
           model: sessions.get(sessionId)?.model || mapAcpModelId(bot?.model),
-          usage: normalizeUsage(promptRes?.usage, usedTokens),
+          usage: normalizeUsage(promptRes?.usage, usedTokens, contextWindowSize),
           stopReason: promptRes?.stopReason || 'end_turn',
         },
       };
@@ -1432,6 +1492,15 @@ function rejectAllPending(err) {
     close,
     getAvailableModels: () => [...cachedModels],
     getTier: () => cachedTier,
+    getSessionContextUsage: (sessionId) => {
+      if (!sessionId) return null;
+      const entry = sessions.get(String(sessionId));
+      if (!entry || (!entry.contextUsed && !entry.contextWindow)) return null;
+      return {
+        used: Number(entry.contextUsed || 0),
+        windowSize: Number(entry.contextWindow || 0),
+      };
+    },
     getConnectionState: () => ({
       connected: isChildAlive(child),
       pid: child?.pid || null,
@@ -1454,6 +1523,10 @@ function getDefaultClient() {
 
 export function getAcpAvailableModels() {
   return defaultClient ? defaultClient.getAvailableModels() : [];
+}
+
+export function getAcpSessionContextUsage(sessionId) {
+  return defaultClient ? defaultClient.getSessionContextUsage(sessionId) : null;
 }
 
 export function getAcpConnectionState() {

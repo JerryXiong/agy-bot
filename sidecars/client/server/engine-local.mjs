@@ -8,8 +8,87 @@ export const LOCAL_LLM_PRESETS = {
   omlx: { id: 'omlx', label: 'oMLX', defaultUrl: 'http://127.0.0.1:8000' },
   lmstudio: { id: 'lmstudio', label: 'LM Studio', defaultUrl: 'http://127.0.0.1:1234' },
   ollama: { id: 'ollama', label: 'Ollama', defaultUrl: 'http://127.0.0.1:11434' },
+  deepseek: { id: 'deepseek', label: 'DeepSeek', defaultUrl: 'https://api.deepseek.com' },
+  openrouter: { id: 'openrouter', label: 'OpenRouter', defaultUrl: 'https://openrouter.ai/api' },
+  openai: { id: 'openai', label: 'OpenAI', defaultUrl: 'https://api.openai.com' },
   custom: { id: 'custom', label: 'Custom OpenAI API', defaultUrl: 'http://127.0.0.1:8000' },
 };
+
+export function parseQualifiedModelId(rawModel) {
+  const raw = String(rawModel || '').trim();
+  const sep = raw.indexOf('::');
+  if (sep > 0) {
+    return {
+      providerId: raw.slice(0, sep).trim(),
+      modelId: raw.slice(sep + 2).trim(),
+    };
+  }
+  return { providerId: null, modelId: raw };
+}
+
+export function formatQualifiedModelId(providerId, modelId) {
+  const cleanModel = String(modelId || '').trim();
+  const cleanProv = String(providerId || '').trim();
+  if (!cleanModel) return '';
+  if (!cleanProv || cleanProv === 'default') return cleanModel;
+  return `${cleanProv}::${cleanModel}`;
+}
+
+export function normalizeManualModels(raw) {
+  const items = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(/[\n,]+/)
+      : [];
+  const seen = new Set();
+  const out = [];
+  for (const entry of items) {
+    const clean = String(entry || '').trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 64) break;
+  }
+  return out;
+}
+
+export function normalizeModelProvider(raw, fallbackIndex = 0) {
+  const presetRaw = String(raw?.preset || 'custom').trim().toLowerCase();
+  const preset = Object.prototype.hasOwnProperty.call(LOCAL_LLM_PRESETS, presetRaw)
+    ? presetRaw
+    : 'custom';
+  const presetMeta = LOCAL_LLM_PRESETS[preset];
+  const rawId = String(raw?.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  const id = rawId || (fallbackIndex === 0 ? 'default' : `prov_${fallbackIndex}`);
+  const rawName = String(raw?.name || '').trim().slice(0, 64);
+  const name = rawName || presetMeta.label;
+  const baseUrl = normalizeLocalBaseUrl(raw?.baseUrl || presetMeta.defaultUrl);
+  const apiKey = typeof raw?.apiKey === 'string' ? raw.apiKey.trim() : '';
+  const enabled = raw?.enabled !== false;
+  const manualModels = normalizeManualModels(raw?.manualModels);
+  return { id, name, preset, baseUrl, apiKey, enabled, manualModels };
+}
+
+export function resolveProviderForBot(botModel, providers = []) {
+  const list = Array.isArray(providers) && providers.length > 0
+    ? providers
+    : [normalizeModelProvider({ id: 'default', ...resolveLocalConfig() }, 0)];
+  const parsed = parseQualifiedModelId(botModel);
+  let matched = null;
+  if (parsed.providerId) {
+    matched = list.find((p) => p.id === parsed.providerId) || null;
+  }
+  if (!matched) {
+    matched = list.find((p) => p.id === 'default' && p.enabled !== false)
+      || list.find((p) => p.enabled !== false)
+      || list[0];
+  }
+  return {
+    provider: matched,
+    config: resolveLocalConfig(matched),
+    modelId: parsed.modelId,
+  };
+}
 
 const CLOUD_MODEL_ALIASES = new Set([
   'pro',
@@ -105,7 +184,7 @@ export async function listLocalModels({ timeoutMs = 2500, signal, config = null 
       signal: controller.signal,
     });
     if (!res.ok) {
-      return { ok: false, baseUrl, preset: resolved.preset, models: [] };
+      return { ok: false, baseUrl, preset: resolved.preset, models: [], error: `HTTP ${res.status}` };
     }
     const json = await res.json();
     const rawList = Array.isArray(json?.data) ? json.data : [];
@@ -117,8 +196,12 @@ export async function listLocalModels({ timeoutMs = 2500, signal, config = null 
         maxModelLen: typeof m.max_model_len === 'number' ? m.max_model_len : null,
       }));
     return { ok: true, baseUrl, preset: resolved.preset, models };
-  } catch {
-    return { ok: false, baseUrl, preset: resolved.preset, models: [] };
+  } catch (err) {
+    const errMsg =
+      err?.name === 'AbortError'
+        ? `Timed out after ${timeoutMs}ms`
+        : err?.cause?.code || err?.message || 'Connection failed';
+    return { ok: false, baseUrl, preset: resolved.preset, models: [], error: String(errMsg) };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onExternalAbort);
@@ -126,6 +209,92 @@ export async function listLocalModels({ timeoutMs = 2500, signal, config = null 
 }
 
 export const listOmlxModels = listLocalModels;
+
+export async function listProviderModels(provider, { timeoutMs = 4500, signal } = {}) {
+  const norm = normalizeModelProvider(provider);
+  if (!norm.enabled) {
+    return {
+      providerId: norm.id,
+      providerName: norm.name,
+      preset: norm.preset,
+      baseUrl: norm.baseUrl,
+      enabled: false,
+      ok: false,
+      models: [],
+      error: null,
+    };
+  }
+  const probe = await listLocalModels({ config: norm, timeoutMs, signal });
+  const merged = [];
+  const seenRawIds = new Set();
+
+  for (const m of probe.models || []) {
+    if (!m?.id || seenRawIds.has(m.id)) continue;
+    seenRawIds.add(m.id);
+    merged.push({
+      id: formatQualifiedModelId(norm.id, m.id),
+      modelId: m.id,
+      label: m.id,
+      providerId: norm.id,
+      providerName: norm.name,
+      modelType: m.modelType || 'chat',
+      maxModelLen: m.maxModelLen ?? null,
+    });
+  }
+
+  for (const manualId of norm.manualModels || []) {
+    if (seenRawIds.has(manualId)) continue;
+    seenRawIds.add(manualId);
+    merged.push({
+      id: formatQualifiedModelId(norm.id, manualId),
+      modelId: manualId,
+      label: manualId,
+      providerId: norm.id,
+      providerName: norm.name,
+      modelType: 'chat',
+      maxModelLen: null,
+    });
+  }
+
+  const effectiveOk = Boolean(probe.ok) || merged.length > 0;
+  return {
+    providerId: norm.id,
+    providerName: norm.name,
+    preset: norm.preset,
+    baseUrl: norm.baseUrl,
+    enabled: true,
+    ok: effectiveOk,
+    models: merged,
+    error: probe.ok ? null : (probe.error || null),
+  };
+}
+
+export async function listAllProvidersModels(providers = [], { timeoutMs = 4500, signal } = {}) {
+  const list = Array.isArray(providers) && providers.length > 0
+    ? providers.map((p, idx) => normalizeModelProvider(p, idx))
+    : [normalizeModelProvider({ id: 'default', ...resolveLocalConfig() }, 0)];
+
+  const results = await Promise.all(
+    list.map((prov) => listProviderModels(prov, { timeoutMs, signal }))
+  );
+
+  const flatModels = [];
+  for (const r of results) {
+    if (r.enabled && Array.isArray(r.models)) {
+      flatModels.push(...r.models);
+    }
+  }
+  const primary = results.find((r) => r.providerId === 'default') || results[0];
+  const anyOk = results.some((r) => r.enabled && r.ok);
+  return {
+    ok: anyOk,
+    baseUrl: primary?.baseUrl || 'http://127.0.0.1:8000',
+    preset: primary?.preset || 'omlx',
+    models: flatModels,
+    providers: results,
+    error: anyOk ? null : (primary?.error || null),
+  };
+}
 
 async function resolveLocalModel(botModel, config, signal) {
   const raw = String(botModel || '').trim();
@@ -338,11 +507,12 @@ async function streamOneLocalRound({
     model,
     messages,
     stream: true,
+    stream_options: { include_usage: true },
     temperature: 0.7,
     ...(Array.isArray(tools) && tools.length > 0 ? { tools, tool_choice: 'auto' } : {}),
   };
 
-  const res = await fetch(`${baseUrl}/v1/chat/completions`, {
+  let res = await fetch(`${baseUrl}/v1/chat/completions`, {
     method: 'POST',
     headers: buildLocalHeaders(config, {
       'Content-Type': 'application/json',
@@ -352,6 +522,25 @@ async function streamOneLocalRound({
   });
 
   onActivity?.();
+
+  if (res.status === 400) {
+    const errBody = await res.text().catch(() => '');
+    if (/stream_options/i.test(errBody)) {
+      const fallbackBody = { ...body };
+      delete fallbackBody.stream_options;
+      res = await fetch(`${baseUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: buildLocalHeaders(config, {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify(fallbackBody),
+        signal,
+      });
+      onActivity?.();
+    } else {
+      throw new Error(`Local LLM HTTP ${res.status}: ${errBody.slice(0, 240) || res.statusText}`);
+    }
+  }
 
   if (!res.ok) {
     const errBody = await res.text().catch(() => '');
@@ -364,6 +553,7 @@ async function streamOneLocalRound({
   let partialText = '';
   let partialThinking = '';
   let actualModel = model;
+  let roundUsage = null;
   const toolCallMap = new Map();
 
   const mergeToolCallDeltas = (deltas) => {
@@ -404,6 +594,32 @@ async function streamOneLocalRound({
 
     if (chunk?.model) {
       actualModel = String(chunk.model);
+    }
+
+    if (chunk?.usage && typeof chunk.usage === 'object') {
+      const inputTokens = Math.max(0, Number(chunk.usage.prompt_tokens ?? chunk.usage.input_tokens ?? 0));
+      const outputTokens = Math.max(0, Number(chunk.usage.completion_tokens ?? chunk.usage.output_tokens ?? 0));
+      const cacheReadTokens = Math.max(
+        0,
+        Number(
+          chunk.usage.prompt_tokens_details?.cached_tokens
+            ?? chunk.usage.cached_tokens
+            ?? chunk.usage.cache_read_tokens
+            ?? 0
+        )
+      );
+      const totalTokens = Math.max(
+        inputTokens + outputTokens,
+        Number(chunk.usage.total_tokens ?? 0)
+      );
+      if (inputTokens > 0 || outputTokens > 0 || totalTokens > 0) {
+        roundUsage = {
+          inputTokens,
+          outputTokens,
+          cacheReadTokens,
+          totalTokens,
+        };
+      }
     }
 
     const choice = chunk?.choices?.[0];
@@ -470,6 +686,7 @@ async function streamOneLocalRound({
     rawContent: partialText,
     toolCalls,
     model: actualModel,
+    usage: roundUsage,
   };
 }
 
@@ -579,6 +796,7 @@ export async function runLocalTurn({
     const allThinkingParts = [];
     let completedToolCount = 0;
     let actualModel = requestedModel;
+    let latestUsage = null;
 
     const makeChunkProgressHandler = (stepNum) => ({ text, thinking, model }) => {
       actualModel = model || actualModel;
@@ -622,6 +840,9 @@ export async function runLocalTurn({
       });
 
       actualModel = roundRes.model || actualModel;
+      if (roundRes.usage) {
+        latestUsage = roundRes.usage;
+      }
       if (roundRes.thinking) {
         allThinkingParts.push(roundRes.thinking);
       }
@@ -654,6 +875,9 @@ export async function runLocalTurn({
             onChunkProgress: makeChunkProgressHandler(round + 2),
           });
           actualModel = retryRes.model || actualModel;
+          if (retryRes.usage) {
+            latestUsage = retryRes.usage;
+          }
           if (retryRes.thinking) {
             allThinkingParts.push(retryRes.thinking);
           }
@@ -679,6 +903,7 @@ export async function runLocalTurn({
           toolCalls: allToolCalls,
           completedToolCount,
           model: actualModel,
+          usage: latestUsage,
         };
       }
 

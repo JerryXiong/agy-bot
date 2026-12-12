@@ -601,8 +601,8 @@ process.stdin.on('data', (chunk) => {
     await fs.writeFile(acpLauncher, `@echo off\r\n"${process.execPath}" "${mockAcpBin}" %*\r\n`, 'utf8');
   }
 
-  assert.equal(mapAcpModelId('pro'), 'gemini-4-neon-high');
-  assert.equal(mapAcpModelId('flash'), 'gemini-4-hydrogen-high');
+  assert.equal(mapAcpModelId('pro'), 'gemini-4-neon-medium');
+  assert.equal(mapAcpModelId('flash'), 'gemini-4-hydrogen-medium');
 
   const client = createAcpClient({ bin: process.execPath, args: [mockAcpBin] });
   try {
@@ -712,6 +712,28 @@ test('/api/media safely serves allowed images and blocks traversal/non-images', 
 
     const missingOut = await fetch(`${baseUrl}/api/media?path=${encodeURIComponent('/etc/hosts.png')}`);
     assert.equal(missingOut.status, 404);
+
+    // Legacy v0.2.x upload path fallback resolves matching basename inside current dataDir/uploads
+    const uploadsDir = path.join(dataDir, 'uploads');
+    await fs.mkdir(uploadsDir, { recursive: true });
+    const migratedUploadBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2]);
+    await fs.writeFile(path.join(uploadsDir, 'att_legacy_test-pic.png'), migratedUploadBytes);
+
+    const legacyUploadPath = '/nonexistent/.gemini/antigravity/sidecar_data/agy-bot/client/data/uploads/att_legacy_test-pic.png';
+    const fallbackOk = await fetch(`${baseUrl}/api/media?path=${encodeURIComponent(legacyUploadPath)}`);
+    assert.equal(fallbackOk.status, 200);
+    assert.equal(fallbackOk.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await fallbackOk.arrayBuffer()), migratedUploadBytes);
+
+    // Non-uploads parent dir or traversal must never match the uploads fallback
+    const badDirFallback = await fetch(
+      `${baseUrl}/api/media?path=${encodeURIComponent('/nonexistent/otherdir/att_legacy_test-pic.png')}`
+    );
+    assert.equal(badDirFallback.status, 404);
+    const traversalFallback = await fetch(
+      `${baseUrl}/api/media?path=${encodeURIComponent('/nonexistent/uploads/../../etc/passwd.png')}`
+    );
+    assert.equal(traversalFallback.status, 404);
   } finally {
     await srv.close();
     await fs.rm(dataDir, { recursive: true, force: true });
@@ -1014,5 +1036,660 @@ test('Model switch auto-resets bound session, /reset clears thread, CC ingest up
     sse.close();
     await srv.close();
     await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('v0.3.1 native client protocol: QR pairing, token auth, remote enforcement, cookie unlock, revocation, cursor sync, SSE replay & binary uploads', async () => {
+  const dataDir = await createTempDir('agy-bot-v031-e2e-');
+  const srv = await startServer({
+    port: 0,
+    standalonePort: 0,
+    dataDir,
+    mockEngine: true,
+    sseReplayBufferSize: 10,
+    pairingRateMaxAttempts: 4,
+    execFileImpl: (bin, args, _opts, cb) => {
+      if (Array.isArray(args) && args[0] === 'serve') {
+        cb(
+          null,
+          JSON.stringify({
+            Web: {
+              'mock-mac.tail9999.ts.net:8790': {
+                Handlers: { '/': { Proxy: `http://127.0.0.1:${srv.port}` } },
+              },
+            },
+          })
+        );
+        return;
+      }
+      cb(new Error('not found'));
+    },
+  });
+
+  const baseUrl = srv.url.replace(/\/$/, '');
+  const parsedBase = new URL(baseUrl);
+
+  const rawHttpRequest = (reqPath, { method = 'GET', headers = {}, body = null } = {}) =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: parsedBase.hostname,
+          port: parsedBase.port,
+          path: reqPath,
+          method,
+          headers,
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            const raw = Buffer.concat(chunks).toString('utf8');
+            let json = null;
+            try {
+              json = raw ? JSON.parse(raw) : null;
+            } catch {
+              json = { raw };
+            }
+            resolve({ status: res.statusCode, headers: res.headers, body: json });
+          });
+        }
+      );
+      req.on('error', reject);
+      if (body !== null && body !== undefined) req.write(body);
+      req.end();
+    });
+
+  const openAuthSse = (reqPath, headers = {}) =>
+    new Promise((resolve, reject) => {
+      const events = [];
+      let buffer = '';
+      let ended = false;
+      const req = http.get(
+        {
+          hostname: parsedBase.hostname,
+          port: parsedBase.port,
+          path: reqPath,
+          headers: { Accept: 'text/event-stream', ...headers },
+        },
+        (res) => {
+          if (res.statusCode !== 200) {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+            return;
+          }
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            buffer += chunk;
+            const frames = buffer.split('\n\n');
+            buffer = frames.pop() ?? '';
+            for (const frame of frames) {
+              let id = null;
+              let eventName = 'message';
+              const dataLines = [];
+              for (const line of frame.split('\n').map((l) => l.trimEnd())) {
+                if (!line || line.startsWith(':')) continue;
+                if (line.startsWith('id:')) id = line.slice(3).trim();
+                else if (line.startsWith('event:')) eventName = line.slice(6).trim();
+                else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+              }
+              if (dataLines.length) {
+                let data = dataLines.join('\n');
+                try { data = JSON.parse(data); } catch {}
+                events.push({ id, event: eventName, data });
+              }
+            }
+          });
+          res.on('end', () => { ended = true; });
+          resolve({
+            status: 200,
+            events,
+            isEnded: () => ended,
+            close: () => { try { req.destroy(); res.destroy(); } catch {} },
+          });
+        }
+      );
+      req.on('error', reject);
+    });
+
+  const remoteHeaders = {
+    Host: 'mock-mac.tail9999.ts.net:8790',
+    'X-Forwarded-For': '100.64.0.42',
+    'X-Forwarded-Proto': 'https',
+  };
+
+  let nativeSse = null;
+  let replaySse = null;
+
+  try {
+    // 1. /api/health reports protocolVersion & capabilities
+    const healthLocal = await apiJson(baseUrl, '/api/health');
+    assert.equal(healthLocal.status, 200);
+    assert.equal(healthLocal.body.protocolVersion, 1);
+    assert.equal(healthLocal.body.authMode, 'remote_optional');
+    assert.equal(healthLocal.body.isLocalHost, true);
+    assert.ok(healthLocal.body.capabilities.includes('pairing_qr'));
+    assert.ok(healthLocal.body.capabilities.includes('incremental_sync'));
+    assert.ok(healthLocal.body.capabilities.includes('binary_uploads'));
+
+    // 2. Host-local pairing info detects mocked Tailscale Serve HTTPS URL
+    const pairInfo = await apiJson(baseUrl, '/api/pairing/info');
+    assert.equal(pairInfo.status, 200);
+    assert.equal(pairInfo.body.tailscaleServeConfigured, true);
+    assert.equal(pairInfo.body.recommendedUrl, 'https://mock-mac.tail9999.ts.net:8790');
+
+    // 3. Host generates a one-time pairing QR code
+    const genCode = await apiJson(baseUrl, '/api/pairing/codes', {
+      method: 'POST',
+      body: JSON.stringify({ url: pairInfo.body.recommendedUrl }),
+    });
+    assert.equal(genCode.status, 201);
+    assert.match(genCode.body.uri, /^agybot:\/\/pair\?v=1&/);
+    assert.match(genCode.body.qrSvg, /^<svg /);
+
+    // 4. Remote native client exchanges pairing code (without browser Origin header)
+    const exchanged = await rawHttpRequest('/api/pairing/exchange', {
+      method: 'POST',
+      headers: { ...remoteHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: genCode.body.code, deviceName: 'iPhone 17 Pro', platform: 'ios' }),
+    });
+    assert.equal(exchanged.status, 201);
+    assert.match(exchanged.body.token, /^agy_tok_/);
+    assert.equal(exchanged.body.device.name, 'iPhone 17 Pro');
+    const iosToken = exchanged.body.token;
+    const iosTokenId = exchanged.body.device.id;
+
+    // Replay of same pairing code fails with 409 CODE_CONSUMED
+    const replayEx = await rawHttpRequest('/api/pairing/exchange', {
+      method: 'POST',
+      headers: { ...remoteHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: genCode.body.code, deviceName: 'Evil', platform: 'ios' }),
+    });
+    assert.equal(replayEx.status, 409);
+    assert.equal(replayEx.body.code, 'CODE_CONSUMED');
+
+    // 5. Switch auth mode to remote_required from host
+    const strictRes = await apiJson(baseUrl, '/api/settings/auth', {
+      method: 'PATCH',
+      body: JSON.stringify({ mode: 'remote_required' }),
+    });
+    assert.equal(strictRes.status, 200);
+    assert.equal(strictRes.body.mode, 'remote_required');
+
+    // Unauthenticated remote requests are blocked (401), health is redacted, localhost stays open
+    const unauthRemoteBoot = await rawHttpRequest('/api/bootstrap', { headers: remoteHeaders });
+    assert.equal(unauthRemoteBoot.status, 401);
+    assert.equal(unauthRemoteBoot.body.code, 'AUTH_REQUIRED');
+
+    const unauthRemoteSse = await openAuthSse('/api/events', remoteHeaders);
+    assert.equal(unauthRemoteSse.status, 401);
+
+    const redactedHealth = await rawHttpRequest('/api/health', { headers: remoteHeaders });
+    assert.equal(redactedHealth.status, 200);
+    assert.equal(redactedHealth.body.authRequired, true);
+    assert.equal(redactedHealth.body.authenticated, false);
+    assert.equal(redactedHealth.body.acpBin, undefined);
+
+    const localStillOpen = await apiJson(baseUrl, '/api/bootstrap?messagesLimit=0');
+    assert.equal(localStillOpen.status, 200);
+    assert.equal(localStillOpen.body.messagesByThread.chief.length, 0);
+    assert.ok(localStillOpen.body.threadMeta.chief.totalCount >= 1);
+
+    // 6. Authenticated remote native client succeeds with Bearer & X-Agy-Bot-Token (no Origin)
+    const bearerHeaders = { ...remoteHeaders, Authorization: `Bearer ${iosToken}` };
+    const nativeBoot = await rawHttpRequest('/api/bootstrap?messagesLimit=5', { headers: bearerHeaders });
+    assert.equal(nativeBoot.status, 200);
+    assert.equal(nativeBoot.body.auth.authenticated, true);
+    assert.equal(nativeBoot.body.auth.via, 'header');
+    assert.equal(nativeBoot.body.auth.device.id, iosTokenId);
+
+    const customHdrRes = await rawHttpRequest('/api/auth/status', {
+      headers: { ...remoteHeaders, 'X-Agy-Bot-Token': iosToken },
+    });
+    assert.equal(customHdrRes.status, 200);
+    assert.equal(customHdrRes.body.authenticated, true);
+
+    // Remote client with valid token STILL cannot access host-only management routes (403 HOST_ONLY)
+    const remoteHostOnly = await rawHttpRequest('/api/pairing/codes', {
+      method: 'POST',
+      headers: { ...bearerHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(remoteHostOnly.status, 403);
+    assert.equal(remoteHostOnly.body.code, 'HOST_ONLY');
+
+    // 7. Native raw binary upload (PNG) + message send without Origin header
+    const pngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+    ]);
+    const binUpload = await rawHttpRequest('/api/uploads?name=native-shot.png', {
+      method: 'POST',
+      headers: { ...bearerHeaders, 'Content-Type': 'image/png' },
+      body: pngBytes,
+    });
+    assert.equal(binUpload.status, 201);
+    assert.equal(binUpload.body.attachment.kind, 'image');
+    assert.equal(binUpload.body.attachment.name, 'native-shot.png');
+    assert.equal(binUpload.body.attachment.size, pngBytes.length);
+
+    // Native client can fetch uploaded image via /api/media with Bearer header
+    const mediaFetch = await rawHttpRequest(
+      `/api/media?path=${encodeURIComponent(binUpload.body.attachment.path)}`,
+      { headers: bearerHeaders }
+    );
+    assert.equal(mediaFetch.status, 200);
+    assert.equal(mediaFetch.headers['content-type'], 'image/png');
+
+    // 8. Cursor pagination & global /api/sync delta
+    const syncStart = nativeBoot.body.syncCursor;
+    const msgA = srv.db.addMessage({ threadId: 'chief', role: 'user', text: 'sync-msg-a' });
+    const msgB = srv.db.addMessage({ threadId: 'chief', role: 'bot', text: 'sync-msg-b-draft' });
+    const msgC = srv.db.addMessage({ threadId: 'chief', role: 'user', text: 'sync-msg-c' });
+    srv.db.updateMessage(msgB.id, { text: 'sync-msg-b-final' });
+
+    const pageLatest = await rawHttpRequest('/api/threads/chief/messages?limit=2', { headers: bearerHeaders });
+    assert.equal(pageLatest.status, 200);
+    assert.deepEqual(pageLatest.body.messages.map((m) => m.id), [msgB.id, msgC.id]);
+    assert.equal(pageLatest.body.hasMoreBefore, true);
+
+    const pageOlder = await rawHttpRequest(
+      `/api/threads/chief/messages?before=${encodeURIComponent(pageLatest.body.oldestCursor)}&limit=2`,
+      { headers: bearerHeaders }
+    );
+    assert.equal(pageOlder.status, 200);
+    assert.equal(pageOlder.body.messages.at(-1).id, msgA.id);
+
+    const syncRes = await rawHttpRequest(`/api/sync?since=${syncStart}&limit=50`, { headers: bearerHeaders });
+    assert.equal(syncRes.status, 200);
+    const syncedById = new Map(syncRes.body.messages.map((m) => [m.id, m]));
+    assert.equal(syncedById.get(msgB.id).text, 'sync-msg-b-final');
+    assert.ok(syncedById.has(msgA.id) && syncedById.has(msgC.id));
+
+    // 9. SSE replay via Last-Event-ID + live revocation disconnect
+    nativeSse = await openAuthSse('/api/events?clientId=ios-1', bearerHeaders);
+    assert.equal(nativeSse.status, 200);
+    await new Promise((r) => setTimeout(r, 40));
+    const readyEv = nativeSse.events.find((e) => e.event === 'ready');
+    assert.ok(readyEv);
+    const baselineEventId = readyEv.data.latestEventId;
+
+    srv.sseHub.broadcast('theme_updated', { theme: 'light' });
+    srv.sseHub.broadcast('theme_updated', { theme: 'dark' });
+
+    replaySse = await openAuthSse('/api/events?clientId=ios-2', {
+      ...bearerHeaders,
+      'Last-Event-ID': String(baselineEventId),
+    });
+    assert.equal(replaySse.status, 200);
+    await new Promise((r) => setTimeout(r, 50));
+    const replayReady = replaySse.events.find((e) => e.event === 'ready');
+    assert.equal(replayReady.data.replayed, 2);
+    assert.equal(replayReady.data.syncRequired, false);
+
+    // 10. PWA cookie unlock flow via POST /api/auth/session + CSRF protection + logout
+    const manualTokRes = await apiJson(baseUrl, '/api/auth/tokens', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Safari PWA', platform: 'web' }),
+    });
+    assert.equal(manualTokRes.status, 201);
+
+    const cookieLogin = await rawHttpRequest('/api/auth/session', {
+      method: 'POST',
+      headers: {
+        ...remoteHeaders,
+        Origin: 'https://mock-mac.tail9999.ts.net:8790',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ token: manualTokRes.body.token }),
+    });
+    assert.equal(cookieLogin.status, 200);
+    const setCookie = String(cookieLogin.headers['set-cookie'] || '');
+    assert.match(setCookie, /agy_bot_session=/);
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /SameSite=Strict/i);
+    assert.match(setCookie, /Secure/i);
+    const cookiePair = setCookie.split(';')[0];
+
+    const cookieBoot = await rawHttpRequest('/api/bootstrap?messagesLimit=1', {
+      headers: { ...remoteHeaders, Cookie: cookiePair },
+    });
+    assert.equal(cookieBoot.status, 200);
+    assert.equal(cookieBoot.body.auth.via, 'cookie');
+
+    // Cross-origin POST with cookie is STILL blocked by CSRF Origin guard
+    const csrfBlocked = await rawHttpRequest('/api/settings/theme', {
+      method: 'POST',
+      headers: {
+        ...remoteHeaders,
+        Cookie: cookiePair,
+        Origin: 'https://evil.example.com',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ theme: 'light' }),
+    });
+    assert.equal(csrfBlocked.status, 403);
+
+    const logoutRes = await rawHttpRequest('/api/auth/logout', {
+      method: 'POST',
+      headers: {
+        ...remoteHeaders,
+        Cookie: cookiePair,
+        Origin: 'https://mock-mac.tail9999.ts.net:8790',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(logoutRes.status, 200);
+    assert.match(String(logoutRes.headers['set-cookie'] || ''), /Max-Age=0/i);
+
+    // 10b. POST /api/threads/chief/read always returns enriched entity.contextUsage (never wipes context meter to 0%)
+    const markReadRes = await rawHttpRequest('/api/threads/chief/read', {
+      method: 'POST',
+      headers: { ...bearerHeaders, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(markReadRes.status, 200);
+    assert.ok(markReadRes.body?.entity?.contextUsage, 'markRead must preserve contextUsage on entity payload');
+    assert.ok(markReadRes.body.entity.contextUsage.windowSize >= 4096);
+
+    // 11. Host revokes iOS token -> live SSE gets auth_revoked & closes, next REST returns 401
+    const revokeRes = await apiJson(baseUrl, `/api/auth/tokens/${encodeURIComponent(iosTokenId)}`, {
+      method: 'DELETE',
+    });
+    assert.equal(revokeRes.status, 200);
+    assert.ok(revokeRes.body.disconnectedSse >= 2);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(nativeSse.events.some((e) => e.event === 'auth_revoked'));
+
+    const postRevoke = await rawHttpRequest('/api/bootstrap', { headers: bearerHeaders });
+    assert.equal(postRevoke.status, 401);
+    assert.equal(postRevoke.body.code, 'INVALID_TOKEN');
+
+    // 12. Rate limiting after repeated invalid pairing attempts
+    const badHeaders = {
+      Host: 'mock-mac.tail9999.ts.net:8790',
+      'X-Forwarded-For': '100.64.0.99',
+      'Content-Type': 'application/json',
+    };
+    for (let i = 0; i < 4; i += 1) {
+      const r = await rawHttpRequest('/api/pairing/exchange', {
+        method: 'POST',
+        headers: badHeaders,
+        body: JSON.stringify({ code: 'AAAA-BBBB-CCCC' }),
+      });
+      assert.equal(r.status, 401);
+    }
+    const rateLimited = await rawHttpRequest('/api/pairing/exchange', {
+      method: 'POST',
+      headers: badHeaders,
+      body: JSON.stringify({ code: 'AAAA-BBBB-CCCC' }),
+    });
+    assert.equal(rateLimited.status, 429);
+    assert.equal(rateLimited.body.code, 'RATE_LIMITED');
+  } finally {
+    nativeSse?.close();
+    replaySse?.close();
+    await srv.close();
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('Persistent Always-Allow tool grants: preview, fail-closed reject, sibling flush, auto-grant, sync, and immediate revoke', async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-bot-perm-grants-e2e-'));
+  const dataDir = path.join(tempDir, 'data');
+  const mockAcpBin = path.join(tempDir, 'mock-acp-grants.mjs');
+
+  await fs.writeFile(
+    mockAcpBin,
+    `#!/usr/bin/env node
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let sessSeq = 0;
+let permSeq = 0;
+const pendingPerm = new Map();
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (msg.method === 'session/new') {
+    const sid = 'sess-grant-' + (++sessSeq);
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: sid, models: { currentModelId: 'gemini-4-neon-high' }, modes: { currentModeId: 'auto' } } });
+  } else if (msg.method === 'session/resume' || msg.method === 'session/load') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32001, message: 'session not found' } });
+  } else if (msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  } else if (msg.method === 'session/prompt') {
+    const sid = msg.params.sessionId;
+    const text = msg.params.prompt?.[0]?.text || '';
+    const permId = ++permSeq;
+    pendingPerm.set(permId, { promptId: msg.id, sid });
+    const cmd = text.includes('GMAIL') ? 'gmail search "is:unread"' : 'gcalendar events list';
+    send({
+      jsonrpc: '2.0',
+      id: permId,
+      method: 'session/request_permission',
+      params: {
+        sessionId: sid,
+        toolCall: { toolCallId: 'tc_' + permId, name: 'run_command', kind: 'execute', title: 'Run CLI', rawInput: { CommandLine: cmd } },
+        options: [
+          { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'allow_always', name: 'Allow always', kind: 'allow_always' },
+          { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' }
+        ]
+      }
+    });
+  } else if (msg.id && pendingPerm.has(msg.id)) {
+    const { promptId, sid } = pendingPerm.get(msg.id);
+    pendingPerm.delete(msg.id);
+    const chosen = msg.result?.outcome?.optionId || 'cancelled';
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OUTCOME:' + chosen } } } });
+    send({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+    { mode: 0o755 }
+  );
+
+  const acpLauncher = process.platform === 'win32' ? path.join(tempDir, 'mock-acp-grants.cmd') : mockAcpBin;
+  if (process.platform === 'win32') {
+    await fs.writeFile(acpLauncher, `@echo off\r\n"${process.execPath}" "${mockAcpBin}" %*\r\n`, 'utf8');
+  }
+
+  const prevBin = process.env.AGY_BOT_ACP_BIN;
+  const prevArgs = process.env.AGY_BOT_ACP_ARGS;
+  await closeAcpClient();
+  process.env.AGY_BOT_ACP_BIN = acpLauncher;
+  process.env.AGY_BOT_ACP_ARGS = '[]';
+
+  const srv = await startServer({ port: 0, standalonePort: 0, dataDir, mockEngine: false });
+  const baseUrl = `http://127.0.0.1:${srv.port}`;
+  const sse = connectSseClient(baseUrl);
+
+  try {
+    await sse.connected;
+
+    // Create a specialist bot + group for cross-thread / sibling permission flush testing
+    const botRes = await apiJson(baseUrl, '/api/bots', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Traveler', role: 'Travel', engine: 'acp', model: 'gemini-4-hydrogen-high' }),
+    });
+    assert.equal(botRes.status, 201);
+    const travelBotId = botRes.body.entity.id;
+
+    // 1. Rejecting or cancelling with remember: true MUST NOT persist any grant
+    await apiJson(baseUrl, '/api/threads/chief/messages', {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Check calendar #1', lang: 'en' }),
+    });
+    const perm1 = await sse.waitFor((e) => e.event === 'permission_request', 5000, 'perm1');
+    assert.equal(perm1.data.grantPreview?.signature, 'cmd:gcalendar');
+    assert.equal(perm1.data.grantPreview?.displayLabel, 'gcalendar');
+
+    const badOptRes = await apiJson(baseUrl, `/api/permissions/${encodeURIComponent(perm1.data.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ optionId: 'bogus_opt', remember: true }),
+    });
+    assert.equal(badOptRes.status, 400);
+
+    const rejectRememberRes = await apiJson(baseUrl, `/api/permissions/${encodeURIComponent(perm1.data.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ optionId: 'reject_once', remember: true }),
+    });
+    assert.equal(rejectRememberRes.status, 200);
+    assert.equal(rejectRememberRes.body.grant, undefined);
+
+    const grantsAfterReject = await apiJson(baseUrl, '/api/settings/permission-grants');
+    assert.deepEqual(grantsAfterReject.body.grants, []);
+
+    await sse.waitFor(
+      (e) => e.event === 'message_added' && e.data.threadId === 'chief' && e.data.message.role === 'bot' && e.data.message.text.includes('OUTCOME:reject_once'),
+      5000,
+      'reply after reject_once'
+    );
+
+    // 2. Two concurrent pending gcalendar permissions -> approving first with allow_always flushes second & sends allow_once to ACP
+    await apiJson(baseUrl, '/api/threads/chief/messages', {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Check calendar #2', lang: 'en' }),
+    });
+    const permChief = await sse.waitFor(
+      (e) => e.event === 'permission_request' && e.data.id !== perm1.data.id && e.data.threadId === 'chief',
+      5000,
+      'permChief'
+    );
+
+    await apiJson(baseUrl, `/api/threads/${encodeURIComponent(travelBotId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Check calendar #3', lang: 'en' }),
+    });
+    const permTravel = await sse.waitFor(
+      (e) => e.event === 'permission_request' && e.data.threadId === travelBotId,
+      5000,
+      'permTravel'
+    );
+
+    const approveAlwaysRes = await apiJson(baseUrl, `/api/permissions/${encodeURIComponent(permChief.data.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ optionId: 'allow_always', remember: true, scope: 'global' }),
+    });
+    assert.equal(approveAlwaysRes.status, 200);
+    assert.equal(approveAlwaysRes.body.grant?.signature, 'cmd:gcalendar');
+    assert.equal(approveAlwaysRes.body.grant?.hitCount, 1);
+
+    await sse.waitFor(
+      (e) => e.event === 'permission_auto_granted' && e.data.threadId === travelBotId && e.data.signature === 'cmd:gcalendar',
+      5000,
+      'sibling flush auto-grant'
+    );
+    await sse.waitFor(
+      (e) => e.event === 'permission_grants_changed' && Array.isArray(e.data.grants) && e.data.grants.length === 1,
+      5000,
+      'permission_grants_changed'
+    );
+    await sse.waitFor(
+      (e) => e.event === 'message_added' && e.data.threadId === 'chief' && e.data.message.role === 'bot' && e.data.message.text.includes('OUTCOME:allow_once'),
+      5000,
+      'chief reply sent allow_once to ACP'
+    );
+
+    // 3. Subsequent turn after /new session auto-grants with zero permission_request
+    await apiJson(baseUrl, '/api/bots/chief/sessions/new', { method: 'POST', body: '{}' });
+    const permCountBefore = sse.events.filter((e) => e.event === 'permission_request').length;
+    await apiJson(baseUrl, '/api/threads/chief/messages', {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Check calendar #4', lang: 'en' }),
+    });
+    await sse.waitFor(
+      (e) => e.event === 'permission_auto_granted' && e.data.threadId === 'chief' && e.data.hitCount === 2,
+      5000,
+      'subsequent auto-grant hitCount=2'
+    );
+    const permCountAfter = sse.events.filter((e) => e.event === 'permission_request').length;
+    assert.equal(permCountAfter, permCountBefore);
+
+    // 4. Thread-scoped grant isolates other threads
+    await apiJson(baseUrl, `/api/threads/${encodeURIComponent(travelBotId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Check GMAIL #1', lang: 'en' }),
+    });
+    const permGmailTravel = await sse.waitFor(
+      (e) => e.event === 'permission_request' && e.data.threadId === travelBotId && e.data.grantPreview?.signature === 'cmd:gmail',
+      5000,
+      'permGmailTravel'
+    );
+    const threadGrantRes = await apiJson(baseUrl, `/api/permissions/${encodeURIComponent(permGmailTravel.data.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ optionId: 'allow_once', remember: true, scope: 'thread' }),
+    });
+    assert.equal(threadGrantRes.status, 200);
+    assert.equal(threadGrantRes.body.grant?.scope, 'thread');
+    assert.equal(threadGrantRes.body.grant?.scopeId, travelBotId);
+
+    // Chief should STILL prompt for gmail because grant is scoped to travelBotId
+    await apiJson(baseUrl, '/api/threads/chief/messages', {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Check GMAIL #2', lang: 'en' }),
+    });
+    const permGmailChief = await sse.waitFor(
+      (e) => e.event === 'permission_request' && e.data.threadId === 'chief' && e.data.grantPreview?.signature === 'cmd:gmail',
+      5000,
+      'permGmailChief still prompts'
+    );
+    await apiJson(baseUrl, `/api/permissions/${encodeURIComponent(permGmailChief.data.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ cancelled: true, remember: true }),
+    });
+
+    // 5. Bootstrap and Sync expose permissionGrants
+    const bootRes = await apiJson(baseUrl, '/api/bootstrap?messagesLimit=10');
+    assert.equal(bootRes.status, 200);
+    assert.equal(bootRes.body.permissionGrants.length, 2);
+
+    const syncRes = await apiJson(baseUrl, '/api/sync?since=0&limit=50');
+    assert.equal(syncRes.status, 200);
+    assert.equal(syncRes.body.permissionGrants.length, 2);
+
+    // 6. Revoking grant immediately restores prompting; unknown id returns 404; clear all deletes remainder
+    const missingDel = await apiJson(baseUrl, '/api/settings/permission-grants/nonexistent', { method: 'DELETE' });
+    assert.equal(missingDel.status, 404);
+
+    const gcalGrantId = approveAlwaysRes.body.grant.id;
+    const delRes = await apiJson(baseUrl, `/api/settings/permission-grants/${encodeURIComponent(gcalGrantId)}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 200);
+
+    await apiJson(baseUrl, '/api/threads/chief/messages', {
+      method: 'POST',
+      body: JSON.stringify({ text: 'Check calendar #5 after revoke', lang: 'en' }),
+    });
+    const permAfterRevoke = await sse.waitFor(
+      (e) => e.event === 'permission_request' && e.data.threadId === 'chief' && e.data.grantPreview?.signature === 'cmd:gcalendar' && e.data.id !== permChief.data.id,
+      5000,
+      'prompt restored after revoke'
+    );
+    await apiJson(baseUrl, `/api/permissions/${encodeURIComponent(permAfterRevoke.data.id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ optionId: 'allow_once' }),
+    });
+
+    const clearRes = await apiJson(baseUrl, '/api/settings/permission-grants', { method: 'DELETE' });
+    assert.equal(clearRes.status, 200);
+    assert.equal(clearRes.body.deleted, 1);
+  } finally {
+    sse.close();
+    await srv.close();
+    await closeAcpClient();
+    if (prevBin === undefined) delete process.env.AGY_BOT_ACP_BIN;
+    else process.env.AGY_BOT_ACP_BIN = prevBin;
+    if (prevArgs === undefined) delete process.env.AGY_BOT_ACP_ARGS;
+    else process.env.AGY_BOT_ACP_ARGS = prevArgs;
+    await fs.rm(tempDir, { recursive: true, force: true });
   }
 });

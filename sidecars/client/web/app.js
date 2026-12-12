@@ -5,44 +5,48 @@
 
   const ACP_MODEL_GROUPS = [
     {
-      label: 'Orchestrator',
-      options: [
-        { value: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
-        { value: 'gemini-pro-orchestrator', label: 'Orchestrator (Default)' },
-      ],
-    },
-    {
       label: 'Gemini 4 Neon',
       options: [
-        { value: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
-        { value: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
         { value: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
-      ],
-    },
-    {
-      label: 'Gemini 4 Carbon',
-      options: [
-        { value: 'gemini-4-carbon-xhigh', label: 'Gemini 4 Carbon (XHigh)' },
-        { value: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
-        { value: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
+        { value: 'gemini-4-neon-low', label: 'Gemini 4 Neon (Low)' },
+        { value: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+        { value: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (XHigh)' },
       ],
     },
     {
       label: 'Gemini 4 Hydrogen',
       options: [
-        { value: 'gemini-4-hydrogen-tiered-xhigh', label: 'Gemini 4 Hydrogen Tiered (XHigh)' },
-        { value: 'gemini-4-hydrogen-tiered-high', label: 'Gemini 4 Hydrogen Tiered (High)' },
-        { value: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
+        { value: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+        { value: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
         { value: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+        { value: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
+      ],
+    },
+    {
+      label: 'Gemini 4 Carbon',
+      options: [
+        { value: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
+        { value: 'gemini-4-carbon-low', label: 'Gemini 4 Carbon (Low)' },
+        { value: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
+      ],
+    },
+    {
+      label: 'Orchestrator',
+      options: [
+        { value: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+        { value: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)' },
+        { value: 'gemini-pro-orchestrator-argon', label: 'Orchestrator (Argon)' },
       ],
     },
     {
       label: 'Claude (Official ACP)',
       options: [
-        { value: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
-        { value: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
-        { value: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
         { value: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)' },
+        { value: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)' },
+        { value: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
+        { value: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
+        { value: 'claude-opus-5-5-low', label: 'Claude Opus 5.5 (Low)' },
+        { value: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
       ],
     },
     {
@@ -125,12 +129,35 @@
     activeRuns: new Map(),
     terminalRunIds: new Set(),
     pendingPermissions: new Map(),
+    permissionGrants: [],
     pendingAttachments: [],
     traceOpenOverrides: new Map(),
     sseConnected: false,
     backendReachable: false,
     bootstrapped: false,
     modalTab: 'bot',
+    auth: {
+      mode: 'remote_optional',
+      isLocalHost: true,
+      authenticated: false,
+      via: null,
+      device: null,
+    },
+    authLocked: false,
+    authLockReason: '',
+    authGateTab: 'code',
+    pairing: {
+      loaded: false,
+      loading: false,
+      info: null,
+      customUrl: '',
+      activeQr: null,
+      tokens: [],
+      createdTokenOnce: null,
+    },
+    threadPagination: Object.create(null),
+    serverInstanceId: null,
+    lastSseEventId: null,
   };
 
   let svgSeq = 0;
@@ -144,6 +171,8 @@
   let audioCtx = null;
   let lastSoundAt = 0;
   let freshReplyCleanupTimer = null;
+  let pairingQrTimer = null;
+  const WEB_PAGE_SIZE = 50;
 
   const SIDECAR_TOKEN = new URLSearchParams(window.location.search).get('token') || '';
   const SSE_CLIENT_ID = (() => {
@@ -247,6 +276,29 @@
   const mediaLightboxCloseBtn = document.getElementById('media-lightbox-close');
   const mediaLightboxStageEl = document.getElementById('media-lightbox-stage');
   const mediaLightboxErrEl = document.getElementById('media-lightbox-error');
+
+  const qrLightboxModalEl = document.getElementById('qr-lightbox-modal');
+  const qrLightboxTitleEl = document.getElementById('qr-lightbox-title');
+  const qrLightboxCloseBtn = document.getElementById('qr-lightbox-close');
+  const qrLightboxSvgEl = document.getElementById('qr-lightbox-svg');
+  const qrLightboxCodeEl = document.getElementById('qr-lightbox-code');
+  const qrLightboxUrlEl = document.getElementById('qr-lightbox-url');
+  const qrLightboxCopyCodeBtn = document.getElementById('qr-lightbox-copy-code');
+  const qrLightboxCopyUriBtn = document.getElementById('qr-lightbox-copy-uri');
+
+  const authGateOverlayEl = document.getElementById('auth-gate-overlay');
+  const authGateTitleEl = document.getElementById('auth-gate-title');
+  const authGateSubtitleEl = document.getElementById('auth-gate-subtitle');
+  const authGateTabCodeBtn = document.getElementById('auth-gate-tab-code');
+  const authGateTabTokenBtn = document.getElementById('auth-gate-tab-token');
+  const authGateCodeFieldsEl = document.getElementById('auth-gate-code-fields');
+  const authGateTokenFieldsEl = document.getElementById('auth-gate-token-fields');
+  const authGateFormEl = document.getElementById('auth-gate-form');
+  const authGateCodeInputEl = document.getElementById('auth-gate-code-input');
+  const authGateDeviceInputEl = document.getElementById('auth-gate-device-input');
+  const authGateTokenInputEl = document.getElementById('auth-gate-token-input');
+  const authGateErrorEl = document.getElementById('auth-gate-error');
+  const authGateSubmitBtn = document.getElementById('auth-gate-submit');
 
   const toastEl = document.getElementById('toast');
 
@@ -354,6 +406,8 @@
       `${lead}${stash(`<a class="md-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a>`)}`
     );
 
+    text = text.replace(/<br\s*\/?>/gi, () => stash('<br>'));
+
     text = escapeHtml(text);
     text = text.replace(/\*\*([^*]+?)\*\*/g, '<strong>$1</strong>');
     text = text.replace(/__([^_]+?)__/g, '<strong>$1</strong>');
@@ -364,14 +418,83 @@
   }
 
   function splitTableRow(rowLine) {
-    let trimmed = rowLine.trim();
+    let trimmed = String(rowLine || '').trim();
     if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
-    if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
-    return trimmed.split('|').map((c) => c.trim());
+    if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
+
+    const cells = [];
+    let current = '';
+    let inCode = false;
+
+    for (let idx = 0; idx < trimmed.length; idx += 1) {
+      const ch = trimmed[idx];
+      if (ch === '\\' && !inCode && idx + 1 < trimmed.length && trimmed[idx + 1] === '|') {
+        current += '|';
+        idx += 1;
+        continue;
+      }
+      if (ch === '`') {
+        inCode = !inCode;
+        current += ch;
+        continue;
+      }
+      if (ch === '|' && !inCode) {
+        cells.push(current.trim());
+        current = '';
+        continue;
+      }
+      current += ch;
+    }
+    cells.push(current.trim());
+    return cells;
   }
 
   function isTableSeparator(line) {
-    return /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*(?:\s*:?-{3,}:?\s*)?\|?\s*$/.test(line);
+    const trimmed = String(line || '').trim();
+    if (!trimmed.includes('|') || !trimmed.includes('-')) return false;
+    return /^\s*\|?\s*:?-{1,}:?(?:\s*\|\s*:?-{1,}:?)*\s*\|?\s*$/.test(trimmed);
+  }
+
+  function parseTableAlignments(sepLine) {
+    return splitTableRow(sepLine).map((cell) => {
+      const trimmed = cell.trim();
+      const left = trimmed.startsWith(':');
+      const right = trimmed.endsWith(':');
+      if (left && right) return 'center';
+      if (right) return 'right';
+      return 'left';
+    });
+  }
+
+  function classifyMarkdownLine(lines, idx) {
+    const line = lines[idx];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      return { kind: 'blank' };
+    }
+    if (/^([-*_])(?:\s*\1){2,}$/.test(trimmed) && !trimmed.includes('|')) {
+      return { kind: 'hr' };
+    }
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      return { kind: 'heading', level: hMatch[1].length, content: hMatch[2] };
+    }
+    if (trimmed.includes('|') && idx + 1 < lines.length && isTableSeparator(lines[idx + 1])) {
+      return { kind: 'table' };
+    }
+    if (trimmed.startsWith('>')) {
+      return { kind: 'quote', content: trimmed.replace(/^>\s?/, '') };
+    }
+    const ulMatch = line.match(/^(\s*)([-*•])\s+(.*)$/);
+    if (ulMatch) {
+      return { kind: 'ul', nested: ulMatch[1].length >= 2, content: ulMatch[3] };
+    }
+    const olMatch = line.match(/^(\s*)(\d+)[.)]\s+(.*)$/);
+    if (olMatch) {
+      return { kind: 'ol', nested: olMatch[1].length >= 2, content: olMatch[3] };
+    }
+    return { kind: 'paragraph' };
   }
 
   function classifyMarkdownLine(lines, idx) {
@@ -433,20 +556,27 @@
 
       if (block.kind === 'table') {
         const headers = splitTableRow(lines[i]);
+        const alignments = parseTableAlignments(lines[i + 1]);
         i += 2;
         const rows = [];
-        while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+        while (i < lines.length) {
+          const rowTrim = lines[i].trim();
+          if (!rowTrim || !rowTrim.includes('|')) break;
+          if (/^(?:#{1,4}\s+|```|>)/.test(rowTrim)) break;
           rows.push(splitTableRow(lines[i]));
           i += 1;
         }
-        const thead = `<thead><tr>${headers.map((h) => `<th>${formatInlineMarkdown(h)}</th>`).join('')}</tr></thead>`;
+        const colCount = Math.max(headers.length, ...rows.map((r) => r.length));
+        const alignAttr = (colIdx) => {
+          const align = alignments[colIdx] || 'left';
+          return align !== 'left' ? ` style="text-align:${align}"` : '';
+        };
+        const thead = `<thead><tr>${Array.from({ length: colCount }, (_, colIdx) => `<th${alignAttr(colIdx)}>${formatInlineMarkdown(headers[colIdx] || '')}</th>`).join('')}</tr></thead>`;
         const tbody = rows.length
           ? `<tbody>${rows
               .map(
                 (r) =>
-                  `<tr>${headers
-                    .map((_, colIdx) => `<td>${formatInlineMarkdown(r[colIdx] || '')}</td>`)
-                    .join('')}</tr>`
+                  `<tr>${Array.from({ length: colCount }, (_, colIdx) => `<td${alignAttr(colIdx)}>${formatInlineMarkdown(r[colIdx] || '')}</td>`).join('')}</tr>`
               )
               .join('')}</tbody>`
           : '';
@@ -636,7 +766,7 @@
 
   function formatModelDisplay(entity) {
     const engine = normalizeEngine(entity.engine);
-    const model = entity.model || 'gemini-4-neon-high';
+    const model = entity.model || 'gemini-4-hydrogen-medium';
     if (engine === 'local') {
       return `${getLocalPresetLabel()} · ${model || 'default'}`;
     }
@@ -792,9 +922,161 @@
     }
     if (!res.ok) {
       const msg = (data && (data.error || data.message)) || `HTTP ${res.status}`;
-      throw new Error(msg);
+      const err = new Error(msg);
+      err.status = res.status;
+      err.code = (data && data.code) || '';
+      if (
+        res.status === 401 &&
+        (err.code === 'AUTH_REQUIRED' || err.code === 'INVALID_TOKEN') &&
+        !String(url).includes('/api/auth/session')
+      ) {
+        showAuthGate(err.code === 'INVALID_TOKEN' ? 'revoked' : 'required');
+      }
+      throw err;
     }
     return data;
+  }
+
+  function copyToClipboard(text, successMsg) {
+    const clean = String(text || '');
+    if (!clean) return;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(clean).catch(() => {});
+    }
+    showToast(successMsg || t('pairingCopiedToast'));
+  }
+
+  function syncAuthGateTabUi() {
+    const isCode = state.authGateTab !== 'token';
+    if (authGateTabCodeBtn) {
+      authGateTabCodeBtn.classList.toggle('active', isCode);
+      authGateTabCodeBtn.setAttribute('aria-selected', String(isCode));
+    }
+    if (authGateTabTokenBtn) {
+      authGateTabTokenBtn.classList.toggle('active', !isCode);
+      authGateTabTokenBtn.setAttribute('aria-selected', String(!isCode));
+    }
+    if (authGateCodeFieldsEl) authGateCodeFieldsEl.classList.toggle('hidden', !isCode);
+    if (authGateTokenFieldsEl) authGateTokenFieldsEl.classList.toggle('hidden', isCode);
+    if (authGateErrorEl) authGateErrorEl.classList.add('hidden');
+  }
+
+  function showAuthGate(reason = 'required') {
+    state.authLocked = true;
+    state.authLockReason = reason;
+    disconnectSse();
+    stopFallbackPoll();
+    if (authGateSubtitleEl) {
+      authGateSubtitleEl.textContent =
+        reason === 'revoked' ? t('authGateRevokedHint') : t('authGateSubtitle');
+    }
+    if (authGateErrorEl) {
+      authGateErrorEl.textContent = '';
+      authGateErrorEl.classList.add('hidden');
+    }
+    syncAuthGateTabUi();
+    if (authGateOverlayEl) {
+      authGateOverlayEl.classList.remove('hidden');
+    }
+  }
+
+  function hideAuthGate() {
+    state.authLocked = false;
+    state.authLockReason = '';
+    if (authGateOverlayEl) {
+      authGateOverlayEl.classList.add('hidden');
+    }
+    if (authGateCodeInputEl) authGateCodeInputEl.value = '';
+    if (authGateTokenInputEl) authGateTokenInputEl.value = '';
+  }
+
+  if (authGateTabCodeBtn) {
+    authGateTabCodeBtn.addEventListener('click', () => {
+      state.authGateTab = 'code';
+      syncAuthGateTabUi();
+      authGateCodeInputEl?.focus();
+    });
+  }
+  if (authGateTabTokenBtn) {
+    authGateTabTokenBtn.addEventListener('click', () => {
+      state.authGateTab = 'token';
+      syncAuthGateTabUi();
+      authGateTokenInputEl?.focus();
+    });
+  }
+  if (authGateFormEl) {
+    authGateFormEl.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      if (authGateErrorEl) authGateErrorEl.classList.add('hidden');
+      const isCode = state.authGateTab !== 'token';
+      const payload = isCode
+        ? {
+            code: String(authGateCodeInputEl?.value || '').trim(),
+            deviceName: String(authGateDeviceInputEl?.value || '').trim() || undefined,
+            platform: 'web',
+          }
+        : {
+            token: String(authGateTokenInputEl?.value || '').trim(),
+          };
+      if ((isCode && !payload.code) || (!isCode && !payload.token)) {
+        return;
+      }
+      if (authGateSubmitBtn) {
+        authGateSubmitBtn.disabled = true;
+        authGateSubmitBtn.textContent = t('authGateUnlocking');
+      }
+      try {
+        await apiFetch('/api/auth/session', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        hideAuthGate();
+        showToast(t('authGateUnlockedToast'));
+        await bootstrap();
+      } catch (err) {
+        if (authGateErrorEl) {
+          authGateErrorEl.textContent = err?.message || 'Unlock failed';
+          authGateErrorEl.classList.remove('hidden');
+        }
+      } finally {
+        if (authGateSubmitBtn) {
+          authGateSubmitBtn.disabled = false;
+          authGateSubmitBtn.textContent = t('authGateSubmit');
+        }
+      }
+    });
+  }
+
+  function closeQrLightbox() {
+    if (qrLightboxModalEl) qrLightboxModalEl.classList.add('hidden');
+  }
+
+  function openQrLightbox(qrData) {
+    if (!qrLightboxModalEl || !qrData) return;
+    if (qrLightboxTitleEl) qrLightboxTitleEl.textContent = t('qrLightboxTitle');
+    if (qrLightboxSvgEl) qrLightboxSvgEl.innerHTML = qrData.qrSvg || '';
+    if (qrLightboxCodeEl) qrLightboxCodeEl.textContent = qrData.code || '';
+    if (qrLightboxUrlEl) qrLightboxUrlEl.textContent = qrData.url || '';
+    if (qrLightboxCopyCodeBtn) qrLightboxCopyCodeBtn.textContent = t('pairingCopyCode');
+    if (qrLightboxCopyUriBtn) qrLightboxCopyUriBtn.textContent = t('pairingCopyUri');
+    qrLightboxModalEl.classList.remove('hidden');
+  }
+
+  if (qrLightboxCloseBtn) qrLightboxCloseBtn.addEventListener('click', closeQrLightbox);
+  if (qrLightboxModalEl) {
+    qrLightboxModalEl.addEventListener('click', (ev) => {
+      if (ev.target === qrLightboxModalEl) closeQrLightbox();
+    });
+  }
+  if (qrLightboxCopyCodeBtn) {
+    qrLightboxCopyCodeBtn.addEventListener('click', () => {
+      if (state.pairing.activeQr?.code) copyToClipboard(state.pairing.activeQr.code);
+    });
+  }
+  if (qrLightboxCopyUriBtn) {
+    qrLightboxCopyUriBtn.addEventListener('click', () => {
+      if (state.pairing.activeQr?.uri) copyToClipboard(state.pairing.activeQr.uri);
+    });
   }
 
   // --- State Helpers ---
@@ -1051,6 +1333,23 @@
     setText('lbl-new-bot-role', 'newBotRoleLabel');
     setPlaceholder('new-bot-role', 'newBotRolePlaceholder');
     setText('lbl-new-bot-tone', 'newBotToneLabel');
+    setText('qr-lightbox-title', 'qrLightboxTitle');
+    setText('qr-lightbox-copy-code', 'pairingCopyCode');
+    setText('qr-lightbox-copy-uri', 'pairingCopyUri');
+    setText('auth-gate-title', 'authGateTitle');
+    if (authGateSubtitleEl) {
+      authGateSubtitleEl.textContent =
+        state.authLockReason === 'revoked' ? t('authGateRevokedHint') : t('authGateSubtitle');
+    }
+    setText('auth-gate-tab-code', 'authGateTabCode');
+    setText('auth-gate-tab-token', 'authGateTabToken');
+    setText('lbl-auth-gate-code', 'authGateCodeLabel');
+    setPlaceholder('auth-gate-code-input', 'authGateCodePlaceholder');
+    setText('lbl-auth-gate-device', 'authGateDeviceLabel');
+    setPlaceholder('auth-gate-device-input', 'authGateDevicePlaceholder');
+    setText('lbl-auth-gate-token', 'authGateTokenLabel');
+    setPlaceholder('auth-gate-token-input', 'authGateTokenPlaceholder');
+    setText('auth-gate-submit', 'authGateSubmit');
     setPlaceholder('new-bot-tone', 'newBotTonePlaceholder');
     setText('lbl-new-bot-engine', 'newBotEngineLabel');
     setText('lbl-new-bot-cloud-model', 'newBotCloudModelLabel');
@@ -1834,13 +2133,18 @@
 
     if (!state.loadedThreads.has(id)) {
       try {
-        const res = await apiFetch(`/api/threads/${encodeURIComponent(id)}/messages`);
+        const res = await apiFetch(`/api/threads/${encodeURIComponent(id)}/messages?limit=${WEB_PAGE_SIZE}`);
         const list = Array.isArray(res) ? res : (Array.isArray(res?.messages) ? res.messages : []);
         state.messagesByThread[id] = list.map((m) => ({
           ...m,
           threadId: id,
           meta: parseMeta(m.meta),
         }));
+        state.threadPagination[id] = {
+          hasMoreBefore: Boolean(res?.hasMoreBefore),
+          oldestCursor: res?.oldestCursor || (list.length && list[0].seq ? String(list[0].seq) : null),
+          loading: false,
+        };
         state.loadedThreads.add(id);
         if (state.activeId === id) {
           renderMessageFeed(true);
@@ -1848,6 +2152,47 @@
       } catch (err) {
         showToast(t('loadHistoryFailed', { msg: err.message }));
       }
+    }
+  }
+
+  async function loadOlderMessages(threadId) {
+    const page = state.threadPagination[threadId];
+    if (!page || !page.hasMoreBefore || !page.oldestCursor || page.loading) return;
+    page.loading = true;
+    const btn = document.getElementById('load-older-messages-btn');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = t('loadingOlderMessages');
+    }
+    const prevScrollHeight = messageFeedEl.scrollHeight;
+    const prevScrollTop = messageFeedEl.scrollTop;
+    try {
+      const res = await apiFetch(
+        `/api/threads/${encodeURIComponent(threadId)}/messages?before=${encodeURIComponent(page.oldestCursor)}&limit=${WEB_PAGE_SIZE}`
+      );
+      const older = Array.isArray(res?.messages) ? res.messages : [];
+      const existing = Array.isArray(state.messagesByThread[threadId]) ? state.messagesByThread[threadId] : [];
+      const seenIds = new Set(existing.map((m) => m.id));
+      const toPrepend = older
+        .filter((m) => m && !seenIds.has(m.id))
+        .map((m) => ({ ...m, threadId, meta: parseMeta(m.meta) }));
+      state.messagesByThread[threadId] = [...toPrepend, ...existing];
+      page.hasMoreBefore = Boolean(res?.hasMoreBefore);
+      if (res?.oldestCursor) {
+        page.oldestCursor = res.oldestCursor;
+      } else if (toPrepend.length && toPrepend[0].seq) {
+        page.oldestCursor = String(toPrepend[0].seq);
+      }
+      page.loading = false;
+      if (state.activeId === threadId) {
+        renderMessageFeed(false);
+        const delta = messageFeedEl.scrollHeight - prevScrollHeight;
+        messageFeedEl.scrollTop = Math.max(0, prevScrollTop + delta);
+      }
+    } catch (err) {
+      page.loading = false;
+      showToast(t('loadOlderFailed', { msg: err.message }));
+      if (state.activeId === threadId) renderMessageFeed(false);
     }
   }
 
@@ -2203,6 +2548,23 @@
     return title || t('permDefaultDetail');
   }
 
+  function isAlwaysAllowPermissionOption(opt) {
+    const text = `${String(opt?.kind || '')} ${String(opt?.optionId || '')}`.toLowerCase();
+    return text.includes('allow_always') && !/reject|deny|cancel/i.test(text);
+  }
+
+  function pickAllowPermissionOptionId(opts) {
+    const valid = (Array.isArray(opts) ? opts : []).filter((opt) => {
+      const text = `${String(opt?.kind || '')} ${String(opt?.optionId || '')}`.toLowerCase();
+      return opt?.optionId && !/reject|deny|cancel/i.test(text);
+    });
+    const onceOpt = valid.find((opt) => /allow_once/i.test(`${opt.kind || ''} ${opt.optionId || ''}`));
+    if (onceOpt) return onceOpt.optionId;
+    const otherAllow = valid.find((opt) => !isAlwaysAllowPermissionOption(opt));
+    if (otherAllow) return otherAllow.optionId;
+    return valid[0]?.optionId || 'allow_once';
+  }
+
   function renderPermissionDock() {
     if (!permissionDockEl) return;
     const list = Array.from(state.pendingPermissions.values()).filter(
@@ -2223,6 +2585,9 @@
                 { optionId: 'allow_once', name: t('permAllowOnce'), kind: 'allow_once' },
                 { optionId: 'reject_once', name: t('permReject'), kind: 'reject_once' },
               ];
+        const preview = perm.grantPreview && perm.grantPreview.signature ? perm.grantPreview : null;
+        const hasAlwaysOpt = opts.some((opt) => isAlwaysAllowPermissionOption(opt));
+        const alwaysAllowOptId = pickAllowPermissionOptionId(opts);
         return `
           <div class="permission-card" data-perm-id="${escapeHtml(perm.id)}">
             <div class="permission-head">
@@ -2233,13 +2598,24 @@
             <div class="permission-actions">
               ${opts
                 .map((opt) => {
-                  const kind = String(opt.kind || opt.optionId || '').toLowerCase();
-                  const cls = kind.includes('reject') || kind.includes('deny') ? 'reject' : 'allow';
-                  return `<button type="button" class="permission-opt-btn ${cls}" data-perm-id="${escapeHtml(perm.id)}" data-opt-id="${escapeHtml(opt.optionId)}">${escapeHtml(opt.name || opt.optionId)}</button>`;
+                  const kind = `${String(opt.kind || '')} ${String(opt.optionId || '')}`.toLowerCase();
+                  const cls = kind.includes('reject') || kind.includes('deny') || kind.includes('cancel') ? 'reject' : 'allow';
+                  const rememberAttr = preview && isAlwaysAllowPermissionOption(opt) ? ' data-perm-remember="1"' : '';
+                  return `<button type="button" class="permission-opt-btn ${cls}" data-perm-id="${escapeHtml(perm.id)}" data-opt-id="${escapeHtml(opt.optionId)}"${rememberAttr}>${escapeHtml(opt.name || opt.optionId)}</button>`;
                 })
                 .join('')}
+              ${
+                preview && !hasAlwaysOpt
+                  ? `<button type="button" class="permission-opt-btn allow" data-perm-id="${escapeHtml(perm.id)}" data-opt-id="${escapeHtml(alwaysAllowOptId)}" data-perm-remember="1">${escapeHtml(t('permAlwaysAllow', { tool: preview.displayLabel || preview.signature }))}</button>`
+                  : ''
+              }
               <button type="button" class="permission-opt-btn reject" data-perm-id="${escapeHtml(perm.id)}" data-perm-cancel="1">${escapeHtml(t('permCancel'))}</button>
             </div>
+            ${
+              preview && hasAlwaysOpt
+                ? `<div class="perm-grant-hint">${escapeHtml(t('permWillRemember', { tool: preview.displayLabel || preview.signature }))}</div>`
+                : ''
+            }
           </div>
         `;
       })
@@ -2250,11 +2626,16 @@
         const permId = btn.getAttribute('data-perm-id');
         const optionId = btn.getAttribute('data-opt-id');
         const cancelled = btn.getAttribute('data-perm-cancel') === '1';
+        const remember = btn.getAttribute('data-perm-remember') === '1';
         btn.disabled = true;
         try {
           await apiFetch(`/api/permissions/${encodeURIComponent(permId)}`, {
             method: 'POST',
-            body: JSON.stringify(cancelled ? { cancelled: true } : { optionId }),
+            body: JSON.stringify(
+              cancelled
+                ? { cancelled: true }
+                : { optionId, ...(remember ? { remember: true, scope: 'global' } : {}) }
+            ),
           });
           state.pendingPermissions.delete(permId);
           renderPermissionDock();
@@ -2312,10 +2693,10 @@
       Array.isArray(state.acpModels) && state.acpModels.length
         ? state.acpModels.map((m) => ({ value: m.modelId, label: m.name || m.modelId }))
         : [
-            { value: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
-            { value: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
-            { value: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
-            { value: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
+            { value: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
+            { value: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+            { value: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)' },
+            { value: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
             { value: 'pro', label: 'Pro (Auto)' },
             { value: 'flash', label: 'Flash (Auto)' },
           ];
@@ -2601,6 +2982,21 @@
       return;
     }
 
+    const pageState = state.threadPagination[entity.id];
+    if (pageState && pageState.hasMoreBefore && pageState.oldestCursor) {
+      const olderWrap = document.createElement('div');
+      olderWrap.className = 'load-older-wrap';
+      const olderBtn = document.createElement('button');
+      olderBtn.type = 'button';
+      olderBtn.id = 'load-older-messages-btn';
+      olderBtn.className = 'load-older-btn';
+      olderBtn.disabled = Boolean(pageState.loading);
+      olderBtn.textContent = pageState.loading ? t('loadingOlderMessages') : t('loadOlderMessages');
+      olderBtn.addEventListener('click', () => loadOlderMessages(entity.id));
+      olderWrap.appendChild(olderBtn);
+      messageFeedEl.appendChild(olderWrap);
+    }
+
     messages.forEach((msg) => {
       const meta = parseMeta(msg.meta);
 
@@ -2610,7 +3006,9 @@
           : Array.isArray(msg.steps)
             ? msg.steps
             : [];
-        const doneCount = steps.filter((s) => s.done || s.status === 'done' || s.status === 'completed').length;
+        const doneCount = steps.filter(
+          (s) => s.done || s.error || s.status === 'done' || s.status === 'completed' || s.status === 'error' || s.status === 'failed'
+        ).length;
         const running = steps.length > 0 && doneCount < steps.length;
         const msgKey = String(msg.id ?? msg.createdAt ?? meta.summaryTitle ?? 'trace');
         const defaultOpen = meta.open !== undefined ? Boolean(meta.open) : running;
@@ -2919,8 +3317,12 @@
     showToast(t('copiedPath', { path: activeLightboxPath }));
   });
   document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && mediaLightboxEl && !mediaLightboxEl.classList.contains('hidden')) {
-      closeMediaLightbox();
+    if (ev.key === 'Escape') {
+      if (mediaLightboxEl && !mediaLightboxEl.classList.contains('hidden')) {
+        closeMediaLightbox();
+      } else if (qrLightboxModalEl && !qrLightboxModalEl.classList.contains('hidden')) {
+        closeQrLightbox();
+      }
     }
   });
 
@@ -2945,6 +3347,7 @@
   function applyThreadCleared(threadId, entityPayload) {
     if (!threadId) return;
     state.messagesByThread[threadId] = [];
+    state.threadPagination[threadId] = { hasMoreBefore: false, oldestCursor: null, loading: false };
     if (entityPayload) {
       upsertEntity(entityPayload);
     }
@@ -3212,6 +3615,94 @@
   });
 
   // --- Right Inspector Drawer ---
+  function buildPermissionGrantsSectionHtml() {
+    const grants = Array.isArray(state.permissionGrants) ? state.permissionGrants : [];
+    return `
+      <div class="drawer-section" id="inspector-permission-grants-section">
+        <div class="drawer-section-title">${escapeHtml(t('permGrantsSection'))}</div>
+        <div id="perm-grants-list" class="perm-grants-list">
+          ${
+            grants.length
+              ? grants
+                  .map((grant) => {
+                    const scopeLabel =
+                      grant.scope === 'thread' ? t('permGrantScopeThread') : t('permGrantScopeGlobal');
+                    return `
+                      <div class="perm-grant-row" data-grant-id="${escapeHtml(grant.id)}">
+                        <div class="perm-grant-meta">
+                          <div class="perm-grant-title-row">
+                            <span class="perm-grant-label">${escapeHtml(grant.displayLabel || grant.signature)}</span>
+                            <span class="perm-grant-scope">${escapeHtml(scopeLabel)}</span>
+                          </div>
+                          <div class="perm-grant-sig">${escapeHtml(grant.signature)}</div>
+                          <div class="perm-grant-hits">${escapeHtml(t('permGrantHits', { n: Number(grant.hitCount || 0) }))}</div>
+                        </div>
+                        <button type="button" class="btn-danger-ghost perm-grant-revoke-btn" data-revoke-grant-id="${escapeHtml(grant.id)}">${escapeHtml(t('permGrantRevoke'))}</button>
+                      </div>
+                    `;
+                  })
+                  .join('')
+              : `<div class="drawer-text">${escapeHtml(t('permGrantsEmpty'))}</div>`
+          }
+        </div>
+        ${
+          grants.length
+            ? `<div class="conv-session-row" style="margin-top:8px;"><span></span><button type="button" id="perm-grants-clear-btn" class="btn-danger-ghost">${escapeHtml(t('permGrantsClearAll'))}</button></div>`
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  function bindPermissionGrantsEvents() {
+    const clearBtn = document.getElementById('perm-grants-clear-btn');
+    if (clearBtn) {
+      clearBtn.addEventListener('click', async () => {
+        clearBtn.disabled = true;
+        try {
+          await apiFetch('/api/settings/permission-grants', { method: 'DELETE' });
+          state.permissionGrants = [];
+          refreshPermissionGrantsSectionDom();
+          showToast(t('permGrantsClearedToast'));
+        } catch (err) {
+          clearBtn.disabled = false;
+          showToast(t('saveFailed', { msg: err.message }));
+        }
+      });
+    }
+
+    inspectorBody.querySelectorAll('.perm-grant-revoke-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const grantId = btn.getAttribute('data-revoke-grant-id');
+        if (!grantId) return;
+        btn.disabled = true;
+        try {
+          await apiFetch(`/api/settings/permission-grants/${encodeURIComponent(grantId)}`, {
+            method: 'DELETE',
+          });
+          state.permissionGrants = state.permissionGrants.filter((g) => g.id !== grantId);
+          refreshPermissionGrantsSectionDom();
+          showToast(t('permGrantRevokedToast'));
+        } catch (err) {
+          btn.disabled = false;
+          showToast(t('saveFailed', { msg: err.message }));
+        }
+      });
+    });
+  }
+
+  function refreshPermissionGrantsSectionDom() {
+    const sectionEl = document.getElementById('inspector-permission-grants-section');
+    if (!sectionEl) return;
+    const temp = document.createElement('div');
+    temp.innerHTML = buildPermissionGrantsSectionHtml().trim();
+    const nextEl = temp.firstElementChild;
+    if (nextEl) {
+      sectionEl.replaceWith(nextEl);
+      bindPermissionGrantsEvents();
+    }
+  }
+
   function renderInspectorRoutingHtml(entity) {
     const bots = state.entities.filter((e) => e.kind === 'bot');
     const title = entity && entity.kind === 'chief' ? t('routingSectionChief') : t('routingSectionGeneral');
@@ -3349,6 +3840,391 @@
     `;
   }
 
+  function formatCountdownSeconds(sec) {
+    const clamped = Math.max(0, Math.floor(sec));
+    const m = String(Math.floor(clamped / 60)).padStart(2, '0');
+    const s = String(clamped % 60).padStart(2, '0');
+    return `${m}:${s}`;
+  }
+
+  function formatShortIsoTime(isoStr) {
+    if (!isoStr) return '—';
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return '—';
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    return `${mm}-${dd} ${hh}:${mi}`;
+  }
+
+  function stopPairingQrTimer() {
+    if (pairingQrTimer) {
+      clearInterval(pairingQrTimer);
+      pairingQrTimer = null;
+    }
+  }
+
+  function syncPairingQrCountdown() {
+    const el = document.getElementById('pairing-qr-countdown');
+    const activeQr = state.pairing.activeQr;
+    if (!el || !activeQr?.expiresAt) {
+      stopPairingQrTimer();
+      return;
+    }
+    const remSec = Math.ceil((new Date(activeQr.expiresAt).getTime() - Date.now()) / 1000);
+    if (remSec <= 0) {
+      el.textContent = t('pairingExpired');
+      el.classList.add('expired');
+      stopPairingQrTimer();
+    } else {
+      el.textContent = t('pairingExpiresIn', { time: formatCountdownSeconds(remSec) });
+      el.classList.remove('expired');
+    }
+  }
+
+  function startPairingQrTimer() {
+    stopPairingQrTimer();
+    if (!state.pairing.activeQr?.expiresAt) return;
+    syncPairingQrCountdown();
+    pairingQrTimer = setInterval(syncPairingQrCountdown, 1000);
+  }
+
+  function refreshPairingSectionDom() {
+    const existing = document.getElementById('inspector-pairing-section');
+    if (!existing) return false;
+    const temp = document.createElement('div');
+    temp.innerHTML = buildPairingSectionHtml().trim();
+    const replacement = temp.firstElementChild;
+    if (!replacement) return false;
+    existing.replaceWith(replacement);
+    bindPairingSectionEvents();
+    return true;
+  }
+
+  async function loadPairingData({ force = false } = {}) {
+    if (!state.auth.isLocalHost) return;
+    if (state.pairing.loading) return;
+    if (state.pairing.loaded && !force) return;
+    state.pairing.loading = true;
+    try {
+      const [infoRes, tokensRes] = await Promise.all([
+        apiFetch('/api/pairing/info'),
+        apiFetch('/api/auth/tokens'),
+      ]);
+      state.pairing.info = infoRes || null;
+      if (!state.pairing.customUrl && infoRes?.recommendedUrl) {
+        state.pairing.customUrl = infoRes.recommendedUrl;
+      }
+      if (infoRes?.authMode) {
+        state.auth.mode = infoRes.authMode;
+      }
+      state.pairing.tokens = Array.isArray(tokensRes?.tokens) ? tokensRes.tokens : [];
+      state.pairing.loaded = true;
+    } catch (err) {
+      showToast(t('pairingLoadFailed', { msg: err.message }));
+    } finally {
+      state.pairing.loading = false;
+      if (state.inspectorOpen) {
+        if (!refreshPairingSectionDom() && !state.inspectorDirty) {
+          renderInspector();
+        }
+      }
+    }
+  }
+
+  function buildPairingSectionHtml() {
+    if (!state.auth.isLocalHost) {
+      const dev = state.auth.device;
+      return `
+        <div class="drawer-section" id="inspector-pairing-section">
+          <div class="drawer-section-title">${escapeHtml(t('pairingSection'))}</div>
+          <div class="pairing-card">
+            ${
+              dev
+                ? `<div class="local-endpoint-status ok">${escapeHtml(
+                    t('pairingRemoteConnectedAs', { name: dev.name, platform: dev.platform })
+                  )}</div>`
+                : `<div class="drawer-text">${escapeHtml(t('pairingRemoteOptionalNote'))}</div>`
+            }
+            ${
+              state.auth.authenticated && state.auth.via === 'cookie'
+                ? `<div class="drawer-actions"><button type="button" id="pairing-signout-btn" class="btn-danger-ghost">${escapeHtml(t('pairingSignOutBtn'))}</button></div>`
+                : ''
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    const mode = state.auth.mode || 'remote_optional';
+    const info = state.pairing.info;
+    const urlValue = state.pairing.customUrl || info?.recommendedUrl || state.standaloneUrl || '';
+    const urlHint = info?.tailscaleServeConfigured
+      ? t('pairingUrlDetectedTs')
+      : info?.tailscaleDnsName
+        ? t('pairingUrlSuggestedTs')
+        : t('pairingUrlFallbackLocal');
+    const activeQr = state.pairing.activeQr;
+    const tokens = Array.isArray(state.pairing.tokens) ? state.pairing.tokens : [];
+    const activeTokensCount = tokens.filter((tk) => tk.active).length;
+    const onceToken = state.pairing.createdTokenOnce;
+
+    return `
+      <div class="drawer-section" id="inspector-pairing-section">
+        <div class="drawer-section-title">${escapeHtml(t('pairingSection'))}</div>
+        <div class="pairing-card">
+          <label class="drawer-field">
+            <span>${escapeHtml(t('pairingRemotePolicyLabel'))}</span>
+            <select id="pairing-auth-mode-select">
+              <option value="remote_optional" ${mode === 'remote_optional' ? 'selected' : ''}>${escapeHtml(t('pairingModeOptional'))}</option>
+              <option value="remote_required" ${mode === 'remote_required' ? 'selected' : ''}>${escapeHtml(t('pairingModeRequired'))}</option>
+            </select>
+          </label>
+          <div class="drawer-text">${escapeHtml(mode === 'remote_required' ? t('pairingModeRequiredHint') : t('pairingModeOptionalHint'))}</div>
+
+          <label class="drawer-field">
+            <span>${escapeHtml(t('pairingUrlLabel'))}</span>
+            <div class="pairing-url-row">
+              <input type="text" id="pairing-base-url-input" value="${escapeHtml(urlValue)}" placeholder="${escapeHtml(t('pairingUrlPlaceholder'))}" />
+              <button type="button" id="pairing-refresh-info-btn" class="btn-ghost">${escapeHtml(t('pairingRefreshBtn'))}</button>
+            </div>
+          </label>
+          <div class="local-endpoint-status ${info?.tailscaleServeConfigured ? 'ok' : ''}">${escapeHtml(urlHint)}</div>
+
+          <div class="drawer-actions">
+            <button type="button" id="pairing-generate-qr-btn" class="btn-solid">${escapeHtml(t('pairingGenerateQrBtn'))}</button>
+          </div>
+
+          ${
+            activeQr
+              ? `
+                <div class="pairing-qr-panel" id="pairing-qr-panel">
+                  <button type="button" id="pairing-qr-enlarge-btn" class="pairing-qr-box" title="${escapeHtml(t('pairingQrTapEnlarge'))}">
+                    ${activeQr.qrSvg}
+                  </button>
+                  <div class="drawer-text">${escapeHtml(t('pairingQrTapEnlarge'))}</div>
+                  <div class="pairing-code-pill">${escapeHtml(activeQr.code)}</div>
+                  <div id="pairing-qr-countdown" class="pairing-countdown"></div>
+                  <div class="pairing-inline-actions">
+                    <button type="button" id="pairing-copy-code-btn" class="btn-ghost">${escapeHtml(t('pairingCopyCode'))}</button>
+                    <button type="button" id="pairing-copy-uri-btn" class="btn-ghost">${escapeHtml(t('pairingCopyUri'))}</button>
+                  </div>
+                </div>
+              `
+              : ''
+          }
+
+          <div class="drawer-field">
+            <span>${escapeHtml(t('pairingScriptTokenTitle'))}</span>
+            <form id="pairing-script-token-form" class="pairing-script-form">
+              <input type="text" id="pairing-script-name-input" placeholder="${escapeHtml(t('pairingScriptNamePlaceholder'))}" />
+              <button type="submit" id="pairing-create-token-btn" class="btn-ghost">${escapeHtml(t('pairingCreateTokenBtn'))}</button>
+            </form>
+          </div>
+
+          ${
+            onceToken
+              ? `
+                <div class="pairing-token-once" id="pairing-token-once-box">
+                  <div class="drawer-text">${escapeHtml(t('pairingTokenOnceNotice'))}</div>
+                  <code>${escapeHtml(onceToken.token)}</code>
+                  <div class="pairing-inline-actions">
+                    <button type="button" id="pairing-copy-once-token-btn" class="btn-solid">${escapeHtml(t('pairingCopyToken'))}</button>
+                  </div>
+                </div>
+              `
+              : ''
+          }
+
+          <div class="drawer-field">
+            <span>${escapeHtml(t('pairingDevicesTitle', { count: activeTokensCount }))}</span>
+            <div class="pairing-device-list" id="pairing-device-list">
+              ${
+                tokens.length
+                  ? tokens
+                      .map(
+                        (tk) => `
+                          <div class="pairing-device-row ${tk.active ? '' : 'is-revoked'}">
+                            <div class="pairing-device-info">
+                              <div class="pairing-device-name-row">
+                                <span class="pairing-device-name">${escapeHtml(tk.name)}</span>
+                                <span class="pairing-platform-tag">${escapeHtml(tk.platform || 'api')}</span>
+                              </div>
+                              <div class="pairing-device-meta">${escapeHtml(tk.tokenPrefix)}… · ${escapeHtml(
+                                tk.active
+                                  ? t('pairingLastSeen', { time: formatShortIsoTime(tk.lastSeenAt || tk.createdAt) })
+                                  : t('pairingDeviceRevoked')
+                              )}</div>
+                            </div>
+                            ${
+                              tk.active
+                                ? `<button type="button" class="btn-danger-ghost pairing-revoke-btn" data-revoke-token-id="${escapeHtml(tk.id)}" data-revoke-token-name="${escapeHtml(tk.name)}">${escapeHtml(t('pairingDeviceRevoke'))}</button>`
+                                : ''
+                            }
+                          </div>
+                        `
+                      )
+                      .join('')
+                  : `<div class="drawer-text">${escapeHtml(t('pairingDevicesEmpty'))}</div>`
+              }
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function bindPairingSectionEvents() {
+    stopPairingQrTimer();
+
+    const signOutBtn = document.getElementById('pairing-signout-btn');
+    if (signOutBtn) {
+      signOutBtn.addEventListener('click', async () => {
+        try {
+          await apiFetch('/api/auth/logout', { method: 'POST', body: JSON.stringify({}) });
+          state.auth.authenticated = false;
+          state.auth.via = null;
+          state.auth.device = null;
+          showToast(t('pairingSignedOutToast'));
+          if (state.auth.mode === 'remote_required') {
+            showAuthGate('required');
+          } else {
+            renderInspector();
+          }
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    }
+
+    if (!state.auth.isLocalHost) return;
+
+    if (state.pairing.activeQr) {
+      startPairingQrTimer();
+    }
+
+    const modeSelect = document.getElementById('pairing-auth-mode-select');
+    if (modeSelect) {
+      modeSelect.addEventListener('change', async () => {
+        const nextMode = modeSelect.value;
+        try {
+          const res = await apiFetch('/api/settings/auth', {
+            method: 'PATCH',
+            body: JSON.stringify({ mode: nextMode }),
+          });
+          state.auth.mode = res?.mode || nextMode;
+          showToast(t('pairingPolicySavedToast'));
+          refreshPairingSectionDom();
+        } catch (err) {
+          showToast(t('saveFailed', { msg: err.message }));
+        }
+      });
+    }
+
+    const urlInput = document.getElementById('pairing-base-url-input');
+    if (urlInput) {
+      urlInput.addEventListener('input', () => {
+        state.pairing.customUrl = urlInput.value.trim();
+      });
+    }
+
+    const refreshBtn = document.getElementById('pairing-refresh-info-btn');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', () => {
+        state.pairing.customUrl = '';
+        loadPairingData({ force: true });
+      });
+    }
+
+    const genBtn = document.getElementById('pairing-generate-qr-btn');
+    if (genBtn) {
+      genBtn.addEventListener('click', async () => {
+        genBtn.disabled = true;
+        genBtn.textContent = t('pairingGenerating');
+        try {
+          const customUrl = urlInput ? urlInput.value.trim() : state.pairing.customUrl;
+          const res = await apiFetch('/api/pairing/codes', {
+            method: 'POST',
+            body: JSON.stringify({
+              ...(customUrl ? { url: customUrl } : {}),
+              ...(state.pairing.info?.hostName ? { hostName: state.pairing.info.hostName } : {}),
+            }),
+          });
+          state.pairing.activeQr = res;
+          if (res?.url) state.pairing.customUrl = res.url;
+          refreshPairingSectionDom();
+        } catch (err) {
+          showToast(t('pairingLoadFailed', { msg: err.message }));
+          genBtn.disabled = false;
+          genBtn.textContent = t('pairingGenerateQrBtn');
+        }
+      });
+    }
+
+    const enlargeBtn = document.getElementById('pairing-qr-enlarge-btn');
+    if (enlargeBtn) {
+      enlargeBtn.addEventListener('click', () => openQrLightbox(state.pairing.activeQr));
+    }
+    const copyCodeBtn = document.getElementById('pairing-copy-code-btn');
+    if (copyCodeBtn) {
+      copyCodeBtn.addEventListener('click', () => copyToClipboard(state.pairing.activeQr?.code));
+    }
+    const copyUriBtn = document.getElementById('pairing-copy-uri-btn');
+    if (copyUriBtn) {
+      copyUriBtn.addEventListener('click', () => copyToClipboard(state.pairing.activeQr?.uri));
+    }
+
+    const scriptForm = document.getElementById('pairing-script-token-form');
+    const scriptNameInput = document.getElementById('pairing-script-name-input');
+    if (scriptForm && scriptNameInput) {
+      scriptForm.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const name = scriptNameInput.value.trim();
+        if (!name) return;
+        const submitBtn = document.getElementById('pairing-create-token-btn');
+        if (submitBtn) submitBtn.disabled = true;
+        try {
+          const res = await apiFetch('/api/auth/tokens', {
+            method: 'POST',
+            body: JSON.stringify({ name, platform: 'cli' }),
+          });
+          state.pairing.createdTokenOnce = { token: res.token, device: res.device };
+          await loadPairingData({ force: true });
+          showToast(t('pairingTokenCreatedToast', { name }));
+        } catch (err) {
+          showToast(t('saveFailed', { msg: err.message }));
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
+        }
+      });
+    }
+
+    const copyOnceBtn = document.getElementById('pairing-copy-once-token-btn');
+    if (copyOnceBtn) {
+      copyOnceBtn.addEventListener('click', () =>
+        copyToClipboard(state.pairing.createdTokenOnce?.token)
+      );
+    }
+
+    inspectorBody.querySelectorAll('.pairing-revoke-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const tokenId = btn.getAttribute('data-revoke-token-id');
+        const tokenName = btn.getAttribute('data-revoke-token-name') || '';
+        if (!tokenId) return;
+        btn.disabled = true;
+        try {
+          await apiFetch(`/api/auth/tokens/${encodeURIComponent(tokenId)}`, { method: 'DELETE' });
+          showToast(t('pairingDeviceRevokedToast', { name: tokenName }));
+          await loadPairingData({ force: true });
+        } catch (err) {
+          showToast(t('saveFailed', { msg: err.message }));
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
   function renderInspector() {
     const entity = getActiveEntity();
     if (!entity) {
@@ -3469,7 +4345,7 @@
             <label class="drawer-field ${engine === 'acp' ? '' : 'hidden'}" id="inspector-model-preset-wrap">
               <span>${escapeHtml(t('inspectorCloudModel'))}</span>
               <select id="inspector-model-select" name="modelSelect">
-                ${buildAcpModelOptionsHtml(engine === 'acp' ? normalizedModel : 'gemini-4-neon-high')}
+                ${buildAcpModelOptionsHtml(engine === 'acp' ? normalizedModel : 'gemini-4-hydrogen-medium')}
               </select>
             </label>
 
@@ -3551,9 +4427,13 @@
     }
 
     bodyHtml += renderInspectorRoutingHtml(entity);
+    bodyHtml += buildPermissionGrantsSectionHtml();
+    bodyHtml += buildPairingSectionHtml();
     inspectorBody.innerHTML = bodyHtml;
 
     bindInspectorRoutingClicks();
+    bindPermissionGrantsEvents();
+    bindPairingSectionEvents();
 
     // Avatar upload, reset, and theme color swatch handlers
     const avatarTriggerBtn = document.getElementById('inspector-avatar-trigger');
@@ -3879,7 +4759,7 @@
             selectedModel = modelCustomEl.value.trim() || state.localModels[0]?.id || 'default';
           }
         } else if (modelSelectEl.value === '__custom__') {
-          selectedModel = acpCustomEl?.value.trim() || 'gemini-4-hydrogen-high';
+          selectedModel = acpCustomEl?.value.trim() || 'gemini-4-hydrogen-medium';
         } else {
           selectedModel = modelSelectEl.value;
         }
@@ -3974,12 +4854,18 @@
     if (state.inspectorOpen) {
       state.inspectorDirty = false;
       renderInspector();
+      if (state.auth.isLocalHost) {
+        loadPairingData({ force: false });
+      }
+    } else {
+      stopPairingQrTimer();
     }
   });
 
   closeInspectorBtn.addEventListener('click', () => {
     state.inspectorOpen = false;
     state.inspectorDirty = false;
+    stopPairingQrTimer();
     inspectorDrawer.classList.add('hidden');
     toggleInspectorBtn.setAttribute('aria-expanded', 'false');
   });
@@ -4044,7 +4930,7 @@
 
   function openCreateModal(initialTab = 'bot') {
     applyStaticChromeTranslations();
-    newBotModelSelect.innerHTML = buildAcpModelOptionsHtml(newBotModelSelect.value || 'gemini-4-neon-high');
+    newBotModelSelect.innerHTML = buildAcpModelOptionsHtml(newBotModelSelect.value || 'gemini-4-hydrogen-medium');
     if (newBotLocalSelect) {
       newBotLocalSelect.innerHTML = buildLocalModelOptionsHtml(newBotLocalSelect.value || '');
     }
@@ -4057,7 +4943,7 @@
     createModalBackdrop.classList.add('hidden');
     createBotForm.reset();
     createGroupForm?.reset();
-    newBotModelSelect.innerHTML = buildAcpModelOptionsHtml('gemini-4-neon-high');
+    newBotModelSelect.innerHTML = buildAcpModelOptionsHtml('gemini-4-hydrogen-medium');
     if (newBotLocalSelect) {
       newBotLocalSelect.innerHTML = buildLocalModelOptionsHtml('');
     }
@@ -4087,7 +4973,7 @@
         model = newBotModelCustom.value.trim() || state.localModels[0]?.id || 'default';
       }
     } else if (newBotModelSelect.value === '__custom__') {
-      model = newBotAcpCustom?.value.trim() || 'gemini-4-hydrogen-high';
+      model = newBotAcpCustom?.value.trim() || 'gemini-4-hydrogen-medium';
     } else {
       model = newBotModelSelect.value;
     }
@@ -4214,6 +5100,25 @@
       updateGlobalUnreadIndicators();
       if (notifSettingsPopoverEl && !notifSettingsPopoverEl.classList.contains('hidden')) {
         renderNotifSettingsPopover();
+      }
+      return;
+    }
+
+    if (eventName === 'auth_settings_updated') {
+      if (payload.mode) {
+        state.auth.mode = payload.mode;
+      }
+      if (!state.auth.isLocalHost && state.auth.mode === 'remote_required' && !state.auth.authenticated) {
+        showAuthGate('required');
+        return;
+      }
+      if (state.inspectorOpen && !state.inspectorDirty) renderInspector();
+      return;
+    }
+
+    if (eventName === 'auth_tokens_updated') {
+      if (state.auth.isLocalHost && state.inspectorOpen) {
+        loadPairingData({ force: true });
       }
       return;
     }
@@ -4395,6 +5300,30 @@
         renderPermissionDock();
         syncRosterLiveIndicators();
         updateGlobalUnreadIndicators();
+      }
+      return;
+    }
+
+    if (eventName === 'permission_grants_changed') {
+      if (Array.isArray(payload.grants)) {
+        state.permissionGrants = payload.grants;
+        refreshPermissionGrantsSectionDom();
+      }
+      return;
+    }
+
+    if (eventName === 'permission_auto_granted') {
+      if (payload.grantId) {
+        const idx = state.permissionGrants.findIndex((g) => g.id === payload.grantId);
+        if (idx >= 0) {
+          const prev = state.permissionGrants[idx];
+          state.permissionGrants[idx] = {
+            ...prev,
+            hitCount: typeof payload.hitCount === 'number' ? payload.hitCount : Number(prev.hitCount || 0) + 1,
+            lastUsedAt: payload.lastUsedAt || prev.lastUsedAt,
+          };
+          refreshPermissionGrantsSectionDom();
+        }
       }
       return;
     }
@@ -4587,8 +5516,12 @@
     }
 
     sseSuperseded = false;
+    if (state.authLocked) return;
     const eventsUrl = new URL('./api/events', window.location.href);
     eventsUrl.searchParams.set('clientId', SSE_CLIENT_ID);
+    if (state.lastSseEventId) {
+      eventsUrl.searchParams.set('lastEventId', String(state.lastSseEventId));
+    }
     if (SIDECAR_TOKEN) {
       eventsUrl.searchParams.set('token', SIDECAR_TOKEN);
     }
@@ -4608,10 +5541,32 @@
     };
 
     eventSource.onopen = markSseAlive;
-    eventSource.addEventListener('ready', markSseAlive);
+    eventSource.addEventListener('ready', (ev) => {
+      markSseAlive();
+      try {
+        const info = JSON.parse(ev.data || '{}');
+        if (info?.latestEventId) {
+          state.lastSseEventId = info.latestEventId;
+        }
+        const instanceChanged =
+          Boolean(state.serverInstanceId && info?.serverInstanceId && state.serverInstanceId !== info.serverInstanceId);
+        if (info?.serverInstanceId) {
+          state.serverInstanceId = info.serverInstanceId;
+        }
+        if (info?.syncRequired || instanceChanged) {
+          refreshSnapshot();
+        }
+      } catch {
+        // ignore
+      }
+    });
     eventSource.addEventListener('ping', () => {
       lastSseEventAt = Date.now();
       if (!state.sseConnected) markSseAlive();
+    });
+
+    eventSource.addEventListener('auth_revoked', () => {
+      showAuthGate('revoked');
     });
 
     eventSource.onerror = () => {
@@ -4650,7 +5605,11 @@
       'bot_deleted',
       'permission_request',
       'permission_resolved',
+      'permission_grants_changed',
+      'permission_auto_granted',
       'notification_settings_updated',
+      'auth_settings_updated',
+      'auth_tokens_updated',
       'local_settings_updated',
       'acp_proxy_updated',
       'theme_updated',
@@ -4660,6 +5619,7 @@
     eventNames.forEach((evName) => {
       eventSource.addEventListener(evName, (ev) => {
         lastSseEventAt = Date.now();
+        if (ev.lastEventId) state.lastSseEventId = ev.lastEventId;
         if (!state.sseConnected) markSseAlive();
         try {
           const parsed = JSON.parse(ev.data);
@@ -4704,10 +5664,25 @@
   function applyBootstrapData(data, { scrollToBottom = false } = {}) {
     state.entities = Array.isArray(data.entities) ? data.entities : [];
     state.messagesByThread = Object.create(null);
+    state.threadPagination = Object.create(null);
     state.loadedThreads.clear();
+
+    if (data.serverInstanceId) {
+      state.serverInstanceId = data.serverInstanceId;
+    }
+    if (data.auth && typeof data.auth === 'object') {
+      state.auth = {
+        mode: data.auth.mode || 'remote_optional',
+        isLocalHost: data.auth.isLocalHost !== false,
+        authenticated: Boolean(data.auth.authenticated),
+        via: data.auth.via || null,
+        device: data.auth.device || null,
+      };
+    }
 
     const wasBootstrapped = state.bootstrapped;
     const map = data.messagesByThread || {};
+    const metaMap = data.threadMeta || {};
     Object.keys(map).forEach((tid) => {
       const list = Array.isArray(map[tid]) ? map[tid] : [];
       state.messagesByThread[tid] = list.map((m) => {
@@ -4720,6 +5695,12 @@
           meta: parseMeta(m.meta),
         };
       });
+      const tm = metaMap[tid] || null;
+      state.threadPagination[tid] = {
+        hasMoreBefore: Boolean(tm?.hasMoreBefore),
+        oldestCursor: tm?.oldestCursor || (list.length && list[0].seq ? String(list[0].seq) : null),
+        loading: false,
+      };
       state.loadedThreads.add(tid);
     });
 
@@ -4766,7 +5747,7 @@
 
     if (createModalBackdrop.classList.contains('hidden')) {
       newBotModelSelect.innerHTML = buildAcpModelOptionsHtml(
-        newBotModelSelect.value || 'gemini-4-neon-high'
+        newBotModelSelect.value || 'gemini-4-hydrogen-medium'
       );
       if (newBotLocalSelect) {
         newBotLocalSelect.innerHTML = buildLocalModelOptionsHtml(newBotLocalSelect.value || '');
@@ -4789,6 +5770,11 @@
           if (!wasBootstrapped) state.notifiedPermIds.add(perm.id);
         }
       });
+    }
+
+    if (Array.isArray(data.permissionGrants)) {
+      state.permissionGrants = data.permissionGrants;
+      refreshPermissionGrantsSectionDom();
     }
 
     if (!state.bootstrapped) {
@@ -4826,10 +5812,10 @@
 
   let snapshotRefreshing = false;
   async function refreshSnapshot() {
-    if (snapshotRefreshing) return;
+    if (snapshotRefreshing || state.authLocked) return;
     snapshotRefreshing = true;
     try {
-      const data = await apiFetch('/api/bootstrap');
+      const data = await apiFetch(`/api/bootstrap?messagesLimit=${WEB_PAGE_SIZE}`);
       state.backendReachable = true;
       applyBootstrapData(data, { scrollToBottom: false });
     } catch {
@@ -4843,11 +5829,18 @@
   async function bootstrap() {
     applyStaticChromeTranslations();
     try {
-      const data = await apiFetch('/api/bootstrap');
+      const data = await apiFetch(`/api/bootstrap?messagesLimit=${WEB_PAGE_SIZE}`);
+      hideAuthGate();
       state.backendReachable = true;
       applyBootstrapData(data, { scrollToBottom: true });
       scheduleSseAfterLoad();
     } catch (err) {
+      if (err?.status === 401 && (err?.code === 'AUTH_REQUIRED' || err?.code === 'INVALID_TOKEN')) {
+        state.bootstrapped = true;
+        state.backendReachable = true;
+        renderConnectionStatus();
+        return;
+      }
       state.bootstrapped = true;
       state.backendReachable = false;
       state.acpAvailable = false;

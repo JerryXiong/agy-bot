@@ -17,10 +17,19 @@ import {
   buildChiefSystemPrompt,
   buildSpecialistSystemPrompt,
   buildGroupSystemPrompt,
+  buildGroupTurnUserPrompt,
   writeBotPromptFile,
 } from './prompts.mjs';
-import { isAcpAvailable, runAcpTurn, closeAcpClient } from './engine-acp.mjs';
-import { runLocalTurn, resolveLocalConfig } from './engine-local.mjs';
+import { isAcpAvailable, runAcpTurn, closeAcpClient, getAcpSessionContextUsage } from './engine-acp.mjs';
+import { runLocalTurn, resolveLocalConfig, resolveProviderForBot } from './engine-local.mjs';
+import { computeEntityContextUsage } from './context-usage.mjs';
+import {
+  extractPermissionSignature,
+  isAlwaysAllowOption,
+  isRejectOption,
+  pickAllowOption,
+  pickOnceEquivalentOption,
+} from './permission-grants.mjs';
 
 const BOT_PALETTES = [
   { color: '#10B981', bg1: '#133A2E', bg2: '#0A211A' },
@@ -97,7 +106,7 @@ function isAbortError(err) {
 export function parseActionBlocks(rawText) {
   const text = String(rawText || '');
   const actions = [];
-  const blockRegex = /<<<ACTION:(CREATE_BOT|DELEGATE)\s*([\s\S]*?)>>>/g;
+  const blockRegex = /<<<ACTION:(CREATE_BOT|DELEGATE|GROUP_DELEGATE)\s*([\s\S]*?)>>>/g;
 
   let match;
   while ((match = blockRegex.exec(text)) !== null) {
@@ -117,6 +126,15 @@ export function parseActionBlocks(rawText) {
     .trim();
 
   return { visibleText, actions };
+}
+
+export function stripStreamingActionTags(rawText) {
+  const text = String(rawText || '');
+  return text
+    .replace(/<<<ACTION:[\s\S]*?>>>/g, '')
+    .replace(/<<<ACTION:[\s\S]*$/g, '')
+    .replace(/<{1,3}$/g, '')
+    .trimEnd();
 }
 
 export function parseCreateBotIntent(text) {
@@ -144,8 +162,8 @@ export function parseCreateBotIntent(text) {
     return {
       name,
       role,
-      tone: '结论先行，聚焦本领域事实与可执行建议。',
-      model: 'gemini-4-hydrogen-high',
+      tone: '清晰自然，聚焦本领域事实与实用建议。',
+      model: 'gemini-4-hydrogen-medium',
       keywords: Array.from(keywordSet).join(', '),
       sandbox: true,
     };
@@ -169,7 +187,7 @@ export function parseCreateBotIntent(text) {
       name,
       role,
       tone: 'Concise, factual, actionable.',
-      model: 'gemini-4-hydrogen-high',
+      model: 'gemini-4-hydrogen-medium',
       keywords: Array.from(keywordSet).join(', '),
       sandbox: true,
     };
@@ -226,12 +244,14 @@ function pickMockSpecialists(entities, userText) {
   return picked.slice(0, 2);
 }
 
-function parseGroupMentions(entities, group, userText) {
+function resolveGroupMembers(entities, group) {
   const nonGroup = entities.filter((e) => e.kind !== 'group');
   const memberSet = new Set(Array.isArray(group?.members) ? group.members : []);
   const scoped = memberSet.size > 0 ? nonGroup.filter((e) => memberSet.has(e.id)) : nonGroup;
-  const candidates = scoped.length > 0 ? scoped : nonGroup;
+  return scoped.length > 0 ? scoped : nonGroup;
+}
 
+function parseExplicitGroupMentions(candidates, userText) {
   const found = [];
   const seen = new Set();
   const mentionRegex = /@([A-Za-z0-9\u4e00-\u9fa5_-]{1,20})/g;
@@ -249,18 +269,65 @@ function parseGroupMentions(entities, group, userText) {
       found.push(hit);
     }
   }
+  return found;
+}
 
-  if (found.length > 0) return found;
+function pickBestGroupSpecialist(specialists, userText) {
+  if (!Array.isArray(specialists) || specialists.length === 0) return null;
+  const textLower = String(userText || '').toLowerCase();
+  if (!textLower.trim()) return null;
 
-  const defaults = [];
-  const chief = candidates.find((b) => b.id === 'chief');
-  if (chief) defaults.push(chief);
-  const firstSpec = candidates.find((b) => b.id !== 'chief');
-  if (firstSpec) defaults.push(firstSpec);
-  if (defaults.length === 0 && candidates[0]) {
-    defaults.push(candidates[0]);
+  const scored = specialists.map((bot) => {
+    let score = 0;
+    const nameLower = String(bot.name || '').toLowerCase();
+    const idLower = String(bot.id || '').toLowerCase();
+    if (nameLower && textLower.includes(nameLower)) score += 12;
+    if (idLower && textLower.includes(idLower)) score += 10;
+    for (const kw of splitKeywords(bot.keywords)) {
+      if (kw.length >= 2 && textLower.includes(kw.toLowerCase())) {
+        score += 6;
+      }
+    }
+    for (const token of splitKeywords(bot.role)) {
+      if (token.length >= 2 && textLower.includes(token.toLowerCase())) {
+        score += 4;
+      }
+    }
+    return { bot, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored[0]?.score > 0 ? scored[0].bot : null;
+}
+
+function resolveGroupDelegateTasks(rawTasks, groupSpecialists, fallbackBrief) {
+  if (!Array.isArray(rawTasks) || !Array.isArray(groupSpecialists) || groupSpecialists.length === 0) {
+    return [];
   }
-  return defaults;
+  const validTasks = [];
+  const seen = new Set();
+  for (const raw of rawTasks) {
+    if (!raw || typeof raw !== 'object') continue;
+    const key = String(raw.botId || raw.id || raw.name || '').trim();
+    if (!key) continue;
+    const keyLower = key.toLowerCase();
+    const target = groupSpecialists.find(
+      (b) =>
+        b.id === key ||
+        b.id.toLowerCase() === keyLower ||
+        String(b.name || '').toLowerCase() === keyLower ||
+        String(b.short || '').toLowerCase() === keyLower
+    );
+    if (target && !seen.has(target.id)) {
+      seen.add(target.id);
+      validTasks.push({
+        bot: target,
+        brief: String(raw.brief || fallbackBrief || '').trim(),
+      });
+      if (validTasks.length >= 3) break;
+    }
+  }
+  return validTasks;
 }
 
 function generateMockSpecialistReply(bot, briefOrQuestion, lang = 'en') {
@@ -345,23 +412,66 @@ export function createOrchestrator({
   dataDir,
   sseHub,
   getLocalConfig = () => resolveLocalConfig(),
+  getModelProviders = null,
   mockEngine = process.env.AGY_BOT_MOCK_ENGINE === '1',
 }) {
   const resolvedDataDir = dataDir || resolveDataDir();
   const activeRuns = new Map();
   const pendingPermissions = new Map();
+  /** @type {Map<string, { running: Promise<void> | null, queue: Array<{ runId: string, fn: () => Promise<void> }> }>} */
   const threadQueues = new Map();
   let isShuttingDown = false;
 
-  function enqueueThreadRun(threadId, taskFn) {
-    const prev = threadQueues.get(threadId) || Promise.resolve();
-    const next = prev.then(taskFn, taskFn);
-    threadQueues.set(threadId, next.catch(() => {}));
-    return next;
+  function getOrCreateThreadQueue(threadId) {
+    let state = threadQueues.get(threadId);
+    if (!state) {
+      state = { running: null, queue: [] };
+      threadQueues.set(threadId, state);
+    }
+    return state;
+  }
+
+  function pumpThreadQueue(threadId) {
+    const state = threadQueues.get(threadId);
+    if (!state || state.running) return state?.running || Promise.resolve();
+    const nextItem = state.queue.shift();
+    if (!nextItem) {
+      threadQueues.delete(threadId);
+      return Promise.resolve();
+    }
+    state.running = Promise.resolve()
+      .then(() => nextItem.fn())
+      .catch(() => {})
+      .finally(() => {
+        state.running = null;
+        if (state.queue.length > 0) {
+          pumpThreadQueue(threadId);
+        } else {
+          threadQueues.delete(threadId);
+        }
+      });
+    return state.running;
+  }
+
+  function enqueueThreadRun(threadId, runId, taskFn, { front = false } = {}) {
+    const state = getOrCreateThreadQueue(threadId);
+    const entry = { runId, fn: taskFn };
+    if (front) {
+      state.queue.unshift(entry);
+    } else {
+      state.queue.push(entry);
+    }
+    return pumpThreadQueue(threadId);
   }
 
   function getTurnHistory(threadId, run, limit) {
     const all = db.getMessages(threadId);
+    const queuedUserMsgIds = new Set();
+    for (const active of activeRuns.values()) {
+      if (active.threadId === threadId && active.status === 'queued' && active.userMessageId) {
+        queuedUserMsgIds.add(active.userMessageId);
+      }
+    }
     if (run?.userMessageId) {
       const anchorIdx = all.findIndex((m) => m.id === run.userMessageId);
       if (anchorIdx !== -1) {
@@ -369,19 +479,15 @@ export function createOrchestrator({
         for (let i = 0; i < all.length; i += 1) {
           if (i === anchorIdx) continue;
           const msg = all[i];
+          if (queuedUserMsgIds.has(msg.id)) continue;
           if (i > anchorIdx && msg.role === 'user') continue;
           causal.push(msg);
         }
         return causal.slice(-limit);
       }
     }
-    const excludedIds = new Set();
+    const excludedIds = new Set(queuedUserMsgIds);
     if (run?.userMessageId) excludedIds.add(run.userMessageId);
-    for (const active of activeRuns.values()) {
-      if (active.threadId === threadId && active.status === 'queued' && active.userMessageId) {
-        excludedIds.add(active.userMessageId);
-      }
-    }
     if (excludedIds.size > 0) {
       return all.filter((m) => !excludedIds.has(m.id)).slice(-limit);
     }
@@ -420,6 +526,15 @@ export function createOrchestrator({
     }
     if (!isShuttingDown) {
       broadcastEntity(bot.id);
+    }
+  }
+
+  function persistGroupBotConversationId(groupId, botId, conversationId) {
+    if (!groupId || !botId || !conversationId) return;
+    try {
+      db.setGroupBotConversationId?.(groupId, botId, conversationId);
+    } catch (err) {
+      if (!isClosedDbError(err)) throw err;
     }
   }
 
@@ -489,6 +604,8 @@ export function createOrchestrator({
       threadId: run.threadId,
       botId: nextBotId,
       botName: nextBotName,
+      userMessageId: run.userMessageId || null,
+      promptPreview: run.promptPreview || '',
       status,
       label: nextLabel,
       toolCalls: nextToolCalls,
@@ -505,7 +622,24 @@ export function createOrchestrator({
   function broadcastEntity(entityId) {
     const entity = db.getEntity(entityId);
     if (entity) {
-      sseHub.broadcast('entity_updated', { entity });
+      let lastMessageUsage = null;
+      let recentMessages = [];
+      if (entity.engine === 'local' && entity.kind !== 'group') {
+        recentMessages = db.getMessages(entityId, { limit: 20 });
+        lastMessageUsage = [...recentMessages]
+          .reverse()
+          .find((m) => m?.meta?.reasoning?.usage)?.meta?.reasoning?.usage || null;
+      }
+      const enriched = {
+        ...entity,
+        contextUsage: computeEntityContextUsage(entity, {
+          liveAcpUsage: getAcpSessionContextUsage(entity.agyConversationId),
+          lastMessageUsage,
+          recentMessages,
+        }),
+      };
+      sseHub.broadcast('entity_updated', { entity: enriched });
+      return enriched;
     }
     return entity;
   }
@@ -551,12 +685,55 @@ export function createOrchestrator({
       botName: entry.botName,
       toolCall: entry.toolCall,
       options: entry.options,
+      grantPreview: entry.grantPreview || null,
       createdAt: entry.createdAt,
     };
   }
 
+  function resolvePermissionThreadId(run, bot) {
+    const runThread = String(run?.threadId || '').trim();
+    if (runThread) return runThread;
+    const botId = String(bot?.id || '').trim();
+    if (botId.includes('::')) return botId.split('::')[0];
+    return botId;
+  }
+
+  function tryAutoGrantPermission({ run, bot, toolCall, options }) {
+    const sig = extractPermissionSignature(toolCall);
+    if (!sig.grantable) return null;
+    const threadId = resolvePermissionThreadId(run, bot);
+    const grant = db.findMatchingPermissionGrant(sig.signature, threadId);
+    if (!grant) return null;
+    const picked = pickAllowOption(options);
+    if (!picked?.optionId) return null;
+    db.touchPermissionGrantHit(grant.id);
+    const updatedGrant = db.getPermissionGrant(grant.id) || grant;
+    sseHub.broadcast('permission_auto_granted', {
+      runId: run?.runId || null,
+      threadId,
+      botId: bot.id,
+      botName: bot.name,
+      grantId: updatedGrant.id,
+      signature: updatedGrant.signature,
+      displayLabel: updatedGrant.displayLabel,
+      optionId: picked.optionId,
+      hitCount: updatedGrant.hitCount,
+      lastUsedAt: updatedGrant.lastUsedAt,
+    });
+    return { optionId: picked.optionId };
+  }
+
   function requestInteractivePermission({ run, bot, toolCall, options, signal }) {
     const id = `perm_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const sig = extractPermissionSignature(toolCall);
+    const grantPreview = sig.grantable
+      ? {
+          signature: sig.signature,
+          displayLabel: sig.displayLabel,
+          matchKind: sig.matchKind,
+        }
+      : null;
+
     return new Promise((resolve) => {
       let settled = false;
       const finish = (decision) => {
@@ -569,7 +746,7 @@ export function createOrchestrator({
         sseHub.broadcast('permission_resolved', {
           id,
           runId: run?.runId || null,
-          threadId: run?.threadId || bot.id,
+          threadId: resolvePermissionThreadId(run, bot),
           cancelled: Boolean(decision?.cancelled),
           optionId: decision?.optionId || null,
         });
@@ -588,11 +765,12 @@ export function createOrchestrator({
       const entry = {
         id,
         runId: run?.runId || null,
-        threadId: run?.threadId || bot.id,
+        threadId: resolvePermissionThreadId(run, bot),
         botId: bot.id,
         botName: bot.name,
         toolCall: toolCall || null,
         options: Array.isArray(options) ? options : [],
+        grantPreview,
         createdAt: Date.now(),
         finish,
       };
@@ -601,13 +779,73 @@ export function createOrchestrator({
     });
   }
 
-  function resolvePermission(permId, { optionId = null, cancelled = false } = {}) {
+  function resolvePermission(permId, { optionId = null, cancelled = false, remember = false, scope = 'global' } = {}) {
     const entry = pendingPermissions.get(permId);
     if (!entry) {
       return { ok: false, id: permId };
     }
-    entry.finish(cancelled || !optionId ? { cancelled: true } : { optionId: String(optionId) });
-    return { ok: true, id: permId };
+
+    const opts = Array.isArray(entry.options) ? entry.options : [];
+    const requestedOptId = optionId !== null && optionId !== undefined ? String(optionId) : '';
+    if (!cancelled && opts.length > 0 && requestedOptId && !opts.some((o) => String(o?.optionId || '') === requestedOptId)) {
+      return { ok: false, invalidOption: true, id: permId };
+    }
+
+    const shouldPersist =
+      !cancelled &&
+      Boolean(requestedOptId) &&
+      !isRejectOption(opts, requestedOptId) &&
+      (Boolean(remember) || isAlwaysAllowOption(opts, requestedOptId));
+
+    const acpOptionId = shouldPersist ? pickOnceEquivalentOption(opts, requestedOptId) : requestedOptId;
+    entry.finish(cancelled || !acpOptionId ? { cancelled: true } : { optionId: String(acpOptionId) });
+
+    let savedGrant = null;
+    if (shouldPersist) {
+      const sig = extractPermissionSignature(entry.toolCall);
+      if (sig.grantable) {
+        const cleanScope = scope === 'thread' && entry.threadId ? 'thread' : 'global';
+        const cleanScopeId = cleanScope === 'thread' ? entry.threadId : '';
+        savedGrant = db.upsertPermissionGrant({
+          signature: sig.signature,
+          scope: cleanScope,
+          scopeId: cleanScopeId,
+          toolName: sig.toolName,
+          displayLabel: sig.displayLabel,
+          matchKind: sig.matchKind,
+          sampleDetail: sig.sampleDetail,
+        });
+
+        for (const other of Array.from(pendingPermissions.values())) {
+          if (other.grantPreview?.signature !== savedGrant.signature) continue;
+          if (cleanScope === 'thread' && other.threadId !== cleanScopeId) continue;
+          const picked = pickAllowOption(other.options);
+          if (!picked?.optionId) continue;
+          db.touchPermissionGrantHit(savedGrant.id);
+          const latest = db.getPermissionGrant(savedGrant.id) || savedGrant;
+          sseHub.broadcast('permission_auto_granted', {
+            runId: other.runId || null,
+            threadId: other.threadId,
+            botId: other.botId,
+            botName: other.botName,
+            grantId: latest.id,
+            signature: latest.signature,
+            displayLabel: latest.displayLabel,
+            optionId: picked.optionId,
+            hitCount: latest.hitCount,
+            lastUsedAt: latest.lastUsedAt,
+          });
+          other.finish({ optionId: picked.optionId });
+        }
+
+        savedGrant = db.getPermissionGrant(savedGrant.id) || savedGrant;
+        sseHub.broadcast('permission_grants_changed', {
+          grants: db.listPermissionGrants(),
+        });
+      }
+    }
+
+    return { ok: true, id: permId, ...(savedGrant ? { grant: savedGrant } : {}) };
   }
 
   function getPendingPermissions() {
@@ -621,7 +859,11 @@ export function createOrchestrator({
     return `Official agy ACP binary was not detected. Make sure Antigravity CLI (agy) is installed and signed in, or switch "${bot.name}" to a Local OpenAI-compatible model in Settings/Routing.`;
   }
 
-  async function buildPromptWithAttachments(baseText, attachments = [], { engine = 'acp', lang = 'en' } = {}) {
+  async function buildPromptWithAttachments(
+    baseText,
+    attachments = [],
+    { engine = 'acp', lang = 'en', routerMode = false } = {}
+  ) {
     if (!Array.isArray(attachments) || attachments.length === 0) {
       return baseText;
     }
@@ -659,24 +901,46 @@ export function createOrchestrator({
       (att) =>
         `- ${att.name} (${att.mimeType || 'file'}, ${Number(att.size || 0)} bytes): ${att.path}`
     );
-    const header = isZh
-      ? '[用户上传的本地附件]（请按需直接调用 read_file 查看以下绝对路径的图片或文件内容）：'
-      : '[Attached Local Files] (call read_file on these absolute paths to inspect images or documents as needed):';
+    const header = routerMode
+      ? isZh
+        ? '[用户上传的本地附件]（若文字已足以判断派给哪位专员，请勿调用 read_file，直接输出 GROUP_DELEGATE，附件会自动转交目标专员；仅当无文字线索或你亲自作答时才读取）：'
+        : '[Attached Local Files] (if text already identifies the right specialist, do NOT call read_file—emit GROUP_DELEGATE immediately and attachments will be forwarded to them; only read if routing is ambiguous or you answer directly):'
+      : isZh
+        ? '[用户上传的本地附件]（请按需直接调用 read_file 查看以下绝对路径的图片或文件内容）：'
+        : '[Attached Local Files] (call read_file on these absolute paths to inspect images or documents as needed):';
     return `${baseText}\n\n${header}\n${lines.join('\n')}`;
   }
 
-  async function invokeLiveEngine({ run = null, bot, systemPrompt, history = [], userPrompt, signal, onProgress }) {
+  async function invokeLiveEngine({
+    run = null,
+    bot,
+    systemPrompt,
+    history = [],
+    userPrompt,
+    signal,
+    onProgress,
+    persistConversationId = null,
+    routerMode = false,
+  }) {
     const engine = normalizeEngineKind(bot?.engine);
     const lang = getActiveLang();
     const effectiveUserPrompt =
       run?.attachments?.length
-        ? await buildPromptWithAttachments(userPrompt, run.attachments, { engine, lang })
+        ? await buildPromptWithAttachments(userPrompt, run.attachments, { engine, lang, routerMode })
         : userPrompt;
 
     if (engine === 'local') {
-      const localConfig = getLocalConfig();
+      let localConfig;
+      let effectiveBot = bot;
+      if (typeof getModelProviders === 'function') {
+        const resolved = resolveProviderForBot(bot?.model, getModelProviders());
+        localConfig = resolved.config;
+        effectiveBot = { ...bot, model: resolved.modelId };
+      } else {
+        localConfig = getLocalConfig();
+      }
       const res = await runLocalTurn({
-        bot,
+        bot: effectiveBot,
         systemPrompt,
         history,
         userPrompt: effectiveUserPrompt,
@@ -690,7 +954,7 @@ export function createOrchestrator({
         steps: Array.isArray(res?.steps) ? res.steps : [],
         toolCalls: Array.isArray(res?.toolCalls) ? res.toolCalls : [],
         completedToolCount: Number(res?.completedToolCount || 0),
-        usage: null,
+        usage: res?.usage || null,
         conversationId: null,
         model: res?.model || bot.model,
       };
@@ -699,6 +963,11 @@ export function createOrchestrator({
     if (!isAcpAvailable()) {
       throw new EngineUnavailableError(formatAcpUnavailableMessage(bot, lang));
     }
+
+    const saveConversationId =
+      typeof persistConversationId === 'function'
+        ? persistConversationId
+        : (cid) => persistBotConversationId(bot, cid);
 
     let res;
     try {
@@ -709,22 +978,27 @@ export function createOrchestrator({
         userPrompt: effectiveUserPrompt,
         cwd: process.cwd(),
         onProgress,
-        onPermissionRequest: ({ toolCall, options, signal: permSignal }) =>
-          requestInteractivePermission({
+        onPermissionRequest: ({ toolCall, options, signal: permSignal }) => {
+          const autoDecision = tryAutoGrantPermission({ run, bot, toolCall, options });
+          if (autoDecision) {
+            return autoDecision;
+          }
+          return requestInteractivePermission({
             run,
             bot,
             toolCall,
             options,
             signal: permSignal || signal,
-          }),
+          });
+        },
         signal,
       });
     } catch (err) {
-      persistBotConversationId(bot, err?.partialProgress?.conversationId);
+      saveConversationId(err?.partialProgress?.conversationId);
       throw err;
     }
 
-    persistBotConversationId(bot, res?.conversationId);
+    saveConversationId(res?.conversationId);
 
     return {
       text: String(res?.text || '').trim(),
@@ -745,12 +1019,12 @@ export function createOrchestrator({
     const cleanName = String(spec?.name || (isZh ? '新专员' : 'Specialist')).trim().slice(0, 24) || 'Specialist';
     const cleanRole = String(spec?.role || (isZh ? '垂直领域专员' : 'Domain Specialist')).trim();
     const cleanTone = String(
-      spec?.tone || (isZh ? '结论先行，聚焦事实与可执行建议。' : 'Direct, factual, actionable.')
+      spec?.tone || (isZh ? '清晰自然，聚焦事实与实用建议。' : 'Clear, natural, factual, and helpful.')
     ).trim();
     const cleanKeywords = String(spec?.keywords || cleanName).trim();
     const cleanEngine = normalizeEngineKind(spec?.engine || 'acp');
     const cleanModel = String(
-      spec?.model || (cleanEngine === 'local' ? '' : 'gemini-4-hydrogen-high')
+      spec?.model || (cleanEngine === 'local' ? '' : 'gemini-4-hydrogen-medium')
     ).trim();
     const sandbox = spec?.sandbox === undefined ? 1 : spec.sandbox ? 1 : 0;
     const id = `custom_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
@@ -1107,13 +1381,13 @@ export function createOrchestrator({
         ? [
             `用户原始诉求：${userText}`,
             '',
-            '以下为各垂直专员并行回传的结果，请用简洁自然的中文汇总成最终执行版答复（先给结论再分条，严禁 Emoji，不要再输出 <<<ACTION:...>>> 标记）：',
+            '以下为各垂直专员并行回传的结果，请用简洁自然的中文按逻辑清晰整理成最终答复（严禁 Emoji，不要再输出 <<<ACTION:...>>> 标记）：',
             ...settledOutputs.map((item) => `\n【${item.bot.name}（${item.bot.role}）】\n${item.replyText}`),
           ].join('\n')
         : [
             `Original user request: ${userText}`,
             '',
-            'Synthesize the parallel specialist reports below into a concise final answer (conclusions first, no Emoji, do not emit <<<ACTION:...>>>):',
+            'Synthesize the parallel specialist reports below into a clear, natural final answer (no Emoji, do not emit <<<ACTION:...>>>):',
             ...settledOutputs.map((item) => `\n[${item.bot.name} (${item.bot.role})]\n${item.replyText}`),
           ].join('\n');
 
@@ -1240,7 +1514,7 @@ export function createOrchestrator({
             thinking: prog?.thinking || '',
             steps: prog?.steps || [],
             usage: prog?.usage || null,
-            partialText: prog?.partialText || '',
+            partialText: stripStreamingActionTags(prog?.partialText || ''),
             model: prog?.model || chief.model,
           });
         },
@@ -1385,25 +1659,188 @@ export function createOrchestrator({
     );
   }
 
+  async function executeGroupMemberTurn({
+    run,
+    group,
+    responder,
+    groupMembers,
+    entities,
+    userText,
+    dispatchBrief = '',
+    signal,
+    lang,
+  }) {
+    const isZh = lang === 'zh';
+    const turnStartedAt = Date.now();
+    run.botId = responder.id;
+    run.botName = responder.name;
+    run.label = isZh
+      ? `${responder.name} 正在 ${group.name} 发言...`
+      : `${responder.name} replying in ${group.name}...`;
+    broadcastRunStatus(run, {
+      status: 'running',
+      botId: responder.id,
+      botName: responder.name,
+      label: run.label,
+      thinking: '',
+      steps: [],
+      toolCalls: [],
+      partialText: '',
+    });
+
+    let replyText = '';
+    let responderReasoning = null;
+    let hadError = false;
+
+    if (mockEngine) {
+      await sleep(75, signal);
+      replyText = generateMockGroupReply(responder, group, dispatchBrief || userText, lang);
+    } else {
+      const entityMap = new Map(entities.map((e) => [e.id, e]));
+      const recentMessages = getTurnHistory(group.id, run, 12)
+        .filter((m) => m.type !== 'routing_trace')
+        .map((m) => ({
+          ...m,
+          senderName: m.senderId ? entityMap.get(m.senderId)?.name || m.senderId : isZh ? '用户' : 'User',
+        }));
+
+      const engine = normalizeEngineKind(responder.engine);
+      const systemPrompt = buildGroupSystemPrompt(group, responder, recentMessages, lang, {
+        members: groupMembers,
+        dispatchBrief,
+        mode: 'responder',
+      });
+
+      const groupConvId =
+        engine === 'acp' ? db.getGroupBotConversationId?.(group.id, responder.id) || null : null;
+      const scopedBot =
+        engine === 'acp'
+          ? {
+              ...responder,
+              id: `${group.id}::${responder.id}`,
+              agyConversationId: groupConvId,
+            }
+          : responder;
+
+      const turnUserPrompt =
+        engine === 'acp'
+          ? buildGroupTurnUserPrompt({
+              group,
+              responderBot: responder,
+              recentMessages,
+              userText,
+              members: groupMembers,
+              dispatchBrief,
+              mode: 'responder',
+              lang,
+            })
+          : userText;
+
+      try {
+        const res = await invokeLiveEngine({
+          run,
+          bot: scopedBot,
+          systemPrompt,
+          history: [],
+          userPrompt: turnUserPrompt,
+          signal,
+          persistConversationId: (cid) => persistGroupBotConversationId(group.id, responder.id, cid),
+          onProgress: (prog) => {
+            const isTool = prog?.status === 'tool_use' || Boolean(prog?.toolCalls?.length);
+            broadcastRunStatus(run, {
+              status: isTool ? 'tool_calling' : 'streaming',
+              botId: responder.id,
+              botName: responder.name,
+              label: buildProgressLabel(responder.name, prog, lang),
+              toolCalls: prog?.toolCalls || [],
+              thinking: prog?.thinking || '',
+              steps: prog?.steps || [],
+              usage: prog?.usage || null,
+              partialText: stripStreamingActionTags(prog?.partialText || ''),
+              model: prog?.model || responder.model,
+            });
+          },
+        });
+        replyText =
+          parseActionBlocks(res.text).visibleText ||
+          (isZh ? `${responder.name} 已收到。` : `${responder.name} noted.`);
+        responderReasoning = buildReasoningMeta(res, turnStartedAt);
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+        hadError = true;
+        replyText =
+          err instanceof EngineUnavailableError
+            ? err.message
+            : `${responder.name} error: ${err?.message || String(err)}`;
+      }
+    }
+
+    if (signal.aborted) {
+      return { ok: false, aborted: true, replyText: '' };
+    }
+
+    emitMessage(
+      {
+        threadId: group.id,
+        role: 'bot',
+        senderId: responder.id,
+        type: 'text',
+        text: replyText,
+        meta: {
+          ...(hadError ? { error: true } : {}),
+          ...(responderReasoning ? { reasoning: responderReasoning } : {}),
+        },
+      },
+      {
+        incrementUnread: true,
+        updatePreview: true,
+        previewOverride: `${responder.name}: ${previewText(replyText, 44)}`,
+      }
+    );
+
+    return { ok: !hadError, aborted: false, replyText };
+  }
+
   async function runGroupTurn(run, group, userText, signal) {
     const lang = getActiveLang();
     const isZh = lang === 'zh';
     const entities = db.listEntities();
-    const responders = parseGroupMentions(entities, group, userText);
+    const groupMembers = resolveGroupMembers(entities, group);
+    if (groupMembers.length === 0) return;
 
-    for (const responder of responders) {
-      if (signal.aborted) break;
+    const explicitMentions = parseExplicitGroupMentions(groupMembers, userText);
+    if (explicitMentions.length > 0) {
+      for (const responder of explicitMentions) {
+        if (signal.aborted) break;
+        await executeGroupMemberTurn({
+          run,
+          group,
+          responder,
+          groupMembers,
+          entities,
+          userText,
+          signal,
+          lang,
+        });
+      }
+      return;
+    }
 
+    const chief = groupMembers.find((m) => m.id === 'chief' || m.kind === 'chief') || null;
+    const groupSpecialists = groupMembers.filter((m) => m.id !== 'chief' && m.kind !== 'chief');
+
+    // No @mention and Chief + >=1 specialist exist in the group: Chief acts as Group Dispatcher
+    if (chief && groupSpecialists.length > 0) {
       const turnStartedAt = Date.now();
-      run.botId = responder.id;
-      run.botName = responder.name;
+      run.botId = chief.id;
+      run.botName = chief.name;
       run.label = isZh
-        ? `${responder.name} 正在 ${group.name} 发言...`
-        : `${responder.name} replying in ${group.name}...`;
+        ? `${chief.name} 正在评估群内分工...`
+        : `${chief.name} routing in ${group.name}...`;
       broadcastRunStatus(run, {
         status: 'running',
-        botId: responder.id,
-        botName: responder.name,
+        botId: chief.id,
+        botName: chief.name,
         label: run.label,
         thinking: '',
         steps: [],
@@ -1411,70 +1848,225 @@ export function createOrchestrator({
         partialText: '',
       });
 
-      let replyText = '';
-      let responderReasoning = null;
+      let rawReply = '';
+      let chiefRes = null;
+
       if (mockEngine) {
-        await sleep(75, signal);
-        replyText = generateMockGroupReply(responder, group, userText, lang);
+        await sleep(60, signal);
+        const matched = pickBestGroupSpecialist(groupSpecialists, userText);
+        if (matched) {
+          rawReply = `<<<ACTION:GROUP_DELEGATE ${JSON.stringify({
+            tasks: [{ botId: matched.id, brief: userText }],
+          })}>>>`;
+        } else {
+          rawReply = generateMockGroupReply(chief, group, userText, lang);
+        }
       } else {
         const entityMap = new Map(entities.map((e) => [e.id, e]));
-        const recentMessages = getTurnHistory(group.id, run, 12).map((m) => ({
-          ...m,
-          senderName: m.senderId ? entityMap.get(m.senderId)?.name || m.senderId : (isZh ? '用户' : 'User'),
-        }));
-        const systemPrompt = buildGroupSystemPrompt(group, responder, recentMessages, lang);
+        const recentMessages = getTurnHistory(group.id, run, 12)
+          .filter((m) => m.type !== 'routing_trace')
+          .map((m) => ({
+            ...m,
+            senderName: m.senderId ? entityMap.get(m.senderId)?.name || m.senderId : isZh ? '用户' : 'User',
+          }));
+
+        const systemPrompt = buildGroupSystemPrompt(group, chief, recentMessages, lang, {
+          members: groupMembers,
+          mode: 'chief_router',
+        });
+        const turnUserPrompt = buildGroupTurnUserPrompt({
+          group,
+          responderBot: chief,
+          recentMessages,
+          userText,
+          members: groupMembers,
+          mode: 'chief_router',
+          lang,
+        });
+        const chiefGroupConvId = db.getGroupBotConversationId?.(group.id, chief.id) || null;
+        const scopedChief = {
+          ...chief,
+          id: `${group.id}::${chief.id}`,
+          agyConversationId: chiefGroupConvId,
+        };
+
         try {
-          const res = await invokeLiveEngine({
+          chiefRes = await invokeLiveEngine({
             run,
-            bot: responder,
+            bot: scopedChief,
             systemPrompt,
             history: [],
-            userPrompt: userText,
+            userPrompt: turnUserPrompt,
             signal,
+            routerMode: true,
+            persistConversationId: (cid) => persistGroupBotConversationId(group.id, chief.id, cid),
             onProgress: (prog) => {
               const isTool = prog?.status === 'tool_use' || Boolean(prog?.toolCalls?.length);
               broadcastRunStatus(run, {
                 status: isTool ? 'tool_calling' : 'streaming',
-                botId: responder.id,
-                botName: responder.name,
-                label: buildProgressLabel(responder.name, prog, lang),
+                botId: chief.id,
+                botName: chief.name,
+                label: buildProgressLabel(chief.name, prog, lang),
                 toolCalls: prog?.toolCalls || [],
                 thinking: prog?.thinking || '',
                 steps: prog?.steps || [],
                 usage: prog?.usage || null,
-                partialText: prog?.partialText || '',
-                model: prog?.model || responder.model,
+                partialText: stripStreamingActionTags(prog?.partialText || ''),
+                model: prog?.model || chief.model,
               });
             },
           });
-          replyText = parseActionBlocks(res.text).visibleText || (isZh ? `${responder.name} 已收到。` : `${responder.name} noted.`);
-          responderReasoning = buildReasoningMeta(res, turnStartedAt);
+          rawReply = chiefRes.text;
         } catch (err) {
           if (isAbortError(err)) throw err;
-          replyText =
+          const errMsg =
             err instanceof EngineUnavailableError
               ? err.message
-              : `${responder.name} error: ${err?.message || String(err)}`;
+              : `${chief.name} error: ${err?.message || String(err)}`;
+          emitMessage(
+            {
+              threadId: group.id,
+              role: 'bot',
+              senderId: chief.id,
+              type: 'text',
+              text: errMsg,
+              meta: { error: true },
+            },
+            {
+              incrementUnread: true,
+              updatePreview: true,
+              previewOverride: `${chief.name}: ${previewText(errMsg, 44)}`,
+            }
+          );
+          return;
         }
       }
 
-      if (signal.aborted) break;
+      if (signal.aborted) return;
 
+      const { visibleText, actions } = parseActionBlocks(rawReply);
+      const delegateAction =
+        actions.find((a) => a.type === 'GROUP_DELEGATE') ||
+        actions.find((a) => a.type === 'DELEGATE');
+      const validTasks = delegateAction
+        ? resolveGroupDelegateTasks(
+            delegateAction.payload?.tasks || delegateAction.payload?.targets,
+            groupSpecialists,
+            userText
+          )
+        : [];
+
+      if (validTasks.length > 0) {
+        const botNames = validTasks.map((t) => t.bot.name);
+        const summaryTitle = isZh
+          ? `已派发给 ${botNames.join(' + ')}`
+          : `Dispatched to ${botNames.join(' + ')}`;
+        const traceSteps = [
+          {
+            botId: chief.id,
+            label: isZh
+              ? `${chief.name} 路由判定 → ${botNames.join('、')}`
+              : `${chief.name} routed -> ${botNames.join(', ')}`,
+            done: true,
+          },
+          ...validTasks.map((t) => ({
+            botId: t.bot.id,
+            label: isZh
+              ? `${t.bot.name}：${previewText(t.brief || userText, 56)}`
+              : `${t.bot.name}: ${previewText(t.brief || userText, 56)}`,
+            done: false,
+          })),
+        ];
+        const traceMeta = {
+          summaryTitle,
+          open: false,
+          steps: traceSteps,
+        };
+
+        const { message: traceMsg } = emitMessage(
+          {
+            threadId: group.id,
+            role: 'bot',
+            senderId: chief.id,
+            type: 'routing_trace',
+            text: summaryTitle,
+            meta: traceMeta,
+          },
+          { incrementUnread: false, updatePreview: false }
+        );
+
+        const updateTrace = () => {
+          const updated = db.updateMessage(traceMsg.id, {
+            meta: { ...traceMeta, steps: traceSteps.map((s) => ({ ...s })) },
+          });
+          sseHub.broadcast('message_updated', {
+            threadId: group.id,
+            message: updated || { ...traceMsg, meta: traceMeta },
+          });
+        };
+
+        for (let idx = 0; idx < validTasks.length; idx += 1) {
+          if (signal.aborted) break;
+          const task = validTasks[idx];
+          const outcome = await executeGroupMemberTurn({
+            run,
+            group,
+            responder: task.bot,
+            groupMembers,
+            entities,
+            userText,
+            dispatchBrief: task.brief,
+            signal,
+            lang,
+          });
+          if (signal.aborted) break;
+          traceSteps[idx + 1].done = true;
+          if (!outcome.ok) {
+            traceSteps[idx + 1].error = true;
+          }
+          updateTrace();
+        }
+        return;
+      }
+
+      // Chief chose to answer directly (no specialist matched or executive decision)
+      const chiefReply = visibleText || (isZh ? `${chief.name} 已收到。` : `${chief.name} noted.`);
+      const chiefReasoning = chiefRes ? buildReasoningMeta(chiefRes, turnStartedAt) : null;
       emitMessage(
         {
           threadId: group.id,
           role: 'bot',
-          senderId: responder.id,
+          senderId: chief.id,
           type: 'text',
-          text: replyText,
-          meta: responderReasoning ? { reasoning: responderReasoning } : {},
+          text: chiefReply,
+          meta: chiefReasoning ? { reasoning: chiefReasoning } : {},
         },
         {
           incrementUnread: true,
           updatePreview: true,
-          previewOverride: `${responder.name}: ${previewText(replyText, 44)}`,
+          previewOverride: `${chief.name}: ${previewText(chiefReply, 44)}`,
         }
       );
+      return;
+    }
+
+    // No @mention and either no Chief in group or only 1 member: pick single best specialist
+    const soleResponder =
+      groupMembers.length === 1
+        ? groupMembers[0]
+        : pickBestGroupSpecialist(groupMembers, userText) || groupMembers[0];
+
+    if (soleResponder && !signal.aborted) {
+      await executeGroupMemberTurn({
+        run,
+        group,
+        responder: soleResponder,
+        groupMembers,
+        entities,
+        userText,
+        signal,
+        lang,
+      });
     }
   }
 
@@ -1564,9 +2156,22 @@ export function createOrchestrator({
       }
     );
 
-    const alreadyBusy = Array.from(activeRuns.values()).some((r) => r.threadId === threadId);
+    const sendMode = opts?.mode === 'interrupt' ? 'interrupt' : 'queue';
+    if (sendMode === 'interrupt') {
+      for (const existing of Array.from(activeRuns.values())) {
+        if (existing.threadId === threadId && existing.status !== 'queued') {
+          cancelRun(existing.runId);
+        }
+      }
+    }
+
+    const threadQueueState = threadQueues.get(threadId);
+    const alreadyBusy =
+      Boolean(threadQueueState?.running)
+      || Array.from(activeRuns.values()).some((r) => r.threadId === threadId);
     const runId = `run_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
     const abortController = new AbortController();
+    const runPromptPreview = cleanText ? previewText(cleanText, 140) : previewText(attSummary, 140);
     const run = {
       runId,
       abortController,
@@ -1574,9 +2179,10 @@ export function createOrchestrator({
       botId: entity.kind === 'group' ? 'chief' : entity.id,
       botName: entity.name,
       userMessageId: userMessage?.id || null,
+      promptPreview: runPromptPreview,
       attachments,
-      status: alreadyBusy ? 'queued' : 'running',
-      label: alreadyBusy
+      status: alreadyBusy && sendMode !== 'interrupt' ? 'queued' : 'running',
+      label: alreadyBusy && sendMode !== 'interrupt'
         ? isZh
           ? '排队等待上一轮完成...'
           : 'Queued behind current turn...'
@@ -1596,7 +2202,7 @@ export function createOrchestrator({
     });
     broadcastRunStatus(run, { status: run.status, label: run.label });
 
-    enqueueThreadRun(threadId, async () => {
+    enqueueThreadRun(threadId, runId, async () => {
       if (abortController.signal.aborted || isShuttingDown) {
         finalizeRun(run, {
           status: 'cancelled',
@@ -1692,9 +2298,9 @@ export function createOrchestrator({
           broadcast: false,
         });
       }
-    });
+    }, { front: sendMode === 'interrupt' });
 
-    return { runId, status: run.status, userMessage };
+    return { runId, status: run.status, mode: sendMode, userMessage };
   }
 
   function ingestToChief({ fromBotId, text }) {
@@ -1737,6 +2343,10 @@ export function createOrchestrator({
       return { cancelled: false, runId };
     }
     const isZh = getActiveLang() === 'zh';
+    const queueState = threadQueues.get(run.threadId);
+    if (queueState) {
+      queueState.queue = queueState.queue.filter((item) => item.runId !== runId);
+    }
     run.abortController.abort();
     finalizeRun(run, {
       status: 'cancelled',
@@ -1747,12 +2357,37 @@ export function createOrchestrator({
     return { cancelled: true, runId };
   }
 
+  function promoteRun(runId) {
+    const target = activeRuns.get(runId);
+    if (!target) {
+      return { promoted: false, runId };
+    }
+    const queueState = threadQueues.get(target.threadId);
+    if (queueState) {
+      const idx = queueState.queue.findIndex((item) => item.runId === runId);
+      if (idx > 0) {
+        const [entry] = queueState.queue.splice(idx, 1);
+        queueState.queue.unshift(entry);
+      }
+    }
+    const interruptedRunIds = [];
+    for (const existing of Array.from(activeRuns.values())) {
+      if (existing.threadId === target.threadId && existing.runId !== runId && existing.status !== 'queued') {
+        cancelRun(existing.runId);
+        interruptedRunIds.push(existing.runId);
+      }
+    }
+    return { promoted: true, runId, interruptedRunIds };
+  }
+
   function getActiveRuns() {
     return Array.from(activeRuns.values()).map((r) => ({
       runId: r.runId,
       threadId: r.threadId,
       botId: r.botId,
       botName: r.botName,
+      userMessageId: r.userMessageId || null,
+      promptPreview: r.promptPreview || '',
       status: r.status,
       label: r.label,
       toolCalls: r.toolCalls || [],
@@ -1781,7 +2416,9 @@ export function createOrchestrator({
       perm.finish({ cancelled: true });
     }
     await closeAcpClient();
-    const pendingQueues = Array.from(threadQueues.values());
+    const pendingQueues = Array.from(threadQueues.values())
+      .map((s) => s.running)
+      .filter(Boolean);
     if (pendingQueues.length > 0) {
       let drainTimer = null;
       await Promise.race([
@@ -1801,6 +2438,7 @@ export function createOrchestrator({
     clearThread,
     ingestToChief,
     cancelRun,
+    promoteRun,
     getActiveRuns,
     resolvePermission,
     getPendingPermissions,
