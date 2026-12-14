@@ -71,6 +71,12 @@ import {
   createRateLimiter,
   detectPairingInfo,
 } from './server/auth.mjs';
+import {
+  MEDIA_CSP_HEADER,
+  isPathWithinRoot,
+  parseMediaRoots,
+  resolveAuthorizedMediaFile,
+} from './server/media.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -103,7 +109,6 @@ function normalizeNotificationSettings(raw) {
         : Boolean(src.notifyOnPermission),
   };
 }
-
 const MIME_DEFAULT_EXT = new Map([
   ['image/png', '.png'],
   ['image/jpeg', '.jpg'],
@@ -113,16 +118,6 @@ const MIME_DEFAULT_EXT = new Map([
   ['text/markdown', '.md'],
   ['application/json', '.json'],
   ['application/pdf', '.pdf'],
-]);
-
-const ALLOWED_IMAGE_MIME = new Map([
-  ['.png', 'image/png'],
-  ['.jpg', 'image/jpeg'],
-  ['.jpeg', 'image/jpeg'],
-  ['.webp', 'image/webp'],
-  ['.gif', 'image/gif'],
-  ['.svg', 'image/svg+xml'],
-  ['.avif', 'image/avif'],
 ]);
 
 const ALLOWED_AVATAR_TYPES = {
@@ -187,26 +182,6 @@ function isTextAttachment(buf, ext, mimeType) {
 }
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
-
-function isPathWithinRoot(targetPath, rootPath) {
-  if (!targetPath || !rootPath) return false;
-  const rel = path.relative(rootPath, targetPath);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
-async function resolveSafeRoots() {
-  const candidates = [os.homedir(), os.tmpdir(), '/tmp'];
-  const out = [];
-  for (const c of candidates) {
-    if (!c) continue;
-    try {
-      out.push(await fs.realpath(c));
-    } catch {
-      out.push(path.resolve(c));
-    }
-  }
-  return out;
-}
 
 const STATIC_ROUTES = new Map([
   ['/', { file: path.join(WEB_DIR, 'index.html'), type: 'text/html; charset=utf-8' }],
@@ -357,6 +332,8 @@ export async function startServer(opts = {}) {
   const onRestart = typeof opts.onRestart === 'function' ? opts.onRestart : null;
   const allowedHosts = parseAllowedHosts(opts.allowedHosts ?? process.env.AGY_BOT_ALLOWED_HOSTS);
   const dataDir = opts.dataDir || resolveDataDir();
+  const extraMediaRoots = parseMediaRoots(opts.mediaRoots ?? process.env.AGY_BOT_MEDIA_ROOTS);
+  const includeDefaultMediaRoots = opts.includeDefaultMediaRoots !== false;
   const AVATARS_DIR = path.join(dataDir, 'avatars');
   const UPLOADS_DIR = path.join(dataDir, 'uploads');
 
@@ -657,9 +634,20 @@ export async function startServer(opts = {}) {
       return;
     }
     const method = (req.method || 'GET').toUpperCase();
-    const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
-    const pathname = parsedUrl.pathname;
     const reqInfo = classifyRequest(req, allowedHosts);
+    if (!reqInfo.isAllowedHost) {
+      sendJson(res, 403, { error: 'Forbidden non-loopback Host header', code: 'FORBIDDEN_HOST' });
+      return;
+    }
+
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(req.url || '/', `http://${reqInfo.hostHeader || '127.0.0.1'}`);
+    } catch {
+      sendJson(res, 400, { error: 'Invalid request URL' });
+      return;
+    }
+    const pathname = parsedUrl.pathname;
     const authSettings = getAuthSettings();
     const authMode = authSettings.mode;
     const cred = extractAuthCredential(req);
@@ -668,8 +656,8 @@ export async function startServer(opts = {}) {
     let staleCookie = false;
 
     if (pathname.startsWith('/api/')) {
-      if (!reqInfo.isAllowedHost) {
-        sendJson(res, 403, { error: 'Forbidden non-loopback Host header', code: 'FORBIDDEN_HOST' });
+      if (!isAllowedOrigin(req.headers.origin, reqInfo.parsedHost || reqInfo.hostHeader)) {
+        sendJson(res, 403, { error: 'Forbidden cross-origin request', code: 'FORBIDDEN_ORIGIN' });
         return;
       }
 
@@ -702,18 +690,6 @@ export async function startServer(opts = {}) {
           touchTokenThrottled(matched.id);
         } else {
           staleCookie = true;
-        }
-      }
-
-      if (method !== 'GET' && method !== 'HEAD') {
-        if (authContext.via === 'header') {
-          if (req.headers.origin && !isAllowedOrigin(req.headers.origin, reqInfo.hostHeader)) {
-            sendJson(res, 403, { error: 'Forbidden cross-origin request', code: 'FORBIDDEN_ORIGIN' });
-            return;
-          }
-        } else if (!isAllowedOrigin(req.headers.origin, reqInfo.hostHeader)) {
-          sendJson(res, 403, { error: 'Forbidden cross-origin request', code: 'FORBIDDEN_ORIGIN' });
-          return;
         }
       }
 
@@ -767,67 +743,23 @@ export async function startServer(opts = {}) {
     try {
       // GET/HEAD /api/media?path=<absPath>
       if ((method === 'GET' || method === 'HEAD') && pathname === '/api/media') {
-        const rawPath = String(parsedUrl.searchParams.get('path') || '').trim();
-        if (!rawPath || !path.isAbsolute(rawPath)) {
-          sendJson(res, 400, { error: 'Valid absolute path query parameter is required' });
-          return;
-        }
-        const ext = path.extname(rawPath).toLowerCase();
-        const mimeType = ALLOWED_IMAGE_MIME.get(ext);
-        if (!mimeType) {
-          sendJson(res, 403, { error: 'Only allowed image extensions may be served' });
-          return;
-        }
-
-        let resolvedPath;
-        try {
-          resolvedPath = await fs.realpath(path.resolve(rawPath));
-        } catch {
-          // Fallback for migrated v0.2.x messages whose attachment path still points to legacy uploads/<file>
-          const parentDirName = path.basename(path.dirname(rawPath)).toLowerCase();
-          const baseName = path.basename(rawPath);
-          if (parentDirName === 'uploads' && /^[a-zA-Z0-9._-]+$/.test(baseName) && !baseName.includes('..')) {
-            try {
-              const uploadsRealRoot = await fs.realpath(UPLOADS_DIR);
-              const fallbackResolved = await fs.realpath(path.join(UPLOADS_DIR, baseName));
-              if (isPathWithinRoot(fallbackResolved, uploadsRealRoot)) {
-                resolvedPath = fallbackResolved;
-              }
-            } catch {
-              // Fallback file not found in current UPLOADS_DIR either
-            }
-          }
-          if (!resolvedPath) {
-            sendJson(res, 404, { error: 'Media file not found' });
-            return;
-          }
-        }
-
-        const resolvedExt = path.extname(resolvedPath).toLowerCase();
-        const resolvedMime = ALLOWED_IMAGE_MIME.get(resolvedExt);
-        const roots = await resolveSafeRoots();
-        if (!resolvedMime || !roots.some((root) => isPathWithinRoot(resolvedPath, root))) {
-          sendJson(res, 403, { error: 'Access to requested media path is forbidden' });
+        const rawQueryPath = String(parsedUrl.searchParams.get('path') || '').trim();
+        const media = await resolveAuthorizedMediaFile(rawQueryPath, {
+          extraRoots: [dataDir, ...extraMediaRoots],
+          includeDefaults: includeDefaultMediaRoots,
+          uploadsFallbackDir: UPLOADS_DIR,
+        });
+        if (!media.ok) {
+          sendJson(res, media.status, { error: media.error });
           return;
         }
 
-        let st;
-        try {
-          st = await fs.stat(resolvedPath);
-        } catch {
-          sendJson(res, 404, { error: 'Media file not found' });
-          return;
-        }
-        if (!st.isFile()) {
-          sendJson(res, 404, { error: 'Media target is not a regular file' });
-          return;
-        }
-
-        const buf = await fs.readFile(resolvedPath);
+        const buf = await fs.readFile(media.resolvedPath);
         res.writeHead(200, {
-          'Content-Type': resolvedMime,
+          'Content-Type': media.mimeType,
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': MEDIA_CSP_HEADER,
           'Content-Length': buf.length,
         });
         if (method === 'HEAD') {

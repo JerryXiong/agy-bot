@@ -706,9 +706,45 @@ test('/api/media safely serves allowed images and blocks traversal/non-images', 
     assert.equal(badExt.status, 403);
 
     const symlinkPath = path.join(tmpRoot, 'escape.png');
-    await fs.symlink('/etc/hosts', symlinkPath);
-    const badSymlink = await fetch(`${baseUrl}/api/media?path=${encodeURIComponent(symlinkPath)}`);
-    assert.equal(badSymlink.status, 403);
+    let symlinkErr = null;
+    try {
+      await fs.symlink('/etc/hosts', symlinkPath);
+    } catch (err) {
+      symlinkErr = err;
+    }
+
+    if (!symlinkErr) {
+      const badSymlink = await fetch(`${baseUrl}/api/media?path=${encodeURIComponent(symlinkPath)}`);
+      assert.equal(badSymlink.status, 403);
+    } else if (process.platform === 'win32' && symlinkErr.code === 'EPERM') {
+      const jailDir = await createTempDir('agy-bot-jail-');
+      const allowedRoot = path.join(jailDir, 'allowed');
+      const outsideRoot = path.join(jailDir, 'outside');
+      await fs.mkdir(allowedRoot, { recursive: true });
+      await fs.mkdir(outsideRoot, { recursive: true });
+      await fs.writeFile(path.join(outsideRoot, 'secret.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+      const junctionDir = path.join(allowedRoot, 'escape-dir');
+      await fs.symlink(outsideRoot, junctionDir, 'junction');
+      const scopedSrv = await startServer({
+        port: 0,
+        standalonePort: 0,
+        dataDir: path.join(jailDir, 'data'),
+        mediaRoots: [allowedRoot],
+        includeDefaultMediaRoots: false,
+        mockEngine: true,
+      });
+      try {
+        const badJunction = await fetch(
+          `http://127.0.0.1:${scopedSrv.port}/api/media?path=${encodeURIComponent(path.join(junctionDir, 'secret.png'))}`
+        );
+        assert.equal(badJunction.status, 403);
+      } finally {
+        await scopedSrv.close();
+        await fs.rm(jailDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    } else {
+      throw symlinkErr;
+    }
 
     const missingOut = await fetch(`${baseUrl}/api/media?path=${encodeURIComponent('/etc/hosts.png')}`);
     assert.equal(missingOut.status, 404);
@@ -723,6 +759,7 @@ test('/api/media safely serves allowed images and blocks traversal/non-images', 
     const fallbackOk = await fetch(`${baseUrl}/api/media?path=${encodeURIComponent(legacyUploadPath)}`);
     assert.equal(fallbackOk.status, 200);
     assert.equal(fallbackOk.headers.get('content-type'), 'image/png');
+    assert.match(fallbackOk.headers.get('content-security-policy') || '', /\bsandbox\b/);
     assert.deepEqual(Buffer.from(await fallbackOk.arrayBuffer()), migratedUploadBytes);
 
     // Non-uploads parent dir or traversal must never match the uploads fallback
@@ -734,6 +771,10 @@ test('/api/media safely serves allowed images and blocks traversal/non-images', 
       `${baseUrl}/api/media?path=${encodeURIComponent('/nonexistent/uploads/../../etc/passwd.png')}`
     );
     assert.equal(traversalFallback.status, 404);
+    const uncUploadsFallback = await fetch(
+      `${baseUrl}/api/media?path=${encodeURIComponent('\\\\192.0.2.1\\uploads\\att_legacy_test-pic.png')}`
+    );
+    assert.equal(uncUploadsFallback.status, 403);
   } finally {
     await srv.close();
     await fs.rm(dataDir, { recursive: true, force: true });
