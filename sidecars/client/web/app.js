@@ -76,6 +76,8 @@
   ];
 
   const LAST_ACTIVE_STORAGE_KEY = 'agy_bot_last_active_id';
+  const COMPOSER_DRAFTS_STORAGE_KEY = 'agy_bot_composer_drafts_v1';
+  const MAX_PERSISTED_TEXT_DRAFTS = 50;
   const THEME_STORAGE_KEY = 'agy_bot_theme';
   const ACP_MODEL_LABELS = new Map(
     ACP_MODEL_GROUPS.flatMap((g) => g.options.map((o) => [o.value, o.label]))
@@ -130,11 +132,14 @@
     terminalRunIds: new Set(),
     pendingPermissions: new Map(),
     permissionGrants: [],
-    pendingAttachments: [],
+    draftsByThread: new Map(),
+    sendingThreads: new Map(),
+    uploadingThreads: new Map(),
     traceOpenOverrides: new Map(),
     sseConnected: false,
     backendReachable: false,
     bootstrapped: false,
+    hasBootstrapData: false,
     modalTab: 'bot',
     auth: {
       mode: 'remote_optional',
@@ -2229,7 +2234,11 @@
     const target = getEntity(id);
     if (!target) return;
 
-    const changed = state.activeId !== id;
+    const prevId = state.activeId;
+    const changed = prevId !== id;
+    if (changed && prevId) {
+      saveActiveComposerDraft(prevId);
+    }
     state.activeId = id;
     try {
       window.localStorage?.setItem(LAST_ACTIVE_STORAGE_KEY, id);
@@ -2238,9 +2247,13 @@
     }
     if (changed) {
       state.inspectorDirty = false;
+      restoreActiveComposerDraft(id);
     }
     if (modelSwitcherPopoverEl) {
       modelSwitcherPopoverEl.classList.add('hidden');
+    }
+    if (mentionPopover) {
+      mentionPopover.classList.add('hidden');
     }
     closeNotifSettingsPopover();
     state.freshReplyThreads.delete(id);
@@ -2563,6 +2576,9 @@
     state.entities = state.entities.filter((x) => x.id !== botId);
     delete state.messagesByThread[botId];
     state.loadedThreads.delete(botId);
+    if (state.draftsByThread.delete(botId)) {
+      persistTextDrafts();
+    }
 
     for (const grp of state.entities.filter((e) => e.kind === 'group')) {
       if (Array.isArray(grp.members) && grp.members.includes(botId)) {
@@ -2574,6 +2590,7 @@
       const fallback = getEntity('chief') || state.entities[0];
       state.activeId = fallback ? fallback.id : '';
       state.inspectorDirty = false;
+      restoreActiveComposerDraft(state.activeId);
       renderChatHeader();
       renderScenarioBar();
       renderMessageFeed(true);
@@ -3053,11 +3070,11 @@
       chips.push(
         {
           label: t('quickCreateCoder'),
-          fn: () => submitUserText(t('quickCreateCoderPrompt')),
+          fn: () => submitUserText(t('quickCreateCoderPrompt'), [], { restoreOnError: false }),
         },
         {
           label: t('quickCreateWriter'),
-          fn: () => submitUserText(t('quickCreateWriterPrompt')),
+          fn: () => submitUserText(t('quickCreateWriterPrompt'), [], { restoreOnError: false }),
         },
         {
           label: t('quickNewGroup'),
@@ -3356,7 +3373,7 @@
       if (resumeBtn) {
         resumeBtn.addEventListener('click', () => {
           resumeBtn.disabled = true;
-          submitUserText(t('resumePrompt'));
+          submitUserText(t('resumePrompt'), [], { restoreOnError: false });
         });
       }
 
@@ -3516,9 +3533,142 @@
     });
   }
 
-  function renderPendingAttachments() {
+  function loadPersistedTextDrafts() {
+    try {
+      const raw = window.sessionStorage?.getItem(COMPOSER_DRAFTS_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      let count = 0;
+      for (const [threadId, text] of Object.entries(parsed)) {
+        if (!threadId || typeof text !== 'string' || !text) continue;
+        state.draftsByThread.set(threadId, { text, attachments: [] });
+        count += 1;
+        if (count >= MAX_PERSISTED_TEXT_DRAFTS) break;
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+  }
+
+  function persistTextDrafts() {
+    try {
+      const entries = [];
+      for (const [threadId, draft] of state.draftsByThread.entries()) {
+        if (!threadId || !draft || typeof draft.text !== 'string' || !draft.text) continue;
+        entries.push([threadId, draft.text]);
+      }
+      const recent = entries.slice(-MAX_PERSISTED_TEXT_DRAFTS);
+      while (recent.length > 0) {
+        const out = Object.create(null);
+        for (const [tid, text] of recent) {
+          out[tid] = text;
+        }
+        try {
+          window.sessionStorage?.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(out));
+          return;
+        } catch {
+          // Drop the oldest draft on QuotaExceededError so stale snapshots never freeze.
+          recent.shift();
+        }
+      }
+      window.sessionStorage?.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
+    } catch {
+      // ignore storage restrictions
+    }
+  }
+
+  function getThreadDraft(threadId) {
+    if (!threadId) return { text: '', attachments: [] };
+    const stored = state.draftsByThread.get(threadId);
+    if (!stored) return { text: '', attachments: [] };
+    return {
+      text: typeof stored.text === 'string' ? stored.text : '',
+      attachments: Array.isArray(stored.attachments) ? stored.attachments : [],
+    };
+  }
+
+  function setThreadDraft(threadId, patch = {}) {
+    if (!threadId) return;
+    const prev = getThreadDraft(threadId);
+    const hasTextUpdate = Object.prototype.hasOwnProperty.call(patch, 'text');
+    const nextText = hasTextUpdate ? String(patch.text ?? '') : prev.text;
+    const nextAtts = Object.prototype.hasOwnProperty.call(patch, 'attachments')
+      ? (Array.isArray(patch.attachments) ? patch.attachments : [])
+      : prev.attachments;
+
+    state.draftsByThread.delete(threadId);
+    if (nextText || nextAtts.length > 0) {
+      state.draftsByThread.set(threadId, { text: nextText, attachments: nextAtts });
+    }
+    if (hasTextUpdate) {
+      persistTextDrafts();
+    }
+  }
+
+  function bumpThreadCounter(counterMap, threadId, delta) {
+    if (!threadId || !counterMap) return;
+    const next = Math.max(0, (counterMap.get(threadId) || 0) + delta);
+    if (next === 0) counterMap.delete(threadId);
+    else counterMap.set(threadId, next);
+  }
+
+  function syncComposerActionButtons(threadId = state.activeId) {
+    if (sendMsgBtn) {
+      sendMsgBtn.disabled = Boolean(threadId && (state.sendingThreads?.get(threadId) || 0) > 0);
+    }
+    if (attachFileBtn) {
+      attachFileBtn.disabled = Boolean(threadId && (state.uploadingThreads?.get(threadId) || 0) > 0);
+    }
+  }
+
+  function resizeComposerInput() {
+    if (!composerInput) return;
+    composerInput.style.height = 'auto';
+    composerInput.style.height = `${Math.min(composerInput.scrollHeight, 120)}px`;
+  }
+
+  function saveActiveComposerDraft(threadId = state.activeId) {
+    if (!threadId || !composerInput) return;
+    setThreadDraft(threadId, { text: composerInput.value });
+  }
+
+  function restoreActiveComposerDraft(threadId = state.activeId) {
+    const draft = getThreadDraft(threadId);
+    if (composerInput) {
+      composerInput.value = draft.text;
+      resizeComposerInput();
+    }
+    if (mentionPopover) {
+      mentionPopover.classList.add('hidden');
+    }
+    renderPendingAttachments(threadId);
+    syncComposerActionButtons(threadId);
+  }
+
+  function clearThreadDraft(threadId) {
+    if (!threadId) return;
+    const hadText = Boolean(state.draftsByThread.get(threadId)?.text);
+    state.draftsByThread.delete(threadId);
+    if (hadText) {
+      persistTextDrafts();
+    }
+    if (threadId === state.activeId) {
+      if (composerInput) {
+        composerInput.value = '';
+        resizeComposerInput();
+      }
+      if (mentionPopover) {
+        mentionPopover.classList.add('hidden');
+      }
+      renderPendingAttachments();
+    }
+  }
+
+  function renderPendingAttachments(threadId = state.activeId) {
     if (!composerAttachmentsEl) return;
-    const list = state.pendingAttachments;
+    const targetThreadId = threadId;
+    const list = getThreadDraft(targetThreadId).attachments;
     if (!list.length) {
       composerAttachmentsEl.innerHTML = '';
       composerAttachmentsEl.classList.add('hidden');
@@ -3538,10 +3688,15 @@
       .join('');
     composerAttachmentsEl.querySelectorAll('[data-remove-att]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        if (targetThreadId !== state.activeId) return;
         const idx = Number(btn.getAttribute('data-remove-att'));
         if (!Number.isNaN(idx)) {
-          state.pendingAttachments.splice(idx, 1);
-          renderPendingAttachments();
+          const cur = getThreadDraft(targetThreadId).attachments.slice();
+          if (idx >= 0 && idx < cur.length) {
+            cur.splice(idx, 1);
+            setThreadDraft(targetThreadId, { attachments: cur });
+            renderPendingAttachments();
+          }
         }
       });
     });
@@ -3550,12 +3705,14 @@
 
   async function uploadComposerFiles(fileList) {
     const files = Array.from(fileList || []).filter(Boolean);
-    if (!files.length) return;
-    if (attachFileBtn) attachFileBtn.disabled = true;
+    const targetThreadId = state.activeId;
+    if (!files.length || !targetThreadId || state.authLocked || !getEntity(targetThreadId)) return;
+    bumpThreadCounter(state.uploadingThreads, targetThreadId, 1);
+    syncComposerActionButtons(state.activeId);
     showToast(t('attachUploading'));
     try {
       for (const file of files) {
-        if (state.pendingAttachments.length >= 5) {
+        if (getThreadDraft(targetThreadId).attachments.length >= 5) {
           showToast(t('attachTooMany'));
           break;
         }
@@ -3572,52 +3729,64 @@
             dataBase64,
           }),
         });
-        if (res && res.attachment) {
-          state.pendingAttachments.push(res.attachment);
+        if (res && res.attachment && getEntity(targetThreadId)) {
+          const cur = getThreadDraft(targetThreadId).attachments;
+          if (cur.length < 5) {
+            setThreadDraft(targetThreadId, { attachments: [...cur, res.attachment] });
+            if (state.activeId === targetThreadId) {
+              renderPendingAttachments();
+            }
+          }
         }
       }
-      renderPendingAttachments();
     } catch (err) {
       showToast(t('attachUploadFail', { msg: err.message }));
     } finally {
-      if (attachFileBtn) attachFileBtn.disabled = false;
+      bumpThreadCounter(state.uploadingThreads, targetThreadId, -1);
+      syncComposerActionButtons(state.activeId);
     }
   }
 
   // --- Send Message to Backend ---
-  async function submitUserText(rawText, attachments = []) {
+  async function submitUserText(rawText, attachments = [], opts = {}) {
     const text = String(rawText || '').trim();
     const attList = Array.isArray(attachments) ? attachments : [];
     if (!text && attList.length === 0) return;
-    const entity = getActiveEntity();
+    const explicitThreadId = opts && typeof opts === 'object' ? opts.threadId || null : null;
+    const restoreOnError = opts && typeof opts === 'object' ? opts.restoreOnError !== false : true;
+    const entity = explicitThreadId ? getEntity(explicitThreadId) : getActiveEntity();
     if (!entity) return;
+    const targetThreadId = entity.id;
 
-    sendMsgBtn.disabled = true;
+    bumpThreadCounter(state.sendingThreads, targetThreadId, 1);
+    syncComposerActionButtons(state.activeId);
     const clientMsgId = `m_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     try {
-      const res = await apiFetch(`/api/threads/${encodeURIComponent(entity.id)}/messages`, {
+      const res = await apiFetch(`/api/threads/${encodeURIComponent(targetThreadId)}/messages`, {
         method: 'POST',
         retryOnNetworkError: true,
         body: JSON.stringify({ text, attachments: attList, lang: getLocale(), clientMsgId }),
       });
 
       if (res && res.cleared) {
-        applyThreadCleared(res.threadId || entity.id, res.entity || null);
+        applyThreadCleared(res.threadId || targetThreadId, res.entity || null);
         showToast(t('historyClearedToast', { name: getDisplayName(entity) }));
         return;
       }
 
       if (res && res.userMessage) {
-        upsertMessage(entity.id, res.userMessage);
-        renderMessageFeed(true);
+        upsertMessage(targetThreadId, res.userMessage);
+        if (state.activeId === targetThreadId) {
+          renderMessageFeed(true);
+        }
       }
       if (res && res.runId) {
         if (!state.activeRuns.has(res.runId) && !state.terminalRunIds.has(res.runId)) {
-          const initialStatus = res.status || (getThreadRuns(entity.id).runningRun ? 'queued' : 'running');
+          const initialStatus = res.status || (getThreadRuns(targetThreadId).runningRun ? 'queued' : 'running');
           state.activeRuns.set(res.runId, {
             runId: res.runId,
-            threadId: entity.id,
-            botId: entity.id,
+            threadId: targetThreadId,
+            botId: targetThreadId,
             botName: getDisplayName(entity),
             status: initialStatus,
             label: t('botThinking', { name: getDisplayName(entity) }),
@@ -3628,41 +3797,63 @@
         }
       }
     } catch (err) {
-      if (composerInput && composerInput.value === '' && text) {
-        composerInput.value = text;
-        composerInput.style.height = 'auto';
-        composerInput.style.height = `${Math.min(composerInput.scrollHeight, 120)}px`;
+      if (restoreOnError && getEntity(targetThreadId)) {
+        const existing = getThreadDraft(targetThreadId);
+        const patch = {};
+        if (existing.text === '' && text) {
+          patch.text = text;
+        }
+        if (existing.attachments.length === 0 && attList.length > 0) {
+          patch.attachments = attList;
+        }
+        if (Object.keys(patch).length > 0) {
+          setThreadDraft(targetThreadId, patch);
+          if (state.activeId === targetThreadId) {
+            if (patch.text !== undefined) {
+              restoreActiveComposerDraft(targetThreadId);
+            } else {
+              renderPendingAttachments();
+            }
+          }
+        }
       }
       showToast(t('sendFailedToast', { msg: err.message }));
     } finally {
-      sendMsgBtn.disabled = false;
+      bumpThreadCounter(state.sendingThreads, targetThreadId, -1);
+      syncComposerActionButtons(state.activeId);
     }
   }
 
   // --- Composer Interactions ---
   function handleSendFromInput() {
+    const targetThreadId = state.activeId;
+    if (
+      !targetThreadId ||
+      state.authLocked ||
+      !getEntity(targetThreadId) ||
+      (state.sendingThreads?.get(targetThreadId) || 0) > 0
+    ) {
+      return;
+    }
     const val = composerInput.value;
-    const atts = state.pendingAttachments.slice();
+    const atts = getThreadDraft(targetThreadId).attachments.slice();
     if (!val.trim() && atts.length === 0) return;
-    composerInput.value = '';
-    composerInput.style.height = 'auto';
-    state.pendingAttachments = [];
-    renderPendingAttachments();
-    mentionPopover.classList.add('hidden');
-    submitUserText(val, atts);
+    clearThreadDraft(targetThreadId);
+    submitUserText(val, atts, { threadId: targetThreadId, restoreOnError: true });
   }
 
   sendMsgBtn.addEventListener('click', handleSendFromInput);
   composerInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
+      if (sendMsgBtn?.disabled || (state.sendingThreads?.get(state.activeId) || 0) > 0) return;
       handleSendFromInput();
     }
   });
 
   composerInput.addEventListener('input', () => {
-    composerInput.style.height = 'auto';
-    composerInput.style.height = `${Math.min(composerInput.scrollHeight, 120)}px`;
+    resizeComposerInput();
+    saveActiveComposerDraft(state.activeId);
     if (composerInput.value.endsWith('@')) {
       openMentionPopover();
     } else if (!composerInput.value.includes('@')) {
@@ -3695,6 +3886,8 @@
         const name = item.getAttribute('data-mention-name');
         const cur = composerInput.value;
         composerInput.value = cur.endsWith('@') ? `${cur}${name} ` : `${cur}@${name} `;
+        resizeComposerInput();
+        saveActiveComposerDraft(state.activeId);
         mentionPopover.classList.add('hidden');
         composerInput.focus();
       });
@@ -5809,6 +6002,7 @@
     }
 
     const wasBootstrapped = state.bootstrapped;
+    const hadBootstrapData = state.hasBootstrapData;
     const map = data.messagesByThread || {};
     const metaMap = data.threadMeta || {};
     Object.keys(map).forEach((tid) => {
@@ -5905,7 +6099,8 @@
       refreshPermissionGrantsSectionDom();
     }
 
-    if (!state.bootstrapped) {
+    const prevActiveId = state.activeId;
+    if (!hadBootstrapData) {
       try {
         const savedId = window.localStorage?.getItem(LAST_ACTIVE_STORAGE_KEY);
         if (savedId && getEntity(savedId)) {
@@ -5921,7 +6116,39 @@
       state.activeId = chief ? chief.id : state.entities[0].id;
     }
 
+    // Prune drafts belonging to threads deleted on another client before restoring the active draft.
+    const activeDraftWasPruned = Boolean(
+      state.activeId && !getEntity(state.activeId) && state.draftsByThread.has(state.activeId)
+    );
+    let prunedDrafts = false;
+    for (const draftThreadId of Array.from(state.draftsByThread.keys())) {
+      if (!getEntity(draftThreadId)) {
+        state.draftsByThread.delete(draftThreadId);
+        prunedDrafts = true;
+      }
+    }
+    if (prunedDrafts) {
+      persistTextDrafts();
+    }
+
     state.bootstrapped = true;
+    state.hasBootstrapData = true;
+    if (!hadBootstrapData || prevActiveId !== state.activeId || activeDraftWasPruned) {
+      if (
+        !hadBootstrapData &&
+        prevActiveId === state.activeId &&
+        !activeDraftWasPruned &&
+        composerInput &&
+        composerInput.value &&
+        state.activeId &&
+        getEntity(state.activeId) &&
+        !getThreadDraft(state.activeId).text
+      ) {
+        saveActiveComposerDraft(state.activeId);
+      } else {
+        restoreActiveComposerDraft(state.activeId);
+      }
+    }
     const active = getActiveEntity();
     if (active && Number(active.unread) > 0 && isActivelyViewingThread(active.id)) {
       markThreadRead(active.id, { render: false });
@@ -6006,15 +6233,25 @@
   });
 
   window.addEventListener('pagehide', () => {
+    if (state.bootstrapped && state.activeId) saveActiveComposerDraft(state.activeId);
     disconnectSse();
     stopFallbackPoll();
   });
 
   window.addEventListener('beforeunload', () => {
+    if (state.bootstrapped && state.activeId) saveActiveComposerDraft(state.activeId);
     disconnectSse();
     stopFallbackPoll();
   });
 
+  loadPersistedTextDrafts();
+  try {
+    const savedId = window.localStorage?.getItem(LAST_ACTIVE_STORAGE_KEY);
+    if (savedId) state.activeId = savedId;
+  } catch {
+    // ignore storage restrictions
+  }
+  restoreActiveComposerDraft(state.activeId);
   applyTheme(detectInitialTheme(), { persistLocal: false });
   bootstrap();
 })();
