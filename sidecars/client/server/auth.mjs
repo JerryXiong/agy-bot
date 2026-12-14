@@ -344,6 +344,11 @@ export function hasExternalProxyIndicators(req) {
 }
 
 export function parseAllowedHosts(raw) {
+  if (Array.isArray(raw)) {
+    return raw
+      .map((item) => String(item || '').trim().toLowerCase())
+      .filter(Boolean);
+  }
   return String(raw || '')
     .split(',')
     .map((item) => item.trim().toLowerCase())

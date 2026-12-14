@@ -20,17 +20,19 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createDatabase, normalizeEngineKind, resolveDataDir } from './server/db.mjs';
+import {
+  createEmptyRuntimeConfig,
+  loadRuntimeConfig,
+  parseRuntimeConfig,
+  resolveRuntimeConfigPath,
+} from './server/runtime-config.mjs';
 import { writeBotPromptFile } from './server/prompts.mjs';
 import {
+  createAcpClient,
   isAcpAvailable,
   resolveAcpBinary,
-  getAcpAvailableModels,
-  getAcpConnectionState,
-  getAcpSessionContextUsage,
-  closeAcpClient,
   normalizeAcpProxyConfig,
   resolveEffectiveAcpProxy,
-  setAcpProxyConfigGetter,
   validateProxyUrl,
 } from './server/engine-acp.mjs';
 import { computeEntityContextUsage, inferContextWindow, readTranscriptContextUsage } from './server/context-usage.mjs';
@@ -330,9 +332,39 @@ export async function startServer(opts = {}) {
   const host = opts.host || '127.0.0.1';
   const startedAt = new Date().toISOString();
   const onRestart = typeof opts.onRestart === 'function' ? opts.onRestart : null;
-  const allowedHosts = parseAllowedHosts(opts.allowedHosts ?? process.env.AGY_BOT_ALLOWED_HOSTS);
   const dataDir = opts.dataDir || resolveDataDir();
-  const extraMediaRoots = parseMediaRoots(opts.mediaRoots ?? process.env.AGY_BOT_MEDIA_ROOTS);
+  const runtimeConfig =
+    opts.runtimeConfig !== undefined
+      ? opts.runtimeConfig === null
+        ? createEmptyRuntimeConfig(resolveRuntimeConfigPath(dataDir))
+        : parseRuntimeConfig(opts.runtimeConfig, { configPath: resolveRuntimeConfigPath(dataDir) })
+      : loadRuntimeConfig(dataDir);
+
+  const envAllowedHosts =
+    process.env.AGY_BOT_ALLOWED_HOSTS !== undefined &&
+    String(process.env.AGY_BOT_ALLOWED_HOSTS).trim() !== ''
+      ? process.env.AGY_BOT_ALLOWED_HOSTS
+      : null;
+  const allowedHosts = parseAllowedHosts(
+    opts.allowedHosts !== undefined
+      ? opts.allowedHosts
+      : envAllowedHosts !== null
+        ? envAllowedHosts
+        : runtimeConfig.allowedHosts ?? []
+  );
+
+  const envMediaRoots =
+    process.env.AGY_BOT_MEDIA_ROOTS !== undefined &&
+    String(process.env.AGY_BOT_MEDIA_ROOTS).trim() !== ''
+      ? process.env.AGY_BOT_MEDIA_ROOTS
+      : null;
+  const extraMediaRoots = parseMediaRoots(
+    opts.mediaRoots !== undefined
+      ? opts.mediaRoots
+      : envMediaRoots !== null
+        ? envMediaRoots
+        : runtimeConfig.mediaRoots ?? []
+  );
   const includeDefaultMediaRoots = opts.includeDefaultMediaRoots !== false;
   const AVATARS_DIR = path.join(dataDir, 'avatars');
   const UPLOADS_DIR = path.join(dataDir, 'uploads');
@@ -389,9 +421,18 @@ export async function startServer(opts = {}) {
 
   const envStandalonePort =
     process.env.AGY_BOT_STANDALONE_PORT !== undefined &&
-    process.env.AGY_BOT_STANDALONE_PORT !== ''
+    String(process.env.AGY_BOT_STANDALONE_PORT).trim() !== ''
       ? Number(process.env.AGY_BOT_STANDALONE_PORT)
-      : 8790;
+      : null;
+
+  const effectiveStandalonePort =
+    opts.standalonePort !== undefined
+      ? Number(opts.standalonePort)
+      : envStandalonePort !== null
+        ? envStandalonePort
+        : runtimeConfig.standalonePort !== null
+          ? runtimeConfig.standalonePort
+          : 8790;
 
   let primaryRequestedPort;
   let secondaryRequestedPort = 0;
@@ -405,11 +446,11 @@ export async function startServer(opts = {}) {
     primaryRequestedPort = envSidecarPort;
     if (opts.standalonePort !== undefined) {
       secondaryRequestedPort = Number(opts.standalonePort) || 0;
-    } else if (!Number.isNaN(envStandalonePort) && envStandalonePort > 0 && envStandalonePort !== primaryRequestedPort) {
-      secondaryRequestedPort = envStandalonePort;
+    } else if (!Number.isNaN(effectiveStandalonePort) && effectiveStandalonePort > 0 && effectiveStandalonePort !== primaryRequestedPort) {
+      secondaryRequestedPort = effectiveStandalonePort;
     }
   } else {
-    primaryRequestedPort = !Number.isNaN(envStandalonePort) && envStandalonePort > 0 ? envStandalonePort : 8790;
+    primaryRequestedPort = !Number.isNaN(effectiveStandalonePort) && effectiveStandalonePort > 0 ? effectiveStandalonePort : 8790;
     secondaryRequestedPort = 0;
   }
 
@@ -548,7 +589,41 @@ export async function startServer(opts = {}) {
     }
   }
 
-  setAcpProxyConfigGetter(() => getAcpProxyConfig());
+  let closed = false;
+  let acpClient = null;
+
+  function getOrCreateAcpClient() {
+    if (closed) {
+      throw new Error('Server is closed');
+    }
+    if (!acpClient) {
+      acpClient = createAcpClient({
+        runtimeConfig,
+        getProxyConfig: () => getAcpProxyConfig(),
+      });
+    }
+    return acpClient;
+  }
+
+  async function resetAcpClient() {
+    if (!acpClient) return;
+    const current = acpClient;
+    acpClient = null;
+    await current.close();
+  }
+
+  const acpEngine = {
+    isAvailable: () => isAcpAvailable(process.env, runtimeConfig),
+    resolveBinary: () => resolveAcpBinary(process.env, process.platform, runtimeConfig),
+    getAvailableModels: () => (acpClient ? acpClient.getAvailableModels() : []),
+    getSessionContextUsage: (sessionId) => (acpClient ? acpClient.getSessionContextUsage(sessionId) : null),
+    getConnectionState: () =>
+      acpClient
+        ? acpClient.getConnectionState()
+        : { connected: false, pid: null, respawnCount: 0, lastExitReason: null, lastExitAt: null, loadedSessionsCount: 0 },
+    runTurn: (turnOpts) => getOrCreateAcpClient().runTurn(turnOpts),
+    close: resetAcpClient,
+  };
 
   function serializeLocalSettings(cfg) {
     const hasApiKey = Boolean(cfg.apiKey);
@@ -568,10 +643,11 @@ export async function startServer(opts = {}) {
     getLocalConfig: getLocalLlmConfig,
     getModelProviders,
     mockEngine,
+    acpEngine,
   });
 
   function resolveCloudEngineKind() {
-    return isAcpAvailable() ? 'acp' : 'none';
+    return acpEngine.isAvailable() ? 'acp' : 'none';
   }
 
   function enrichEntity(entity, { localModelsList = null, recentMessages = null } = {}) {
@@ -585,7 +661,7 @@ export async function startServer(opts = {}) {
     return {
       ...entity,
       contextUsage: computeEntityContextUsage(entity, {
-        liveAcpUsage: getAcpSessionContextUsage(entity.agyConversationId),
+        liveAcpUsage: acpEngine.getSessionContextUsage(entity.agyConversationId),
         localModels: localModelsList || [],
         lastMessageUsage: lastMsgUsage,
         recentMessages: list,
@@ -595,7 +671,6 @@ export async function startServer(opts = {}) {
 
   let primaryPort = 0;
   let secondaryPort = 0;
-  let closed = false;
 
   function getStandaloneUrl() {
     if (secondaryPort > 0) {
@@ -850,10 +925,10 @@ export async function startServer(opts = {}) {
           pid: process.pid,
           startedAt,
           cloudEngine,
-          acpAvailable: isAcpAvailable(),
-          acpBin: resolveAcpBinary() || null,
+          acpAvailable: acpEngine.isAvailable(),
+          acpBin: acpEngine.resolveBinary() || null,
           acpProxy,
-          acpConnection: getAcpConnectionState(),
+          acpConnection: acpEngine.getConnectionState(),
           localWebSearchAvailable: isLocalWebSearchAvailable(),
           localSettings: serializeLocalSettings(localCfg),
           mockEngine,
@@ -1475,7 +1550,7 @@ export async function startServer(opts = {}) {
           }
 
           db.setSetting('acp_proxy', { mode: modeRaw, customUrl: nextCustomUrl });
-          await closeAcpClient();
+          await acpEngine.close();
           const payload = await resolveEffectiveAcpProxy(getAcpProxyConfig());
           sseHub.broadcast('acp_proxy_updated', payload);
           sendJson(res, 200, payload);
@@ -1586,11 +1661,11 @@ export async function startServer(opts = {}) {
             device: authContext.device,
           },
           cloudEngine,
-          acpAvailable: isAcpAvailable(),
-          acpBin: resolveAcpBinary() || null,
-          acpModels: getAcpAvailableModels(),
+          acpAvailable: acpEngine.isAvailable(),
+          acpBin: acpEngine.resolveBinary() || null,
+          acpModels: acpEngine.getAvailableModels(),
           acpProxy,
-          acpConnection: getAcpConnectionState(),
+          acpConnection: acpEngine.getConnectionState(),
           localWebSearchAvailable: isLocalWebSearchAvailable(),
           localSettings: serializeLocalSettings(localCfg),
           modelProviders: modelProviders.map(serializeProvider),
@@ -2459,7 +2534,7 @@ export async function startServer(opts = {}) {
     sseHub.closeAll();
     await Promise.all([closeHttpServer(server), closeHttpServer(secondaryServer)]);
     await orchestrator.shutdown();
-    setAcpProxyConfigGetter(null);
+    await acpEngine.close();
 
     try {
       db.close();
@@ -2479,6 +2554,8 @@ export async function startServer(opts = {}) {
     sseHub,
     orchestrator,
     dataDir,
+    runtimeConfig,
+    acpAvailable: acpEngine.isAvailable(),
     close,
   };
 }
@@ -2493,7 +2570,7 @@ if (isMainEntry) {
       console.log(
         `[agy-bot] Listening on ${instance.url}` +
           (instance.secondaryServer ? ` and standalone ${instance.standaloneUrl}` : '') +
-          ` (dataDir=${instance.dataDir}, acp=${isAcpAvailable()}, mock=${process.env.AGY_BOT_MOCK_ENGINE === '1'})`
+          ` (dataDir=${instance.dataDir}, acp=${instance.acpAvailable}, mock=${process.env.AGY_BOT_MOCK_ENGINE === '1'})`
       );
 
       let shuttingDown = false;
