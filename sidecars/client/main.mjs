@@ -103,7 +103,6 @@ function normalizeNotificationSettings(raw) {
         : Boolean(src.notifyOnPermission),
   };
 }
-
 const MIME_DEFAULT_EXT = new Map([
   ['image/png', '.png'],
   ['image/jpeg', '.jpg'],
@@ -657,9 +656,20 @@ export async function startServer(opts = {}) {
       return;
     }
     const method = (req.method || 'GET').toUpperCase();
-    const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
-    const pathname = parsedUrl.pathname;
     const reqInfo = classifyRequest(req, allowedHosts);
+    if (!reqInfo.isAllowedHost) {
+      sendJson(res, 403, { error: 'Forbidden non-loopback Host header', code: 'FORBIDDEN_HOST' });
+      return;
+    }
+
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(req.url || '/', `http://${reqInfo.hostHeader || '127.0.0.1'}`);
+    } catch {
+      sendJson(res, 400, { error: 'Invalid request URL' });
+      return;
+    }
+    const pathname = parsedUrl.pathname;
     const authSettings = getAuthSettings();
     const authMode = authSettings.mode;
     const cred = extractAuthCredential(req);
@@ -668,8 +678,8 @@ export async function startServer(opts = {}) {
     let staleCookie = false;
 
     if (pathname.startsWith('/api/')) {
-      if (!reqInfo.isAllowedHost) {
-        sendJson(res, 403, { error: 'Forbidden non-loopback Host header', code: 'FORBIDDEN_HOST' });
+      if (!isAllowedOrigin(req.headers.origin, reqInfo.parsedHost || reqInfo.hostHeader)) {
+        sendJson(res, 403, { error: 'Forbidden cross-origin request', code: 'FORBIDDEN_ORIGIN' });
         return;
       }
 
@@ -702,18 +712,6 @@ export async function startServer(opts = {}) {
           touchTokenThrottled(matched.id);
         } else {
           staleCookie = true;
-        }
-      }
-
-      if (method !== 'GET' && method !== 'HEAD') {
-        if (authContext.via === 'header') {
-          if (req.headers.origin && !isAllowedOrigin(req.headers.origin, reqInfo.hostHeader)) {
-            sendJson(res, 403, { error: 'Forbidden cross-origin request', code: 'FORBIDDEN_ORIGIN' });
-            return;
-          }
-        } else if (!isAllowedOrigin(req.headers.origin, reqInfo.hostHeader)) {
-          sendJson(res, 403, { error: 'Forbidden cross-origin request', code: 'FORBIDDEN_ORIGIN' });
-          return;
         }
       }
 

@@ -4,6 +4,7 @@
  */
 
 import crypto from 'node:crypto';
+import net from 'node:net';
 import os from 'node:os';
 import { execFile } from 'node:child_process';
 
@@ -31,6 +32,34 @@ export const SERVER_CAPABILITIES = Object.freeze([
 export const LOOPBACK_HOST_RE = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i;
 export const TAILSCALE_HOST_RE =
   /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.ts\.net(:\d+)?$/i;
+const TAILSCALE_HOSTNAME_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.ts\.net$/i;
+const DNS_HOSTNAME_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+const TAILSCALE_IPV6_RE = /^fd7a:115c:a1e0:[0-9a-f:]*$/i;
+
+const EXTERNAL_TUNNEL_HEADERS = Object.freeze([
+  'cf-connecting-ip',
+  'cf-connecting-ipv6',
+  'cf-ray',
+  'cf-visitor',
+  'cf-tunnel-id',
+  'cdn-loop',
+  'true-client-ip',
+  'fastly-client-ip',
+  'fly-client-ip',
+  'via',
+  'x-client-ip',
+  'client-ip',
+  'x-cluster-client-ip',
+]);
+
+const PROXY_HOST_HEADERS = Object.freeze([
+  'x-forwarded-host',
+  'x-original-host',
+  'x-host',
+  'x-forwarded-server',
+]);
 
 // Unambiguous 30-char alphabet (excludes 0/O/1/I/L/U)
 const PAIRING_ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
@@ -110,9 +139,208 @@ export function buildPairingUri({ baseUrl, code, hostName = '' }) {
   return `agybot://pair?${params.toString()}`;
 }
 
+function headerToString(value) {
+  if (Array.isArray(value)) return value.join(',');
+  return String(value ?? '');
+}
+
 export function isLoopbackRemoteAddress(remoteAddress) {
   const addr = String(remoteAddress || '').trim();
   return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
+export function parseValidPort(portStr) {
+  if (!/^\d{1,5}$/.test(portStr)) return null;
+  const num = Number(portStr);
+  return num >= 1 && num <= 65535 ? num : null;
+}
+
+export function parseHostAndPort(rawHost) {
+  const clean = String(rawHost || '').trim();
+  if (!clean || /[\s/?#@\\]/.test(clean)) return null;
+
+  if (clean.startsWith('[')) {
+    const m = clean.match(/^\[([^\]]+)\](?::(\d+))?$/);
+    if (!m) return null;
+    const ip = m[1].toLowerCase();
+    if (net.isIP(ip) !== 6) return null;
+    const port = m[2] !== undefined ? parseValidPort(m[2]) : null;
+    if (m[2] !== undefined && port === null) return null;
+    return {
+      hostOnly: ip,
+      bareHost: `[${ip}]`,
+      port,
+      isBracketedIpv6: true,
+      isIpv4: false,
+      normalized: port ? `[${ip}]:${port}` : `[${ip}]`,
+    };
+  }
+
+  const firstColon = clean.indexOf(':');
+  let hostPart = clean;
+  let port = null;
+  if (firstColon !== -1) {
+    if (clean.indexOf(':', firstColon + 1) !== -1) return null; // unbracketed IPv6
+    hostPart = clean.slice(0, firstColon);
+    const portStr = clean.slice(firstColon + 1);
+    port = parseValidPort(portStr);
+    if (port === null) return null;
+  }
+
+  const lowerHost = hostPart.toLowerCase();
+  const isIpv4 = net.isIPv4(lowerHost);
+  if (!isIpv4 && !DNS_HOSTNAME_RE.test(lowerHost)) return null;
+
+  return {
+    hostOnly: lowerHost,
+    bareHost: lowerHost,
+    port,
+    isBracketedIpv6: false,
+    isIpv4,
+    normalized: port ? `${lowerHost}:${port}` : lowerHost,
+  };
+}
+
+function resolveParsedHost(hostOrParsed) {
+  if (hostOrParsed && typeof hostOrParsed === 'object' && typeof hostOrParsed.hostOnly === 'string') {
+    return hostOrParsed;
+  }
+  return parseHostAndPort(hostOrParsed);
+}
+
+export function unwrapValidatedIp(rawIp) {
+  let clean = String(rawIp || '').trim();
+  if (!clean) return null;
+  if (clean.startsWith('[') && clean.endsWith(']')) {
+    clean = clean.slice(1, -1);
+  }
+  const family = net.isIP(clean);
+  if (family === 4) {
+    return { family: 4, ip: clean };
+  }
+  if (family === 6) {
+    const lower = clean.toLowerCase();
+    const v4Mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (v4Mapped && net.isIPv4(v4Mapped[1])) {
+      return { family: 4, ip: v4Mapped[1] };
+    }
+    return { family: 6, ip: lower };
+  }
+  return null;
+}
+
+export function isTailscaleIp(rawIp) {
+  const info = unwrapValidatedIp(rawIp);
+  if (!info) return false;
+  if (info.family === 6) {
+    return TAILSCALE_IPV6_RE.test(info.ip);
+  }
+  const nums = info.ip.split('.').map(Number);
+  // Tailscale CGNAT 100.64.0.0/10
+  return nums[0] === 100 && nums[1] >= 64 && nums[1] <= 127;
+}
+
+export function isLoopbackHost(hostOrParsed) {
+  const parsed = resolveParsedHost(hostOrParsed);
+  if (!parsed) return false;
+  if (parsed.isBracketedIpv6) {
+    return parsed.hostOnly === '::1';
+  }
+  return parsed.hostOnly === '127.0.0.1' || parsed.hostOnly === 'localhost';
+}
+
+export function isTailscaleHost(hostOrParsed) {
+  const parsed = resolveParsedHost(hostOrParsed);
+  if (!parsed) return false;
+  if (TAILSCALE_HOSTNAME_RE.test(parsed.hostOnly)) return true;
+  return isTailscaleIp(parsed.bareHost);
+}
+
+function isTrustedLoopbackOrTailnetIp(rawIp) {
+  const info = unwrapValidatedIp(rawIp);
+  if (!info) return false;
+  if (info.ip === '127.0.0.1' || info.ip === '::1') return true;
+  return isTailscaleIp(info.ip);
+}
+
+function stripPortFromForwardedFor(token) {
+  const raw = String(token || '').trim();
+  if (!raw) return '';
+  const wasQuoted = raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2;
+  const clean = (wasQuoted ? raw.slice(1, -1) : raw).trim();
+  if (!clean || /[\s/"\\]/.test(clean)) return '';
+  if (clean.startsWith('[')) {
+    const m = clean.match(/^\[([^\]]+)\](?::(\d+))?$/);
+    if (!m) return '';
+    if (m[2] !== undefined && parseValidPort(m[2]) === null) return '';
+    return m[1];
+  }
+  const v4Port = clean.match(/^(\d{1,3}(?:\.\d{1,3}){3}):(\d+)$/);
+  if (v4Port) {
+    return parseValidPort(v4Port[2]) !== null ? v4Port[1] : '';
+  }
+  return clean;
+}
+
+export function hasExternalProxyIndicators(req) {
+  const headers = req?.headers || {};
+  for (const name of EXTERNAL_TUNNEL_HEADERS) {
+    if (headers[name] !== undefined) return true;
+  }
+
+  if (headers['x-forwarded-for'] !== undefined) {
+    const xff = headerToString(headers['x-forwarded-for']).trim();
+    if (!xff) return true;
+    for (const part of xff.split(',')) {
+      const token = stripPortFromForwardedFor(part);
+      if (!token || !isTrustedLoopbackOrTailnetIp(token)) return true;
+    }
+  }
+
+  if (headers['x-real-ip'] !== undefined) {
+    const xRealIp = stripPortFromForwardedFor(headerToString(headers['x-real-ip']));
+    if (!xRealIp || !isTrustedLoopbackOrTailnetIp(xRealIp)) return true;
+  }
+
+  for (const hostHeaderKey of PROXY_HOST_HEADERS) {
+    if (headers[hostHeaderKey] !== undefined) {
+      const xfHost = headerToString(headers[hostHeaderKey]).trim();
+      if (!xfHost) return true;
+      for (const part of xfHost.split(',')) {
+        const h = part.trim();
+        if (!h || (!isLoopbackHost(h) && !isTailscaleHost(h))) return true;
+      }
+    }
+  }
+
+  if (headers.forwarded !== undefined) {
+    const forwarded = headerToString(headers.forwarded).trim();
+    if (!forwarded) return true;
+    for (const entry of forwarded.split(',')) {
+      const params = entry.split(';').map((s) => s.trim()).filter(Boolean);
+      if (params.length === 0) return true;
+      let sawValidTrustedFor = false;
+      for (const param of params) {
+        const eq = param.indexOf('=');
+        if (eq === -1) return true;
+        const k = param.slice(0, eq).trim().toLowerCase();
+        const v = param.slice(eq + 1).trim().replace(/^"(.*)"$/, '$1').trim();
+        if (k === 'for') {
+          const ip = stripPortFromForwardedFor(v);
+          if (!ip || !isTrustedLoopbackOrTailnetIp(ip)) return true;
+          sawValidTrustedFor = true;
+        } else if (k === 'host') {
+          if (!v || (!isLoopbackHost(v) && !isTailscaleHost(v))) return true;
+        } else if (k === 'by') {
+          const ip = stripPortFromForwardedFor(v);
+          if (!ip || !isTrustedLoopbackOrTailnetIp(ip)) return true;
+        }
+      }
+      if (!sawValidTrustedFor) return true;
+    }
+  }
+
+  return false;
 }
 
 export function parseAllowedHosts(raw) {
@@ -122,25 +350,28 @@ export function parseAllowedHosts(raw) {
     .filter(Boolean);
 }
 
-export function matchesAllowedHostEntry(hostHeader, entry) {
-  const lowerHost = hostHeader.toLowerCase();
-  const hostnameOnly = lowerHost.startsWith('[')
-    ? lowerHost.replace(/\]:\d+$/, ']')
-    : lowerHost.replace(/:\d+$/, '');
-  if (entry.startsWith('*.')) {
-    const suffix = entry.slice(1);
-    return hostnameOnly.endsWith(suffix) && hostnameOnly.length > suffix.length;
+export function matchesAllowedHostEntry(hostOrParsed, entry) {
+  const parsedHost = resolveParsedHost(hostOrParsed);
+  const cleanEntry = String(entry || '').trim().toLowerCase();
+  if (!parsedHost || !cleanEntry) return false;
+  if (cleanEntry.startsWith('*.')) {
+    if (parsedHost.isIpv4 || parsedHost.isBracketedIpv6) return false;
+    const suffix = cleanEntry.slice(1);
+    if (suffix.length < 2) return false;
+    return parsedHost.hostOnly.endsWith(suffix) && parsedHost.hostOnly.length > suffix.length;
   }
-  return lowerHost === entry || hostnameOnly === entry;
+  return parsedHost.normalized === cleanEntry || parsedHost.bareHost === cleanEntry;
 }
 
-export function isAllowedHost(hostHeader, remoteAddress, allowedHosts) {
-  const cleanHost = String(hostHeader || '').trim();
-  if (!cleanHost) return false;
-  if (LOOPBACK_HOST_RE.test(cleanHost)) return true;
+export function isAllowedHost(hostHeader, remoteAddress, allowedHosts, { viaExternalProxy = false } = {}) {
+  const parsedHost = resolveParsedHost(hostHeader);
+  if (!parsedHost) return false;
   if (!isLoopbackRemoteAddress(remoteAddress)) return false;
-  if (TAILSCALE_HOST_RE.test(cleanHost)) return true;
-  return Array.isArray(allowedHosts) && allowedHosts.some((entry) => matchesAllowedHostEntry(cleanHost, entry));
+  if (!viaExternalProxy) {
+    if (isLoopbackHost(parsedHost)) return true;
+    if (isTailscaleHost(parsedHost)) return true;
+  }
+  return Array.isArray(allowedHosts) && allowedHosts.some((entry) => matchesAllowedHostEntry(parsedHost, entry));
 }
 
 export function isAllowedOrigin(originHeader, hostHeader) {
@@ -148,11 +379,20 @@ export function isAllowedOrigin(originHeader, hostHeader) {
   if (!rawOrigin) return true;
   if (rawOrigin === 'null') return false;
   try {
-    const originHost = new URL(rawOrigin).host.toLowerCase();
-    const cleanHost = String(hostHeader || '').trim().toLowerCase();
-    if (!originHost || !cleanHost) return false;
-    if (originHost === cleanHost) return true;
-    return LOOPBACK_HOST_RE.test(originHost) && LOOPBACK_HOST_RE.test(cleanHost);
+    const originUrl = new URL(rawOrigin);
+    if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false;
+    if (originUrl.username || originUrl.password) return false;
+    if (originUrl.pathname !== '/' || originUrl.search || originUrl.hash) return false;
+    const parsedHost = resolveParsedHost(hostHeader);
+    if (!parsedHost) return false;
+
+    const originHost = originUrl.host.toLowerCase();
+    const cleanHost = parsedHost.normalized;
+    const defaultPort = originUrl.protocol === 'https:' ? 443 : 80;
+    const normalizedReqHost = parsedHost.port === defaultPort ? parsedHost.bareHost : cleanHost;
+
+    if (originHost === cleanHost || originHost === normalizedReqHost) return true;
+    return isLoopbackHost(originHost) && isLoopbackHost(parsedHost);
   } catch {
     return false;
   }
@@ -161,38 +401,48 @@ export function isAllowedOrigin(originHeader, hostHeader) {
 export function classifyRequest(req, allowedHosts = []) {
   const headers = req?.headers || {};
   const hostHeader = String(headers.host || '').trim();
+  const parsedHost = parseHostAndPort(hostHeader);
   const remoteAddress = String(req?.socket?.remoteAddress || '').trim();
   const isLoopbackSocket = isLoopbackRemoteAddress(remoteAddress);
-  const isLoopbackHost = LOOPBACK_HOST_RE.test(hostHeader);
+  const loopbackHost = isLoopbackHost(parsedHost);
+  const viaExternalProxy = hasExternalProxyIndicators(req);
 
   const hasProxyHeaders = Boolean(
-    headers['x-forwarded-for'] ||
-      headers['x-forwarded-host'] ||
-      headers['x-real-ip'] ||
+    viaExternalProxy ||
+      headers['x-forwarded-for'] !== undefined ||
+      headers['x-forwarded-host'] !== undefined ||
+      headers['x-forwarded-proto'] !== undefined ||
+      headers['x-real-ip'] !== undefined ||
+      headers.forwarded !== undefined ||
+      headers['x-original-host'] !== undefined ||
+      headers['x-host'] !== undefined ||
+      headers['x-forwarded-server'] !== undefined ||
       headers['tailscale-user-login'] ||
       headers['tailscale-user-name']
   );
 
-  const isDirectLocalHost = isLoopbackSocket && isLoopbackHost && !hasProxyHeaders;
-  const hostAllowed = isAllowedHost(hostHeader, remoteAddress, allowedHosts);
+  const isDirectLocalHost = isLoopbackSocket && loopbackHost && !hasProxyHeaders;
+  const hostAllowed = isAllowedHost(parsedHost, remoteAddress, allowedHosts, { viaExternalProxy });
 
-  const xfProto = String(headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const xfProto = headerToString(headers['x-forwarded-proto']).split(',')[0].trim().toLowerCase();
   const isHttps = Boolean(
     xfProto === 'https' ||
-      TAILSCALE_HOST_RE.test(hostHeader) ||
+      (parsedHost && TAILSCALE_HOSTNAME_RE.test(parsedHost.hostOnly)) ||
       req?.socket?.encrypted
   );
 
-  const xfFor = String(headers['x-forwarded-for'] || '').split(',')[0].trim();
-  const tsLogin = String(headers['tailscale-user-login'] || '').trim();
+  const xfFor = headerToString(headers['x-forwarded-for']).split(',')[0].trim();
+  const tsLogin = headerToString(headers['tailscale-user-login']).trim();
   const clientIpKey = [xfFor || remoteAddress || 'unknown', tsLogin].filter(Boolean).join('|');
 
   return {
     hostHeader,
+    parsedHost,
     remoteAddress,
     isLoopbackSocket,
-    isLoopbackHost,
+    isLoopbackHost: loopbackHost,
     hasProxyHeaders,
+    viaExternalProxy,
     isDirectLocalHost,
     isAllowedHost: hostAllowed,
     isHttps,
@@ -339,7 +589,7 @@ export function parseTailscaleServeJson(rawJson, targetPort = 8790) {
     let proxyIsLoopback = false;
     try {
       const u = new URL(proxyTarget);
-      proxyIsLoopback = LOOPBACK_HOST_RE.test(u.host);
+      proxyIsLoopback = isLoopbackHost(u.host);
       proxyPort = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
     } catch {
       continue;
