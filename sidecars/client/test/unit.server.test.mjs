@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -3822,5 +3823,77 @@ test('HTTP security: enforces Host allowlist across GET/SSE/static routes, block
   } finally {
     await srv.close();
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('startServer retries transient EADDRINUSE on standalonePort during reload and falls back cleanly when exhausted', async () => {
+  const dir1 = await createTempDir('agy-bot-standalone-retry-');
+  const holder1 = net.createServer();
+  await new Promise((resolve) => holder1.listen(0, '127.0.0.1', resolve));
+  const heldPort = holder1.address().port;
+
+  const releaseTimer = setTimeout(() => {
+    holder1.close();
+  }, 220);
+
+  let srv1 = null;
+  try {
+    srv1 = await startServer({
+      port: 0,
+      standalonePort: heldPort,
+      standaloneBindRetries: 15,
+      standaloneBindRetryDelayMs: 40,
+      dataDir: dir1,
+      mockEngine: true,
+    });
+    assert.equal(srv1.standalonePort, heldPort);
+    const res = await fetch(`http://127.0.0.1:${heldPort}/api/health`);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.standalonePort, heldPort);
+  } finally {
+    clearTimeout(releaseTimer);
+    await new Promise((resolve) => {
+      if (!holder1.listening) return resolve();
+      holder1.close(() => resolve());
+    });
+    if (srv1) await srv1.close();
+    await fs.rm(dir1, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+
+  // Persistent occupancy falls back cleanly to primary port within the shortened default retry window (~5x150ms)
+  const dir2 = await createTempDir('agy-bot-standalone-fallback-');
+  const holder2 = net.createServer();
+  await new Promise((resolve) => holder2.listen(0, '127.0.0.1', resolve));
+  const occupiedPort = holder2.address().port;
+  let srv2 = null;
+  try {
+    const startMs = Date.now();
+    srv2 = await startServer({
+      port: 0,
+      standalonePort: occupiedPort,
+      dataDir: dir2,
+      mockEngine: true,
+    });
+    const elapsedMs = Date.now() - startMs;
+    assert.ok(
+      elapsedMs >= 500 && elapsedMs < 2500,
+      `Expected default standalone bind fallback in ~750ms window, got ${elapsedMs}ms`
+    );
+    assert.equal(srv2.standalonePort, null);
+    assert.equal(srv2.secondaryServer, null);
+    assert.equal(srv2.standaloneUrl, srv2.url);
+    const primaryRes = await fetch(`${srv2.url}api/health`);
+    assert.equal(primaryRes.status, 200);
+    const primaryData = await primaryRes.json();
+    assert.equal(primaryData.standalonePort, null);
+  } finally {
+    await new Promise((resolve) => {
+      if (!holder2.listening) return resolve();
+      holder2.close(() => resolve());
+    });
+    if (srv2) await srv2.close();
+    await fs.rm(dir2, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
