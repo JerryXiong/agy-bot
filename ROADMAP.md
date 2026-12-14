@@ -42,9 +42,9 @@ These core constraints apply across all milestones:
 
 ---
 
-### v0.3.2 — Native macOS Client (SwiftUI) *(Web Plugin Shipped · macOS DMG Coming Soon)*
+### v0.3.2 / v0.3.3 — Native macOS Client (SwiftUI) & Security/Media Hardening *(Shipped)*
 
-**Deliverable**: Standalone native macOS desktop app (`.dmg`), built with SwiftUI (`macOS 14+`) sharing a reusable Apple Core module for iOS, paired with the `v0.3.2` Sidecar + Web Plugin upgrade (`~/.agy-bot/data/` storage, multi-session archive, group ACP isolation, and persistent tool grants).
+**Deliverable**: `v0.3.2` shipped the Web Plugin + Sidecar (`~/.agy-bot/data/` storage, multi-session archive, group ACP isolation, and persistent tool grants), and `v0.3.3` shipped the standalone native macOS desktop app (`AgyBot-v0.3.3-arm64.dmg`, `macOS 14+ Apple Silicon`) sharing a reusable Apple Core module for iOS, together with `Host`/proxy security hardening (#18), cross-platform media paths & SVG sandbox CSP (#21), per-thread composer draft isolation (#22), and standalone reload port retry (#17).
 
 - [x] **Native Typography & Visual Polish**: CoreText SF Pro + PingFang SC rendering, native `.ultraThinMaterial` translucent `NavigationSplitView` sidebar, Grok/Telegram-inspired dark & light palettes, and hairline borders.
 - [x] **120Hz Incremental Streaming & Native SSE**: Native `URLSession.bytes` SSE stream parser (free from browser connection pool limits), block-cached streaming Markdown + syntax-highlighted code blocks, collapsible reasoning/tool cards, and full-screen image viewer.

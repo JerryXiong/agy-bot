@@ -42,9 +42,9 @@
 
 ---
 
-### v0.3.2 — macOS 原生客户端（SwiftUI）（Web 插件已发布 · macOS 安装包即将上线）
+### v0.3.2 / v0.3.3 — macOS 原生客户端（SwiftUI）与安全/媒体增强（已发布）
 
-**交付目标**：独立发行的 macOS 原生桌面端（`.dmg`，`macOS 14+`），采用 SwiftUI 构建并沉淀可供 iOS 复用的 Apple Core 模块，并同步升级 `v0.3.2` Sidecar 与 Web 插件（`~/.agy-bot/data/` 持久化、多会话归档、群聊 ACP 隔离与持久化工具授权）。
+**交付目标**：`v0.3.2` 已发布 Web 插件与 Sidecar 服务端升级（`~/.agy-bot/data/` 持久化、多会话归档、群聊 ACP 隔离与持久化工具授权）；`v0.3.3` 正式发布独立原生 macOS 桌面客户端（`AgyBot-v0.3.3-arm64.dmg`，`macOS 14+ Apple Silicon`，沉淀可供 iOS 复用的 Apple Core 模块），并同步合入 `Host`/反代安全加固（#18）、跨平台媒体路径与 SVG 沙盒 CSP（#21）、按会话隔离输入草稿与附件（#22）以及重载端口瞬时重试（#17）。
 
 - [x] **原生排版与视觉质感**：CoreText 原生 SF Pro + 苹方（PingFang SC）混排、`.ultraThinMaterial` 原生毛玻璃双栏 `NavigationSplitView`、对标 Grok / Telegram 的极简深浅配色与发丝边框。
 - [x] **120Hz 增量渲染与原生 SSE**：基于 `URLSession.bytes` 的原生 SSE 长连接（摆脱浏览器连接池与 Safari 网络栈限制）、块级缓存流式 Markdown 与代码高亮、可折叠思考/工具芯片卡与原生图片大图预览。
