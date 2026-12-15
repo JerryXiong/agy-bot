@@ -253,14 +253,16 @@ function isExistingFile(filePath) {
   }
 }
 
-export function resolveAcpBinary(env = process.env, platform = process.platform) {
-  const customBin = String(env.AGY_BOT_ACP_BIN || '').trim();
-  if (customBin) {
-    return customBin;
+function extractRuntimeAcpConfig(runtimeConfig) {
+  if (!runtimeConfig || typeof runtimeConfig !== 'object') return null;
+  if (runtimeConfig.acp && typeof runtimeConfig.acp === 'object') {
+    return runtimeConfig.acp;
   }
+  return runtimeConfig;
+}
 
-  const exeNames = platform === 'win32' ? ['agy.exe', 'agy.cmd', 'agy.bat', 'agy'] : ['agy'];
-  const pathEnv = String(env.PATH || '');
+function findBinaryInPath(exeNames, env) {
+  const pathEnv = String(env?.PATH || '');
   for (const dir of pathEnv.split(path.delimiter).filter(Boolean)) {
     for (const exe of exeNames) {
       const candidate = path.join(dir, exe);
@@ -269,22 +271,68 @@ export function resolveAcpBinary(env = process.env, platform = process.platform)
       }
     }
   }
+  return '';
+}
 
+function getStandardAgyFallbacks(env, platform) {
   const home = os.homedir();
-  const fallbacks =
-    platform === 'win32'
-      ? [
-          path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Programs', 'Antigravity', 'bin', 'agy.cmd'),
-          path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Programs', 'Antigravity', 'bin', 'agy.exe'),
-          path.join(home, '.local', 'bin', 'agy.exe'),
-        ]
-      : [
-          path.join(home, '.local', 'bin', 'agy'),
-          '/opt/homebrew/bin/agy',
-          '/usr/local/bin/agy',
-        ];
+  return platform === 'win32'
+    ? [
+        path.join(env?.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Programs', 'Antigravity', 'bin', 'agy.cmd'),
+        path.join(env?.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Programs', 'Antigravity', 'bin', 'agy.exe'),
+        path.join(home, '.local', 'bin', 'agy.exe'),
+      ]
+    : [
+        path.join(home, '.local', 'bin', 'agy'),
+        '/opt/homebrew/bin/agy',
+        '/usr/local/bin/agy',
+      ];
+}
 
-  for (const candidate of fallbacks) {
+function resolveConfiguredBinary(rawBin, env, platform) {
+  const trimmed = String(rawBin || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('/') || trimmed.includes('\\') || isExistingFile(trimmed)) {
+    return trimmed;
+  }
+  const hasExt = /\.[a-z0-9]+$/i.test(trimmed);
+  const exeNames =
+    platform === 'win32' && !hasExt
+      ? [`${trimmed}.exe`, `${trimmed}.cmd`, `${trimmed}.bat`, trimmed]
+      : [trimmed];
+  const fromPath = findBinaryInPath(exeNames, env);
+  if (fromPath) {
+    return fromPath;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower === 'agy' || (platform === 'win32' && (lower === 'agy.exe' || lower === 'agy.cmd' || lower === 'agy.bat'))) {
+    for (const candidate of getStandardAgyFallbacks(env, platform)) {
+      if (isExistingFile(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return trimmed;
+}
+
+export function resolveAcpBinary(env = process.env, platform = process.platform, runtimeConfig = null) {
+  const customBin = String(env?.AGY_BOT_ACP_BIN || '').trim();
+  if (customBin) {
+    return resolveConfiguredBinary(customBin, env, platform);
+  }
+
+  const runtimeBin = String(extractRuntimeAcpConfig(runtimeConfig)?.bin || '').trim();
+  if (runtimeBin) {
+    return resolveConfiguredBinary(runtimeBin, env, platform);
+  }
+
+  const exeNames = platform === 'win32' ? ['agy.exe', 'agy.cmd', 'agy.bat', 'agy'] : ['agy'];
+  const fromPath = findBinaryInPath(exeNames, env);
+  if (fromPath) {
+    return fromPath;
+  }
+
+  for (const candidate of getStandardAgyFallbacks(env, platform)) {
     if (isExistingFile(candidate)) {
       return candidate;
     }
@@ -293,11 +341,12 @@ export function resolveAcpBinary(env = process.env, platform = process.platform)
   return '';
 }
 
-function resolveAcpCommand(env = process.env) {
-  const file = resolveAcpBinary(env);
+export function resolveAcpCommand(env = process.env, runtimeConfig = null, platform = process.platform) {
+  const runtimeAcp = extractRuntimeAcpConfig(runtimeConfig);
+  const file = resolveAcpBinary(env, platform, runtimeAcp);
 
-  let args = ['acp', '--stdio'];
-  const rawArgs = String(env.AGY_BOT_ACP_ARGS || '').trim();
+  let args = Array.isArray(runtimeAcp?.args) ? runtimeAcp.args.map((a) => String(a)) : ['acp', '--stdio'];
+  const rawArgs = String(env?.AGY_BOT_ACP_ARGS || '').trim();
   if (rawArgs) {
     try {
       const parsed = JSON.parse(rawArgs);
@@ -305,15 +354,19 @@ function resolveAcpCommand(env = process.env) {
         args = parsed.map((a) => String(a));
       }
     } catch {
-      // ignore invalid override JSON and keep default args
+      // ignore invalid override JSON and keep lower-precedence args
     }
   }
-  return { file, args };
+
+  const runtimeMaxTurnMs = parseAcpDurationMs(runtimeAcp?.maxTurnMs, 5400000, { allowZero: true });
+  const maxTurnMs = parseAcpDurationMs(env?.AGY_BOT_ACP_MAX_TURN_MS, runtimeMaxTurnMs, { allowZero: true });
+
+  return { file, args, maxTurnMs };
 }
 
-export function isAcpAvailable() {
+export function isAcpAvailable(env = process.env, runtimeConfig = null, platform = process.platform) {
   try {
-    const { file } = resolveAcpCommand();
+    const { file } = resolveAcpCommand(env, runtimeConfig, platform);
     return isExistingFile(file);
   } catch {
     return false;
@@ -355,8 +408,11 @@ function resolveAcpTurnTimeouts(opts = {}, clientOpts = {}, env = process.env) {
       : opts.timeoutMs !== undefined
         ? parseAcpDurationMs(opts.timeoutMs, 300000)
         : 300000;
-  const defaultMaxTurnMs = parseAcpDurationMs(env?.AGY_BOT_ACP_MAX_TURN_MS, 5400000, { allowZero: true });
-  const effectiveMaxTurnMs = parseAcpDurationMs(opts.maxTurnMs, defaultMaxTurnMs, { allowZero: true });
+  const runtimeAcp = extractRuntimeAcpConfig(clientOpts?.runtimeConfig);
+  const runtimeMaxTurnMs = parseAcpDurationMs(runtimeAcp?.maxTurnMs, 5400000, { allowZero: true });
+  const envDefaultMaxTurnMs = parseAcpDurationMs(env?.AGY_BOT_ACP_MAX_TURN_MS, runtimeMaxTurnMs, { allowZero: true });
+  const clientDefaultMaxTurnMs = parseAcpDurationMs(clientOpts?.maxTurnMs, envDefaultMaxTurnMs, { allowZero: true });
+  const effectiveMaxTurnMs = parseAcpDurationMs(opts.maxTurnMs, clientDefaultMaxTurnMs, { allowZero: true });
   const effectiveCancelDrainMs = parseAcpDurationMs(
     opts.cancelDrainTimeoutMs ?? clientOpts.cancelDrainTimeoutMs,
     10000
@@ -600,11 +656,12 @@ export function createAcpClient(clientOpts = {}) {
   }
 
   function getBinaryConfig() {
-    const resolved = resolveAcpCommand();
+    const baseEnv = clientOpts.env || process.env;
+    const resolved = resolveAcpCommand(baseEnv, clientOpts.runtimeConfig);
     return {
       file: clientOpts.bin || resolved.file,
       args: Array.isArray(clientOpts.args) ? clientOpts.args : resolved.args,
-      env: clientOpts.env || process.env,
+      env: baseEnv,
     };
   }
 
@@ -1447,7 +1504,7 @@ function rejectAllPending(err) {
     const timeouts = resolveAcpTurnTimeouts(
       { timeoutMs, idleTimeoutMs, toolIdleTimeoutMs, maxTurnMs, cancelDrainTimeoutMs },
       clientOpts,
-      process.env
+      clientOpts.env || process.env
     );
     const preExistingId = bot?.agyConversationId ? String(bot.agyConversationId).trim() : '';
     const queueKey = bot?.id || preExistingId || 'default';

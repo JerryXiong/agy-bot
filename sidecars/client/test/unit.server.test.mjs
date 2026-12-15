@@ -38,13 +38,21 @@ import {
 } from '../server/orchestrator.mjs';
 import { startServer } from '../main.mjs';
 import {
+  RUNTIME_CONFIG_FILENAME,
+  loadRuntimeConfig,
+  parseRuntimeConfig,
+  resolveRuntimeConfigPath,
+} from '../server/runtime-config.mjs';
+import {
   buildAcpChildEnv,
   closeAcpClient,
   createAcpClient,
+  isAcpAvailable,
   mapAcpModelId,
   normalizeAcpProxyConfig,
   parseScutilProxyOutput,
   resolveAcpBinary,
+  resolveAcpCommand,
 } from '../server/engine-acp.mjs';
 import {
   isLocalWebSearchAvailable,
@@ -3895,6 +3903,569 @@ test('startServer retries transient EADDRINUSE on standalonePort during reload a
     });
     if (srv2) await srv2.close();
     await fs.rm(dir2, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('runtime-config.mjs loads optional <dataDir>/runtime-config.json and fails closed on invalid JSON or schema', async () => {
+  const tmpDir = await createTempDir('agy-bot-runtime-cfg-');
+  const cfgPath = resolveRuntimeConfigPath(tmpDir);
+  assert.equal(path.basename(cfgPath), RUNTIME_CONFIG_FILENAME);
+  assert.equal(path.dirname(cfgPath), tmpDir);
+
+  try {
+    // Absent file is a clean no-op
+    const absent = loadRuntimeConfig(tmpDir);
+    assert.equal(absent.exists, false);
+    assert.equal(absent.version, 1);
+    assert.equal(absent.standalonePort, null);
+    assert.equal(absent.allowedHosts, null);
+    assert.equal(absent.mediaRoots, null);
+    assert.deepEqual(absent.acp, { bin: null, args: null, maxTurnMs: null });
+    assert.equal(Object.isFrozen(absent), true);
+    assert.equal(Object.isFrozen(absent.acp), true);
+
+    // Valid v1 config with UTF-8 BOM, mixed-case/duplicate hosts, and zero maxTurnMs
+    await fs.writeFile(
+      cfgPath,
+      `\uFEFF${JSON.stringify({
+        version: 1,
+        standalonePort: 8795,
+        allowedHosts: ['Bot.Example.com', '*.Internal.Test', 'bot.example.com'],
+        mediaRoots: ['  /Volumes/Media  ', '/Volumes/Media', '/opt/assets'],
+        acp: {
+          bin: '  /opt/custom/agy  ',
+          args: ['acp', '--stdio', '--disable-telemetry'],
+          maxTurnMs: 0,
+        },
+      })}`,
+      'utf8'
+    );
+    const loaded = loadRuntimeConfig(tmpDir);
+    assert.equal(loaded.exists, true);
+    assert.equal(loaded.version, 1);
+    assert.equal(loaded.standalonePort, 8795);
+    assert.deepEqual(loaded.allowedHosts, ['bot.example.com', '*.internal.test']);
+    assert.deepEqual(loaded.mediaRoots, ['/Volumes/Media', '/opt/assets']);
+    assert.deepEqual(loaded.acp, {
+      bin: '/opt/custom/agy',
+      args: ['acp', '--stdio', '--disable-telemetry'],
+      maxTurnMs: 0,
+    });
+    assert.equal(Object.isFrozen(loaded.allowedHosts), true);
+    assert.equal(Object.isFrozen(loaded.mediaRoots), true);
+    assert.equal(Object.isFrozen(loaded.acp.args), true);
+
+    // Omitted version defaults to 1
+    const minimal = parseRuntimeConfig({ allowedHosts: [] });
+    assert.equal(minimal.version, 1);
+    assert.deepEqual(minimal.allowedHosts, []);
+
+    // Malformed JSON fails closed with config path diagnostic
+    await fs.writeFile(cfgPath, '{ "allowedHosts": [ ', 'utf8');
+    assert.throws(
+      () => loadRuntimeConfig(tmpDir),
+      (err) => err?.name === 'RuntimeConfigError' && err?.code === 'ERR_PARSE_RUNTIME_CONFIG' && err.message.includes(cfgPath)
+    );
+
+    // Fail-closed schema & type validation cases
+    const invalidCases = [
+      [[], /root value must be a JSON object/],
+      ['not-an-object', /root value must be a JSON object/],
+      [{ version: 2 }, /"version" must be integer 1/],
+      [{ version: '1' }, /"version" must be integer 1/],
+      [{ dataDir: '/tmp/other' }, /unsupported key "dataDir"/],
+      [{ cleanOauthEnv: true }, /unsupported key "cleanOauthEnv"/],
+      [{ acp: { cleanOauthEnv: true } }, /unsupported key "acp\.cleanOauthEnv"/],
+      [{ standalonePort: 0 }, /"standalonePort" must be an integer between 1 and 65535/],
+      [{ standalonePort: 65536 }, /"standalonePort" must be an integer between 1 and 65535/],
+      [{ standalonePort: '8790' }, /"standalonePort" must be an integer between 1 and 65535/],
+      [{ standalonePort: 8790.5 }, /"standalonePort" must be an integer between 1 and 65535/],
+      [{ allowedHosts: 'bot.example.com' }, /"allowedHosts" must be an array/],
+      [{ allowedHosts: [''] }, /"allowedHosts\[0\]" must be a non-empty string/],
+      [{ allowedHosts: [123] }, /"allowedHosts\[0\]" must be a non-empty string/],
+      [{ allowedHosts: ['a.com,b.com'] }, /bare host pattern/],
+      [{ allowedHosts: ['https://bot.example.com'] }, /bare host pattern/],
+      [{ allowedHosts: ['*'] }, /bare host pattern/],
+      [{ allowedHosts: ['*.'] }, /bare host pattern/],
+      [{ allowedHosts: ['*.example.com:8790'] }, /bare host pattern/],
+      [{ allowedHosts: ['*.127.0.0.1'] }, /bare host pattern/],
+      [{ allowedHosts: ['bot.example.com:99999'] }, /bare host pattern/],
+      [{ allowedHosts: ['user@bot.example.com'] }, /bare host pattern/],
+      [{ allowedHosts: ['-bad.example.com'] }, /bare host pattern/],
+      [{ allowedHosts: ['bot.example.com\u0000'] }, /control or NUL bytes/],
+      [{ mediaRoots: '/Volumes/Media' }, /"mediaRoots" must be an array/],
+      [{ mediaRoots: [''] }, /"mediaRoots\[0\]" must be a non-empty string/],
+      [{ mediaRoots: [123] }, /"mediaRoots\[0\]" must be a non-empty string/],
+      [{ mediaRoots: ['./relative'] }, /absolute directory path/],
+      [{ mediaRoots: ['\\\\.\\C:\\shot'] }, /device namespace/],
+      [{ mediaRoots: ['/tmp/bad\u0000dir'] }, /NUL bytes/],
+      [{ acp: [] }, /"acp" must be a JSON object/],
+      [{ acp: { bin: '   ' } }, /"acp\.bin" must be a non-empty string/],
+      [{ acp: { bin: '/usr/bin/agy\u0000evil' } }, /control or NUL bytes/],
+      [{ acp: { args: '--stdio' } }, /"acp\.args" must be an array of strings/],
+      [{ acp: { args: ['acp', 42] } }, /"acp\.args" must be an array of strings/],
+      [{ acp: { args: ['acp', '--flag\u0000bad'] } }, /NUL bytes/],
+      [{ acp: { maxTurnMs: -1 } }, /"acp\.maxTurnMs" must be an integer/],
+      [{ acp: { maxTurnMs: '60000' } }, /"acp\.maxTurnMs" must be an integer/],
+      [{ acp: { maxTurnMs: 1e15 } }, /"acp\.maxTurnMs" must be an integer/],
+    ];
+    for (const [payload, pattern] of invalidCases) {
+      assert.throws(() => parseRuntimeConfig(payload, { configPath: cfgPath }), pattern);
+    }
+
+    // Unreadable path (directory at runtime-config.json) fails closed
+    await fs.rm(cfgPath, { force: true });
+    await fs.mkdir(cfgPath);
+    assert.throws(
+      () => loadRuntimeConfig(tmpDir),
+      (err) => err?.name === 'RuntimeConfigError' && err?.code === 'ERR_READ_RUNTIME_CONFIG'
+    );
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('engine-acp.mjs resolves runtimeConfig explicitly with env precedence and zero process.env leakage', async () => {
+  const tmpDir = await createTempDir('agy-bot-acp-runtime-cfg-');
+  const binDir = path.join(tmpDir, 'bin');
+  const customExeName = process.platform === 'win32' ? 'custom-agy.cmd' : 'custom-agy';
+  const customExePath = path.join(binDir, customExeName);
+  const mockScript = path.join(tmpDir, 'mock-acp-echo.mjs');
+
+  await fs.mkdir(binDir, { recursive: true });
+  await fs.writeFile(customExePath, '#!/bin/sh\nexit 0\n', 'utf8');
+  await fs.writeFile(
+    mockScript,
+    `let buf = '';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+process.stdin.on('data', (chunk) => {
+  buf += chunk.toString();
+  let idx;
+  while ((idx = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, idx).trim();
+    buf = buf.slice(idx + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    } else if (msg.method === 'session/new') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-rc-1' } });
+    } else if (msg.method === 'session/set_model' || msg.method === 'session/set_mode' || msg.method === 'session/cancel') {
+      if (msg.id !== undefined) send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/prompt') {
+      const text = msg.params?.prompt?.[0]?.text || '';
+      if (text.includes('STALL')) {
+        return;
+      }
+      const report = JSON.stringify({
+        argv: process.argv.slice(2),
+        envBin: process.env.AGY_BOT_ACP_BIN ?? null,
+        envArgs: process.env.AGY_BOT_ACP_ARGS ?? null,
+        envMaxTurnMs: process.env.AGY_BOT_ACP_MAX_TURN_MS ?? null,
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: 'sess-rc-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: report } } },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    }
+  }
+});
+`,
+    'utf8'
+  );
+
+  const runtimeConfig = parseRuntimeConfig({
+    version: 1,
+    acp: {
+      bin: process.execPath,
+      args: [mockScript, '--from-runtime-config'],
+      maxTurnMs: 250,
+    },
+  });
+
+  const cleanEnv = { PATH: binDir };
+  const bareRuntimeCfg = parseRuntimeConfig({ acp: { bin: 'custom-agy', args: ['acp', '--stdio', '--flag'] } });
+
+  try {
+    // Bare binary name in runtimeConfig resolves through PATH
+    assert.equal(resolveAcpBinary(cleanEnv, process.platform, bareRuntimeCfg), customExePath);
+    assert.equal(isAcpAvailable(cleanEnv, bareRuntimeCfg, process.platform), true);
+
+    // Env overrides runtimeConfig for bin, args, and maxTurnMs
+    const cmdFromRuntime = resolveAcpCommand(cleanEnv, runtimeConfig, process.platform);
+    assert.equal(cmdFromRuntime.file, process.execPath);
+    assert.deepEqual(cmdFromRuntime.args, [mockScript, '--from-runtime-config']);
+    assert.equal(cmdFromRuntime.maxTurnMs, 250);
+
+    const envOverride = {
+      PATH: binDir,
+      AGY_BOT_ACP_BIN: customExePath,
+      AGY_BOT_ACP_ARGS: '["--from-env"]',
+      AGY_BOT_ACP_MAX_TURN_MS: '999',
+    };
+    const cmdFromEnv = resolveAcpCommand(envOverride, runtimeConfig, process.platform);
+    assert.equal(cmdFromEnv.file, customExePath);
+    assert.deepEqual(cmdFromEnv.args, ['--from-env']);
+    assert.equal(cmdFromEnv.maxTurnMs, 999);
+
+    // Empty/whitespace env vars fall through cleanly to runtimeConfig
+    const emptyEnvOverride = {
+      PATH: binDir,
+      AGY_BOT_ACP_BIN: '   ',
+      AGY_BOT_ACP_ARGS: '',
+      AGY_BOT_ACP_MAX_TURN_MS: '  ',
+    };
+    const cmdFromFallback = resolveAcpCommand(emptyEnvOverride, runtimeConfig, process.platform);
+    assert.equal(cmdFromFallback.file, process.execPath);
+    assert.deepEqual(cmdFromFallback.args, [mockScript, '--from-runtime-config']);
+    assert.equal(cmdFromFallback.maxTurnMs, 250);
+
+    // Spawned ACP child receives runtimeConfig args & maxTurnMs WITHOUT mutating/leaking env vars
+    const childEnv = { ...process.env };
+    delete childEnv.AGY_BOT_ACP_BIN;
+    delete childEnv.AGY_BOT_ACP_ARGS;
+    delete childEnv.AGY_BOT_ACP_MAX_TURN_MS;
+
+    const client = createAcpClient({ runtimeConfig, env: childEnv });
+    try {
+      const res = await client.runTurn({
+        bot: { id: 'b-rc', model: 'flash' },
+        userPrompt: 'HELLO',
+        idleTimeoutMs: 2000,
+      });
+      const parsed = JSON.parse(res.text);
+      assert.deepEqual(parsed.argv, ['--from-runtime-config']);
+      assert.equal(parsed.envBin, null);
+      assert.equal(parsed.envArgs, null);
+      assert.equal(parsed.envMaxTurnMs, null);
+
+      // runtimeConfig.acp.maxTurnMs cap (250ms) applies when env/opts don't override
+      await assert.rejects(
+        () =>
+          client.runTurn({
+            bot: { id: 'b-rc-stall', model: 'flash' },
+            userPrompt: 'STALL',
+            idleTimeoutMs: 5000,
+          }),
+        (err) => err?.name === 'TimeoutError' && /timed out after \d+ms/i.test(err.message)
+      );
+    } finally {
+      await client.close();
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('startServer honors <dataDir>/runtime-config.json precedence, fails closed on bad config, and isolates concurrent instances', async () => {
+  const dirA = await createTempDir('agy-bot-srv-rc-a-');
+  const dirB = await createTempDir('agy-bot-srv-rc-b-');
+  const dirBad = await createTempDir('agy-bot-srv-rc-bad-');
+  const dirPort = await createTempDir('agy-bot-srv-rc-port-');
+
+  const fakeAcpBinA = path.join(dirA, 'fake-acp-a.mjs');
+  await fs.writeFile(fakeAcpBinA, '// fake acp bin for isolation check\n', 'utf8');
+
+  const prevEnv = {
+    AGY_BOT_ALLOWED_HOSTS: process.env.AGY_BOT_ALLOWED_HOSTS,
+    AGY_BOT_MEDIA_ROOTS: process.env.AGY_BOT_MEDIA_ROOTS,
+    AGY_BOT_STANDALONE_PORT: process.env.AGY_BOT_STANDALONE_PORT,
+    ANTIGRAVITY_SIDECAR_WEB_PORT: process.env.ANTIGRAVITY_SIDECAR_WEB_PORT,
+    AGY_BOT_ACP_BIN: process.env.AGY_BOT_ACP_BIN,
+    AGY_BOT_ACP_ARGS: process.env.AGY_BOT_ACP_ARGS,
+    AGY_BOT_ACP_MAX_TURN_MS: process.env.AGY_BOT_ACP_MAX_TURN_MS,
+  };
+
+  function requestWithHost(port, hostHeader, urlPath = '/api/health') {
+    return new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port,
+          path: urlPath,
+          method: 'GET',
+          headers: { Host: hostHeader },
+        },
+        (res) => {
+          let body = '';
+          res.on('data', (c) => {
+            body += c;
+          });
+          res.on('end', () => {
+            resolve({ status: res.statusCode, body: body ? JSON.parse(body) : null });
+          });
+        }
+      );
+      req.on('error', reject);
+      req.end();
+    });
+  }
+
+  function findFreePort() {
+    return new Promise((resolve, reject) => {
+      const srv = http.createServer();
+      srv.listen(0, '127.0.0.1', () => {
+        const { port } = srv.address();
+        srv.close((err) => (err ? reject(err) : resolve(port)));
+      });
+      srv.on('error', reject);
+    });
+  }
+
+  delete process.env.AGY_BOT_ALLOWED_HOSTS;
+  delete process.env.AGY_BOT_MEDIA_ROOTS;
+  delete process.env.AGY_BOT_STANDALONE_PORT;
+  delete process.env.ANTIGRAVITY_SIDECAR_WEB_PORT;
+  delete process.env.AGY_BOT_ACP_BIN;
+  delete process.env.AGY_BOT_ACP_ARGS;
+  delete process.env.AGY_BOT_ACP_MAX_TURN_MS;
+
+  try {
+    // 1. Fail-closed on malformed JSON before creating DB or binding ports
+    await fs.writeFile(resolveRuntimeConfigPath(dirBad), '{ invalid json', 'utf8');
+    await assert.rejects(
+      () => startServer({ port: 0, standalonePort: 0, dataDir: dirBad, mockEngine: true }),
+      (err) => err?.name === 'RuntimeConfigError' && err?.code === 'ERR_PARSE_RUNTIME_CONFIG'
+    );
+    await assert.rejects(() => fs.access(path.join(dirBad, 'agy-bot.db')));
+
+    // 2. Concurrent multi-instance isolation: dirA has runtime-config.json, dirB has none
+    await fs.writeFile(
+      resolveRuntimeConfigPath(dirA),
+      JSON.stringify({
+        version: 1,
+        allowedHosts: ['alpha.example.com'],
+        acp: { bin: fakeAcpBinA, args: ['--alpha'] },
+      }),
+      'utf8'
+    );
+
+    const srvA = await startServer({ port: 0, standalonePort: 0, dataDir: dirA, mockEngine: true });
+    const srvB = await startServer({ port: 0, standalonePort: 0, dataDir: dirB, mockEngine: true });
+    try {
+      // process.env must never be mutated by startServer
+      assert.equal(process.env.AGY_BOT_ALLOWED_HOSTS, undefined);
+      assert.equal(process.env.AGY_BOT_ACP_BIN, undefined);
+      assert.equal(process.env.AGY_BOT_ACP_ARGS, undefined);
+
+      // srvA accepts alpha.example.com and reports its own acpBin
+      const okA = await requestWithHost(srvA.port, 'alpha.example.com');
+      assert.equal(okA.status, 200);
+      const localHealthA = await requestWithHost(srvA.port, `127.0.0.1:${srvA.port}`);
+      assert.equal(localHealthA.status, 200);
+      assert.equal(localHealthA.body.acpBin, fakeAcpBinA);
+      assert.equal(localHealthA.body.acpAvailable, true);
+
+      // srvB rejects alpha.example.com and does NOT inherit srvA's acpBin
+      const blockedB = await requestWithHost(srvB.port, 'alpha.example.com');
+      assert.equal(blockedB.status, 403);
+      const localHealthB = await requestWithHost(srvB.port, `127.0.0.1:${srvB.port}`);
+      assert.equal(localHealthB.status, 200);
+      assert.notEqual(localHealthB.body.acpBin, fakeAcpBinA);
+
+      // Closing srvB must not affect srvA
+      await srvB.close();
+      const stillOkA = await requestWithHost(srvA.port, 'alpha.example.com');
+      assert.equal(stillOkA.status, 200);
+    } finally {
+      await srvB.close();
+      await srvA.close();
+    }
+
+    // 3. Precedence for allowedHosts: opts > env > runtime-config.json
+    process.env.AGY_BOT_ALLOWED_HOSTS = 'env.example.com';
+    const srvEnvHosts = await startServer({ port: 0, standalonePort: 0, dataDir: dirA, mockEngine: true });
+    try {
+      assert.equal((await requestWithHost(srvEnvHosts.port, 'env.example.com')).status, 200);
+      assert.equal((await requestWithHost(srvEnvHosts.port, 'alpha.example.com')).status, 403);
+    } finally {
+      await srvEnvHosts.close();
+    }
+
+    const srvOptsHosts = await startServer({
+      port: 0,
+      standalonePort: 0,
+      dataDir: dirA,
+      allowedHosts: ['opts.example.com'],
+      mockEngine: true,
+    });
+    try {
+      assert.equal((await requestWithHost(srvOptsHosts.port, 'opts.example.com')).status, 200);
+      assert.equal((await requestWithHost(srvOptsHosts.port, 'env.example.com')).status, 403);
+      assert.equal((await requestWithHost(srvOptsHosts.port, 'alpha.example.com')).status, 403);
+    } finally {
+      await srvOptsHosts.close();
+    }
+    delete process.env.AGY_BOT_ALLOWED_HOSTS;
+
+    // 4. Precedence for standalonePort: opts > AGY_BOT_STANDALONE_PORT > runtime-config.json
+    const cfgPort = await findFreePort();
+    const envPort = await findFreePort();
+    const sidecarPort = await findFreePort();
+    await fs.writeFile(
+      resolveRuntimeConfigPath(dirPort),
+      JSON.stringify({ version: 1, standalonePort: cfgPort }),
+      'utf8'
+    );
+
+    // Standalone mode uses runtime-config.json standalonePort
+    const srvCfgPort = await startServer({ dataDir: dirPort, mockEngine: true });
+    try {
+      assert.equal(srvCfgPort.port, cfgPort);
+      assert.equal(srvCfgPort.standalonePort, null);
+    } finally {
+      await srvCfgPort.close();
+    }
+
+    // AGY_BOT_STANDALONE_PORT overrides runtime-config.json standalonePort
+    process.env.AGY_BOT_STANDALONE_PORT = String(envPort);
+    const srvEnvPort = await startServer({ dataDir: dirPort, mockEngine: true });
+    try {
+      assert.equal(srvEnvPort.port, envPort);
+    } finally {
+      await srvEnvPort.close();
+    }
+    delete process.env.AGY_BOT_STANDALONE_PORT;
+
+    // IDE sidecar mode uses runtime-config.json standalonePort as secondary listener
+    process.env.ANTIGRAVITY_SIDECAR_WEB_PORT = String(sidecarPort);
+    const srvSidecarCfgPort = await startServer({ dataDir: dirPort, mockEngine: true });
+    try {
+      assert.equal(srvSidecarCfgPort.port, sidecarPort);
+      assert.equal(srvSidecarCfgPort.standalonePort, cfgPort);
+    } finally {
+      await srvSidecarCfgPort.close();
+    }
+
+    // And opts.standalonePort overrides runtime-config.json in sidecar mode
+    const srvSidecarOptsPort = await startServer({
+      dataDir: dirPort,
+      standalonePort: 0,
+      mockEngine: true,
+    });
+    try {
+      assert.equal(srvSidecarOptsPort.port, sidecarPort);
+      assert.equal(srvSidecarOptsPort.standalonePort, null);
+    } finally {
+      await srvSidecarOptsPort.close();
+    }
+    delete process.env.ANTIGRAVITY_SIDECAR_WEB_PORT;
+
+    // 5. Precedence for mediaRoots: opts > AGY_BOT_MEDIA_ROOTS > runtime-config.json (without mutating process.env)
+    const mediaCfgRoot = await createTempDir('agy-bot-rc-media-cfg-');
+    const mediaEnvRoot = await createTempDir('agy-bot-rc-media-env-');
+    const mediaOptsRoot = await createTempDir('agy-bot-rc-media-opts-');
+    const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const cfgImg = path.join(mediaCfgRoot, 'cfg.png');
+    const envImg = path.join(mediaEnvRoot, 'env.png');
+    const optsImg = path.join(mediaOptsRoot, 'opts.png');
+    await fs.writeFile(cfgImg, pngBytes);
+    await fs.writeFile(envImg, pngBytes);
+    await fs.writeFile(optsImg, pngBytes);
+
+    try {
+      await fs.writeFile(
+        resolveRuntimeConfigPath(dirPort),
+        JSON.stringify({ version: 1, mediaRoots: [mediaCfgRoot] }),
+        'utf8'
+      );
+
+      // runtime-config.json mediaRoots authorizes cfgImg when env/opts are unset
+      const srvMediaCfg = await startServer({
+        port: 0,
+        standalonePort: 0,
+        dataDir: dirPort,
+        includeDefaultMediaRoots: false,
+        mockEngine: true,
+      });
+      try {
+        assert.equal(process.env.AGY_BOT_MEDIA_ROOTS, undefined);
+        assert.equal((await fetch(`${srvMediaCfg.url}api/media?path=${encodeURIComponent(cfgImg)}`)).status, 200);
+        assert.equal((await fetch(`${srvMediaCfg.url}api/media?path=${encodeURIComponent(envImg)}`)).status, 403);
+      } finally {
+        await srvMediaCfg.close();
+      }
+
+      // AGY_BOT_MEDIA_ROOTS overrides runtime-config.json mediaRoots
+      process.env.AGY_BOT_MEDIA_ROOTS = mediaEnvRoot;
+      const srvMediaEnv = await startServer({
+        port: 0,
+        standalonePort: 0,
+        dataDir: dirPort,
+        includeDefaultMediaRoots: false,
+        mockEngine: true,
+      });
+      try {
+        assert.equal((await fetch(`${srvMediaEnv.url}api/media?path=${encodeURIComponent(envImg)}`)).status, 200);
+        assert.equal((await fetch(`${srvMediaEnv.url}api/media?path=${encodeURIComponent(cfgImg)}`)).status, 403);
+      } finally {
+        await srvMediaEnv.close();
+      }
+
+      // opts.mediaRoots overrides both env and runtime-config.json
+      const srvMediaOpts = await startServer({
+        port: 0,
+        standalonePort: 0,
+        dataDir: dirPort,
+        mediaRoots: [mediaOptsRoot],
+        includeDefaultMediaRoots: false,
+        mockEngine: true,
+      });
+      try {
+        assert.equal((await fetch(`${srvMediaOpts.url}api/media?path=${encodeURIComponent(optsImg)}`)).status, 200);
+        assert.equal((await fetch(`${srvMediaOpts.url}api/media?path=${encodeURIComponent(envImg)}`)).status, 403);
+        assert.equal((await fetch(`${srvMediaOpts.url}api/media?path=${encodeURIComponent(cfgImg)}`)).status, 403);
+      } finally {
+        await srvMediaOpts.close();
+      }
+      // Passing an already-parsed loadRuntimeConfig() object directly to startServer({ runtimeConfig }) succeeds cleanly
+      delete process.env.AGY_BOT_MEDIA_ROOTS;
+      const preloadedCfg = loadRuntimeConfig(dirPort);
+      const srvPreloaded = await startServer({
+        port: 0,
+        standalonePort: 0,
+        dataDir: dirB,
+        runtimeConfig: preloadedCfg,
+        includeDefaultMediaRoots: false,
+        mockEngine: true,
+      });
+      try {
+        assert.equal((await fetch(`${srvPreloaded.url}api/media?path=${encodeURIComponent(cfgImg)}`)).status, 200);
+      } finally {
+        await srvPreloaded.close();
+      }
+
+      // Empty/whitespace env vars fall through to runtime-config.json for mediaRoots, allowedHosts, and standalonePort
+      process.env.AGY_BOT_MEDIA_ROOTS = '   ';
+      const srvMediaEmptyEnv = await startServer({
+        port: 0,
+        standalonePort: 0,
+        dataDir: dirPort,
+        includeDefaultMediaRoots: false,
+        mockEngine: true,
+      });
+      try {
+        assert.equal((await fetch(`${srvMediaEmptyEnv.url}api/media?path=${encodeURIComponent(cfgImg)}`)).status, 200);
+      } finally {
+        await srvMediaEmptyEnv.close();
+      }
+      delete process.env.AGY_BOT_MEDIA_ROOTS;
+    } finally {
+      await fs.rm(mediaCfgRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      await fs.rm(mediaEnvRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      await fs.rm(mediaOptsRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  } finally {
+    for (const [key, val] of Object.entries(prevEnv)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+    await fs.rm(dirA, { recursive: true, force: true });
+    await fs.rm(dirB, { recursive: true, force: true });
+    await fs.rm(dirBad, { recursive: true, force: true });
+    await fs.rm(dirPort, { recursive: true, force: true });
   }
 });
 

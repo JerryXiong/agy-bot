@@ -151,7 +151,15 @@
       <div id="scenario-bar" class="scenario-bar hidden"></div>
 
       <!-- Scrollable Message Stream -->
-      <div id="message-feed" class="message-feed"></div>
+      <div class="message-feed-wrap">
+        <div id="message-feed" class="message-feed"></div>
+        <button type="button" id="scroll-to-bottom-btn" class="scroll-to-bottom-btn hidden" aria-label="Jump to latest">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+            <path d="M8 3.2v9.1M4.2 8.8L8 12.6l3.8-3.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span id="scroll-to-bottom-label">Jump to latest</span>
+        </button>
+      </div>
 
       <!-- Interactive ACP Tool Permission Approval Dock -->
       <div id="permission-dock" class="permission-dock hidden" role="region" aria-label="Permission approval"></div>
