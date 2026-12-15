@@ -460,6 +460,7 @@ function isSessionDeadRpcError(err) {
 function classifyAcpError(err) {
   if (err?.acpErrorKind === 'conn_drop') return 'conn_drop';
   if (err?.acpErrorKind === 'closed') return 'closed';
+  if (err?.acpErrorKind === 'model_switch_failed') return 'model_switch_failed';
   if (isSessionDeadRpcError(err)) return 'session_dead';
   return 'other';
 }
@@ -581,6 +582,7 @@ export function createAcpClient(clientOpts = {}) {
   let hadPreviousChild = false;
   let lastExitReason = null;
   let lastExitAt = null;
+  let setModelUnsupported = false;
 
   const pendingRpcs = new Map();
   const sessions = new Map();
@@ -593,6 +595,7 @@ export function createAcpClient(clientOpts = {}) {
       entry = {
         loaded: false,
         model: null,
+        failedModel: null,
         mode: null,
         phase: 'idle',
         drainPromise: null,
@@ -624,6 +627,7 @@ export function createAcpClient(clientOpts = {}) {
     sessions.set(sessionId, {
       loaded: false,
       model: null,
+      failedModel: null,
       mode: null,
       phase: 'idle',
       drainPromise: null,
@@ -687,6 +691,7 @@ function rejectAllPending(err) {
       child = null;
       initPromise = null;
       stdoutBuf = '';
+      setModelUnsupported = false;
       sessions.clear();
       rejectAllPending(transportErr);
     }
@@ -999,7 +1004,7 @@ function rejectAllPending(err) {
     const isPoisoned = Boolean(existingEntry?.poisoned);
 
     if (existingId && !isPoisoned && existingEntry?.loaded) {
-      return existingId;
+      return { sessionId: existingId, reused: true };
     }
 
     if (existingId && !isPoisoned) {
@@ -1009,7 +1014,7 @@ function rejectAllPending(err) {
           signal
         );
         recordLoadedSession(existingId, resumed);
-        return existingId;
+        return { sessionId: existingId, reused: true };
       } catch (err) {
         if (signal?.aborted) {
           throw signal.reason || makeAbortError();
@@ -1025,7 +1030,7 @@ function rejectAllPending(err) {
               signal
             );
             recordLoadedSession(existingId, loaded);
-            return existingId;
+            return { sessionId: existingId, reused: true };
           } catch (loadErr) {
             if (signal?.aborted) {
               throw signal.reason || makeAbortError();
@@ -1069,17 +1074,21 @@ function rejectAllPending(err) {
       throw new Error('ACP session/new returned no sessionId');
     }
 
+    if (existingId && existingId !== sessionId && isPoisoned) {
+      sessions.delete(existingId);
+    }
     recordLoadedSession(sessionId, created);
-    return sessionId;
+    return { sessionId, reused: false };
   }
 
-  async function syncModelAndMode(sessionId, bot, signal) {
+  async function syncModelAndMode(sessionId, bot, signal, { reused = false } = {}) {
     const entry = getOrCreateSession(sessionId);
     const targetModel = mapAcpModelId(bot?.model);
-    if (targetModel && entry.model !== targetModel) {
+    if (targetModel && !setModelUnsupported && entry.model !== targetModel && entry.failedModel !== targetModel) {
       try {
         await raceWithSignal(sendRequest('session/set_model', { sessionId, modelId: targetModel }, 10000), signal);
         entry.model = targetModel;
+        entry.failedModel = null;
       } catch (err) {
         if (signal?.aborted) {
           throw signal.reason || makeAbortError();
@@ -1087,6 +1096,25 @@ function rejectAllPending(err) {
         const kind = classifyAcpError(err);
         if (kind === 'conn_drop' || kind === 'closed' || kind === 'session_dead') {
           throw err;
+        }
+        const isMethodUnsupported =
+          err?.code === -32601 || /method not found|not implemented|unsupported method/i.test(String(err?.message || ''));
+        if (isMethodUnsupported) {
+          setModelUnsupported = true;
+          console.warn(
+            `[agy-bot/acp] session/set_model is unsupported by ACP server (${err?.message || err}); skipping in-place model switches for this process.`
+          );
+        } else {
+          console.warn(
+            `[agy-bot/acp] session/set_model failed on ${reused ? 'warm' : 'fresh'} session ${sessionId} (target=${targetModel}, current=${entry.model || 'unknown'}): ${err?.message || err}`
+          );
+          if (reused) {
+            throw makeTransportError(
+              `ACP session/set_model failed on warm session for ${targetModel}: ${err?.message || err}`,
+              'model_switch_failed'
+            );
+          }
+          entry.failedModel = targetModel;
         }
       }
     }
@@ -1127,12 +1155,13 @@ function rejectAllPending(err) {
       }
 
       await raceWithSignal(ensureInitialized(), signal);
-      sessionId = await ensureSession({ bot, systemPrompt, history, cwd, signal });
+      const ensured = await ensureSession({ bot, systemPrompt, history, cwd, signal });
+      sessionId = ensured.sessionId;
       await raceWithSignal(drainSessionIfCancelling(sessionId), signal);
       if (signal?.aborted) {
         throw signal.reason || makeAbortError();
       }
-      await syncModelAndMode(sessionId, bot, signal);
+      await syncModelAndMode(sessionId, bot, signal, { reused: ensured.reused });
       if (signal?.aborted) {
         throw signal.reason || makeAbortError();
       }
@@ -1515,19 +1544,21 @@ function rejectAllPending(err) {
         const errKind = !signal?.aborted ? classifyAcpError(err) : 'other';
         if (errKind === 'session_dead') {
           evictSession(outcome.sessionId || preExistingId, { poisoned: false });
+        } else if (errKind === 'model_switch_failed') {
+          evictSession(outcome.sessionId || preExistingId, { poisoned: true });
         }
         const canRetry =
           attempt === 0 &&
           !signal?.aborted &&
           !outcome.hasSideEffects &&
-          (errKind === 'conn_drop' || errKind === 'session_dead');
+          (errKind === 'conn_drop' || errKind === 'session_dead' || errKind === 'model_switch_failed');
         if (canRetry) {
           continue;
         }
         const turnErr = cloneAcpError(err, String(err || 'ACP turn failed'));
         turnErr.partialProgress = outcome.partialProgress || {
           conversationId: outcome.sessionId || preExistingId || null,
-          sessionEvicted: errKind === 'session_dead',
+          sessionEvicted: errKind === 'session_dead' || errKind === 'model_switch_failed',
           completedToolCount: 0,
           totalToolCount: 0,
           lastTool: null,

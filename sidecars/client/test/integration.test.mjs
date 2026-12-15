@@ -941,7 +941,7 @@ test('db createDatabase handles legacy data dir without errors', async () => {
   }
 });
 
-test('Model switch auto-resets bound session, /reset clears thread, CC ingest updates Chief, and lang persists', async () => {
+test('Same-engine ACP model switch preserves bound session, engine/tone switch resets, /reset clears thread, CC ingest updates Chief, and lang persists', async () => {
   const dataDir = await createTempDir('agy-bot-session-');
   const srv = await startServer({ port: 0, standalonePort: 0, dataDir, mockEngine: true });
   const baseUrl = `http://127.0.0.1:${srv.port}`;
@@ -959,14 +959,23 @@ test('Model switch auto-resets bound session, /reset clears thread, CC ingest up
     const botId = createRes.body.entity.id;
     srv.db.updateBot(botId, { agyConversationId: 'bound-session-1' });
 
-    // Switching model must reset agyConversationId and flag sessionReset
+    // Switching model within the same ACP engine preserves warm agyConversationId (sessionReset: false)
     const patchRes = await apiJson(baseUrl, `/api/bots/${encodeURIComponent(botId)}`, {
       method: 'PATCH',
       body: JSON.stringify({ model: 'claude-sonnet-5-5-high' }),
     });
     assert.equal(patchRes.status, 200);
-    assert.equal(patchRes.body.sessionReset, true);
-    assert.equal(patchRes.body.entity.agyConversationId, null);
+    assert.equal(patchRes.body.sessionReset, false);
+    assert.equal(patchRes.body.entity.agyConversationId, 'bound-session-1');
+
+    // Switching engine, role, or sandbox still resets agyConversationId and flags sessionReset: true
+    const engineSwitchRes = await apiJson(baseUrl, `/api/bots/${encodeURIComponent(botId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ engine: 'local', model: 'qwen3-coder-next' }),
+    });
+    assert.equal(engineSwitchRes.status, 200);
+    assert.equal(engineSwitchRes.body.sessionReset, true);
+    assert.equal(engineSwitchRes.body.entity.agyConversationId, null);
 
     // Chief must stay locked to ACP cloud engine, and tone changes reset bound ACP session
     srv.db.updateBot('chief', { agyConversationId: 'chief-session-1' });

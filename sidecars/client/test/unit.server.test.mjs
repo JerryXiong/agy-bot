@@ -4468,3 +4468,302 @@ test('startServer honors <dataDir>/runtime-config.json precedence, fails closed 
     await fs.rm(dirPort, { recursive: true, force: true });
   }
 });
+
+test('PATCH /api/bots/:id preserves warm ACP agyConversationId on same-engine model switches and resets on engine/role/tone/sandbox changes', async () => {
+  const dir = await createTempDir('agy-bot-patch-model-');
+  const srv = await startServer({ port: 0, standalonePort: 0, dataDir: dir, mockEngine: true });
+  try {
+    const createRes = await fetch(`${srv.url}api/bots`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Switcher', role: 'Analyst', engine: 'acp', model: 'gemini-4-neon-high' }),
+    });
+    assert.equal(createRes.status, 201);
+    const botId = (await createRes.json()).entity.id;
+    srv.db.updateBot(botId, { agyConversationId: 'warm-conv-1' });
+
+    // 1. Same-engine ACP model-only switch preserves agyConversationId (sessionReset: false)
+    const r1 = await fetch(`${srv.url}api/bots/${encodeURIComponent(botId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'claude-sonnet-5-5-high' }),
+    });
+    assert.equal(r1.status, 200);
+    const d1 = await r1.json();
+    assert.equal(d1.sessionReset, false);
+    assert.equal(d1.entity.agyConversationId, 'warm-conv-1');
+    assert.equal(d1.entity.model, 'claude-sonnet-5-5-high');
+
+    // 2. Explicit same-engine alias ('antigravity' -> 'acp') + model change also preserves warm session
+    const r2 = await fetch(`${srv.url}api/bots/${encodeURIComponent(botId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ engine: 'antigravity', model: 'gemini-4-hydrogen-high' }),
+    });
+    assert.equal(r2.status, 200);
+    const d2 = await r2.json();
+    assert.equal(d2.sessionReset, false);
+    assert.equal(d2.entity.agyConversationId, 'warm-conv-1');
+
+    // 3. Model + tone change resets session
+    const r3 = await fetch(`${srv.url}api/bots/${encodeURIComponent(botId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'gemini-4-neon-high', tone: 'Be terse.' }),
+    });
+    assert.equal(r3.status, 200);
+    const d3 = await r3.json();
+    assert.equal(d3.sessionReset, true);
+    assert.equal(d3.entity.agyConversationId, null);
+
+    // 4. Role, sandbox, and engine changes still reset bound session
+    for (const patchBody of [
+      { role: 'Principal Reviewer' },
+      { sandbox: true },
+      { engine: 'local', model: 'qwen3-coder-next' },
+    ]) {
+      srv.db.updateBot(botId, { engine: 'acp', agyConversationId: 'warm-conv-2', sandbox: 0 });
+      const res = await fetch(`${srv.url}api/bots/${encodeURIComponent(botId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patchBody),
+      });
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.sessionReset, true, `Expected sessionReset=true for ${JSON.stringify(patchBody)}`);
+      assert.equal(data.entity.agyConversationId, null);
+    }
+
+    // 5. Local-to-local model switch with stale agyConversationId still resets
+    srv.db.updateBot(botId, { engine: 'local', model: 'qwen3-coder-next', agyConversationId: 'stale-conv' });
+    const rLocal = await fetch(`${srv.url}api/bots/${encodeURIComponent(botId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'llama-4-local' }),
+    });
+    assert.equal(rLocal.status, 200);
+    const dLocal = await rLocal.json();
+    assert.equal(dLocal.sessionReset, true);
+    assert.equal(dLocal.entity.agyConversationId, null);
+  } finally {
+    await srv.close();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('engine-acp.mjs switches models in-place on warm sessions via session/set_model and falls back to fresh session rebuild on set_model error', async () => {
+  const dir = await createTempDir('agy-bot-acp-set-model-');
+  const scriptPath = path.join(dir, 'mock-acp-set-model.mjs');
+  const logPath = path.join(dir, 'rpc-log.jsonl');
+  await fs.writeFile(
+    scriptPath,
+    `
+import fs from 'node:fs';
+import readline from 'node:readline';
+
+const logFile = ${JSON.stringify(logPath)};
+let sessionSeq = 0;
+const sessionModels = new Map();
+
+function send(obj) {
+  process.stdout.write(JSON.stringify(obj) + '\\n');
+}
+
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  fs.appendFileSync(logFile, JSON.stringify({ method: msg.method, params: msg.params }) + '\\n');
+
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+    return;
+  }
+  if (msg.method === 'session/new') {
+    sessionSeq += 1;
+    const sid = 'sess-' + sessionSeq;
+    sessionModels.set(sid, 'model-default');
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: sid,
+        models: { currentModelId: 'model-default', availableModels: [] },
+        modes: { currentModeId: 'auto' },
+      },
+    });
+    return;
+  }
+  if (msg.method === 'session/set_model') {
+    const { sessionId, modelId } = msg.params || {};
+    // Simulate warm-session state mismatch error ONLY on sess-1 when switching to model-rebuild
+    if (sessionId === 'sess-1' && modelId === 'model-rebuild') {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Cannot switch to model-rebuild on warm session' } });
+      return;
+    }
+    // Simulate permanently unsupported model on any session
+    if (modelId === 'model-unsupported-everywhere') {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Unsupported model everywhere' } });
+      return;
+    }
+    sessionModels.set(sessionId, modelId);
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === 'session/set_mode') {
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    return;
+  }
+  if (msg.method === 'session/prompt') {
+    const sid = msg.params?.sessionId;
+    const activeModel = sessionModels.get(sid) || 'unknown';
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: sid,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: sid + ':' + activeModel } },
+      },
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+    'utf8'
+  );
+
+  const client = createAcpClient({
+    bin: process.execPath,
+    args: [scriptPath],
+    env: process.env,
+  });
+
+  try {
+    // 1. Initial turn creates sess-1 and sets model-a
+    const t1 = await client.runTurn({
+      bot: { id: 'b1', model: 'model-a', agyConversationId: null },
+      systemPrompt: 'sys',
+      history: [],
+      userPrompt: 'hello 1',
+      cwd: dir,
+    });
+    assert.equal(t1.conversationId, 'sess-1');
+    assert.equal(t1.text, 'sess-1:model-a');
+
+    // 2. Same-engine model switch to model-b reuses warm sess-1 via in-place session/set_model (zero session/new!)
+    const t2 = await client.runTurn({
+      bot: { id: 'b1', model: 'model-b', agyConversationId: 'sess-1' },
+      systemPrompt: 'sys',
+      history: [{ role: 'user', content: 'hello 1' }, { role: 'bot', content: t1.text }],
+      userPrompt: 'hello 2',
+      cwd: dir,
+    });
+    assert.equal(t2.conversationId, 'sess-1');
+    assert.equal(t2.text, 'sess-1:model-b');
+    assert.equal(t2.model, 'model-b');
+
+    // 3. Warm session set_model failure triggers poison + fresh session/new (sess-2) rebuild with recovery prompt
+    const t3 = await client.runTurn({
+      bot: { id: 'b1', model: 'model-rebuild', agyConversationId: 'sess-1' },
+      systemPrompt: 'sys',
+      history: [{ role: 'user', content: 'remember-42' }],
+      userPrompt: 'hello 3',
+      cwd: dir,
+    });
+    assert.equal(t3.conversationId, 'sess-2');
+    assert.equal(t3.text, 'sess-2:model-rebuild');
+    assert.equal(t3.model, 'model-rebuild');
+
+    // 4. Permanently unsupported model on warm sess-2 tries rebuild (sess-3), logs warning, and does not falsely claim unsupported model
+    const t4 = await client.runTurn({
+      bot: { id: 'b1', model: 'model-unsupported-everywhere', agyConversationId: 'sess-2' },
+      systemPrompt: 'sys',
+      history: [],
+      userPrompt: 'hello 4',
+      cwd: dir,
+    });
+    assert.equal(t4.conversationId, 'sess-3');
+    assert.equal(t4.text, 'sess-3:model-default');
+    assert.equal(t4.model, 'model-default');
+
+    // 5. Subsequent turn with the same permanently rejected model reuses sess-3 without infinite rebuild loop
+    const t5 = await client.runTurn({
+      bot: { id: 'b1', model: 'model-unsupported-everywhere', agyConversationId: 'sess-3' },
+      systemPrompt: 'sys',
+      history: [],
+      userPrompt: 'hello 5',
+      cwd: dir,
+    });
+    assert.equal(t5.conversationId, 'sess-3');
+    assert.equal(t5.text, 'sess-3:model-default');
+
+    // 6. Switching to a valid model clears failedModel and succeeds in-place on sess-3
+    const t6 = await client.runTurn({
+      bot: { id: 'b1', model: 'model-a', agyConversationId: 'sess-3' },
+      systemPrompt: 'sys',
+      history: [],
+      userPrompt: 'hello 6',
+      cwd: dir,
+    });
+    assert.equal(t6.conversationId, 'sess-3');
+    assert.equal(t6.text, 'sess-3:model-a');
+    assert.equal(t6.model, 'model-a');
+
+    // Verify RPC call sequence: exactly 3 session/new calls (sess-1, rebuild sess-2, rebuild sess-3), ZERO session/resume on poisoned rebuilds
+    const rpcLines = (await fs.readFile(logPath, 'utf8')).trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    const newCalls = rpcLines.filter((r) => r.method === 'session/new');
+    assert.equal(newCalls.length, 3);
+    assert.match(newCalls[1].params?._meta?.antigravity?.systemPrompt?.append || '', /remember-42/);
+    assert.equal(rpcLines.filter((r) => r.method === 'session/resume').length, 0);
+
+    // 7. Older ACP backend returning -32601 (Method not found) for session/set_model must NEVER rebuild warm sessions
+    const legacyScript = path.join(dir, 'mock-acp-no-set-model.mjs');
+    const legacyLog = path.join(dir, 'legacy-rpc.jsonl');
+    await fs.writeFile(
+      legacyScript,
+      `
+import fs from 'node:fs';
+import readline from 'node:readline';
+const logFile = ${JSON.stringify(legacyLog)};
+let seq = 0;
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  fs.appendFileSync(logFile, msg.method + '\\n');
+  if (msg.method === 'initialize') return send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+  if (msg.method === 'session/new') {
+    seq += 1;
+    return send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'legacy-' + seq } });
+  }
+  if (msg.method === 'session/set_model') {
+    return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
+  }
+  if (msg.method === 'session/set_mode') return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  if (msg.method === 'session/prompt') {
+    const sid = msg.params?.sessionId;
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok:' + sid } } } });
+    return send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+      'utf8'
+    );
+    const legacyClient = createAcpClient({ bin: process.execPath, args: [legacyScript], env: process.env });
+    try {
+      const l1 = await legacyClient.runTurn({ bot: { id: 'legacy', model: 'model-a' }, userPrompt: 'u1', cwd: dir });
+      const l2 = await legacyClient.runTurn({ bot: { id: 'legacy', model: 'model-b', agyConversationId: l1.conversationId }, userPrompt: 'u2', cwd: dir });
+      assert.equal(l1.conversationId, 'legacy-1');
+      assert.equal(l2.conversationId, 'legacy-1');
+      const methods = (await fs.readFile(legacyLog, 'utf8')).trim().split(/\r?\n/);
+      assert.equal(methods.filter((m) => m === 'session/new').length, 1);
+      assert.equal(methods.filter((m) => m === 'session/set_model').length, 1);
+    } finally {
+      await legacyClient.close();
+    }
+  } finally {
+    await client.close();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
