@@ -895,15 +895,57 @@ a {
 }
 
 /* Message Feed */
+.message-feed-wrap {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
 .message-feed {
   flex: 1;
   min-height: 0;
+  position: relative;
   overflow-y: auto;
   overflow-x: hidden;
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.scroll-to-bottom-btn {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: var(--shadow-toast);
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.scroll-to-bottom-btn:hover {
+  background: var(--bg-sidebar-hover);
+  border-color: var(--accent-border);
+  transform: translateY(-1px);
+}
+
+.scroll-to-bottom-btn.has-unread {
+  border-color: var(--accent-border);
+  background: var(--bg-active);
+  color: var(--text-on-active);
 }
 
 .date-divider {

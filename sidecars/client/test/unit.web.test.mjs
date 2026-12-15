@@ -132,6 +132,8 @@ test('web/index.html, web/app.js, and web/styles.css share consistent IDs and CS
     'pairing-device-row',
     'qr-lightbox-card',
     'auth-gate-overlay',
+    'message-feed-wrap',
+    'scroll-to-bottom-btn',
   ];
   for (const cls of requiredClasses) {
     assert.ok(cssClasses.has(cls), `Required CSS class .${cls} missing from styles.css`);

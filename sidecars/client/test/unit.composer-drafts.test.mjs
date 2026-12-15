@@ -175,6 +175,7 @@ async function createComposerHarness({ apiImpl, initialSessionStorage = null } =
       authLocked: false,
       serverInstanceId: null,
       draftsByThread: new Map(),
+      scrollStateByThread: new Map(),
       sendingThreads: new Map(),
       uploadingThreads: new Map(),
     },
@@ -240,6 +241,7 @@ async function createComposerHarness({ apiImpl, initialSessionStorage = null } =
     renderMessageFeed: () => {
       sandbox.messageFeedRenderCount = (sandbox.messageFeedRenderCount || 0) + 1;
     },
+    saveThreadScrollState: () => {},
     renderPermissionDock: () => {},
     renderRunStatusBanner: () => {},
     renderInspector: () => {},

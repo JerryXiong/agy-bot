@@ -332,6 +332,8 @@
       authGateSubmit: 'Unlock',
       authGateUnlocking: 'Unlocking...',
       authGateUnlockedToast: 'Unlocked Agy Bot',
+      scrollToBottom: 'Jump to latest',
+      scrollNewMessages: '{n} new',
     },
 
     zh: {
@@ -657,6 +659,8 @@
       authGateSubmit: '解锁进入',
       authGateUnlocking: '验证中...',
       authGateUnlockedToast: '已解锁 Agy Bot',
+      scrollToBottom: '回到底部',
+      scrollNewMessages: '{n} 条新消息',
     },
   };
 

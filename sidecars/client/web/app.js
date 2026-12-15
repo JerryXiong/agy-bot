@@ -161,6 +161,9 @@
       createdTokenOnce: null,
     },
     threadPagination: Object.create(null),
+    scrollStateByThread: new Map(),
+    renderedFeedThreadId: null,
+    renderedFeedMsgCount: 0,
     serverInstanceId: null,
     lastSseEventId: null,
   };
@@ -177,6 +180,11 @@
   let lastSoundAt = 0;
   let freshReplyCleanupTimer = null;
   let pairingQrTimer = null;
+  let isRestoringFeedScroll = false;
+  let restoreScrollSeq = 0;
+  let restoreScrollTimer = null;
+  let needsFeedScrollRestoreOnVisible = false;
+  let lastFeedClientHeight = 0;
   const WEB_PAGE_SIZE = 50;
 
   const SIDECAR_TOKEN = new URLSearchParams(window.location.search).get('token') || '';
@@ -230,6 +238,8 @@
   const inspectorDrawerTitle = document.getElementById('inspector-drawer-title');
   const scenarioBarEl = document.getElementById('scenario-bar');
   const messageFeedEl = document.getElementById('message-feed');
+  const scrollToBottomBtn = document.getElementById('scroll-to-bottom-btn');
+  const scrollToBottomLabelEl = document.getElementById('scroll-to-bottom-label');
   const permissionDockEl = document.getElementById('permission-dock');
 
   const runStatusBannerEl = document.getElementById('run-status-banner');
@@ -1265,7 +1275,222 @@
   }
 
   function isNearBottom(el, threshold = 80) {
+    if (!el) return true;
     return el.scrollHeight - el.scrollTop - el.clientHeight < threshold;
+  }
+
+  function getMessageDomKey(msg, index) {
+    if (msg && msg.id != null && String(msg.id).trim() !== '') {
+      return `id:${String(msg.id)}`;
+    }
+    if (msg && msg.seq != null) {
+      return `seq:${String(msg.seq)}`;
+    }
+    return `idx:${index}`;
+  }
+
+  function getThreadScrollState(threadId) {
+    const saved = threadId ? state.scrollStateByThread.get(threadId) : null;
+    if (saved) return saved;
+    return { atBottom: true, scrollTop: 0, anchorMsgId: null, anchorOffset: 0, unseenBelowCount: 0 };
+  }
+
+  function beginFeedScrollSuppression() {
+    restoreScrollSeq += 1;
+    isRestoringFeedScroll = true;
+    if (restoreScrollTimer) {
+      clearTimeout(restoreScrollTimer);
+      restoreScrollTimer = null;
+    }
+    return restoreScrollSeq;
+  }
+
+  function endFeedScrollSuppression(seq) {
+    const release = () => {
+      if (seq !== restoreScrollSeq) return;
+      isRestoringFeedScroll = false;
+      if (restoreScrollTimer) {
+        clearTimeout(restoreScrollTimer);
+        restoreScrollTimer = null;
+      }
+    };
+    const isHidden = typeof document !== 'undefined' && Boolean(document.hidden);
+    if (typeof requestAnimationFrame === 'function' && !isHidden) {
+      requestAnimationFrame(release);
+      restoreScrollTimer = setTimeout(release, 60);
+    } else {
+      restoreScrollTimer = setTimeout(release, 0);
+    }
+  }
+
+  function captureVisibleAnchor(el) {
+    if (!el || !el.children || !el.children.length) {
+      return { anchorMsgId: null, anchorOffset: 0 };
+    }
+    const topEdge = el.scrollTop;
+    for (let i = 0; i < el.children.length; i += 1) {
+      const child = el.children[i];
+      const msgKey = child && typeof child.getAttribute === 'function' ? child.getAttribute('data-msg-id') : null;
+      if (!msgKey) continue;
+      const childTop = Number(child.offsetTop) || 0;
+      const childHeight = Number(child.offsetHeight) || 0;
+      if (childTop + childHeight > topEdge + 1) {
+        return {
+          anchorMsgId: msgKey,
+          anchorOffset: topEdge - childTop,
+        };
+      }
+    }
+    return { anchorMsgId: null, anchorOffset: 0 };
+  }
+
+  function saveThreadScrollState(threadId = state.activeId) {
+    if (!threadId || !messageFeedEl) return;
+    if (needsFeedScrollRestoreOnVisible) return;
+    if (state.renderedFeedThreadId !== threadId) return;
+    if (state.renderedFeedMsgCount <= 0) return;
+    if ((Number(messageFeedEl.clientHeight) || 0) <= 0) return;
+    if (!getThreadMessages(threadId).length) return;
+
+    const prev = state.scrollStateByThread.get(threadId);
+    const atBottom = isNearBottom(messageFeedEl);
+    if (atBottom) {
+      state.scrollStateByThread.set(threadId, {
+        atBottom: true,
+        scrollTop: messageFeedEl.scrollTop,
+        anchorMsgId: null,
+        anchorOffset: 0,
+        unseenBelowCount: 0,
+      });
+      return;
+    }
+
+    const { anchorMsgId, anchorOffset } = captureVisibleAnchor(messageFeedEl);
+    state.scrollStateByThread.set(threadId, {
+      atBottom: false,
+      scrollTop: messageFeedEl.scrollTop,
+      anchorMsgId,
+      anchorOffset,
+      unseenBelowCount: Number(prev?.unseenBelowCount || 0),
+    });
+  }
+
+  function shouldFollowFeedBottom(threadId = state.activeId) {
+    if (!threadId) return true;
+    const saved = state.scrollStateByThread.get(threadId);
+    if (
+      !needsFeedScrollRestoreOnVisible &&
+      state.renderedFeedThreadId === threadId &&
+      messageFeedEl &&
+      (Number(messageFeedEl.clientHeight) || 0) > 0
+    ) {
+      if (!isNearBottom(messageFeedEl)) return false;
+    }
+    return saved ? saved.atBottom !== false : true;
+  }
+
+  function updateScrollToBottomButton(threadId = state.activeId) {
+    if (!scrollToBottomBtn) return;
+    if (
+      !threadId ||
+      state.renderedFeedThreadId !== threadId ||
+      !getThreadMessages(threadId).length ||
+      !messageFeedEl
+    ) {
+      scrollToBottomBtn.classList.add('hidden');
+      scrollToBottomBtn.classList.remove('has-unread');
+      return;
+    }
+    const saved = getThreadScrollState(threadId);
+    const scrollable = (Number(messageFeedEl.scrollHeight) || 0) > (Number(messageFeedEl.clientHeight) || 0) + 20;
+    const shouldShow = saved.atBottom === false && scrollable;
+    scrollToBottomBtn.classList.toggle('hidden', !shouldShow);
+    const unseen = Math.max(0, Number(saved.unseenBelowCount || 0));
+    const label = unseen > 0 ? t('scrollNewMessages', { n: unseen }) : t('scrollToBottom');
+    scrollToBottomBtn.classList.toggle('has-unread', unseen > 0);
+    scrollToBottomBtn.setAttribute('aria-label', label);
+    scrollToBottomBtn.title = label;
+    if (scrollToBottomLabelEl) {
+      scrollToBottomLabelEl.textContent = label;
+    }
+  }
+
+  function restoreThreadScrollPosition(threadId, { forceBottom = false } = {}) {
+    if (!messageFeedEl || !threadId) return;
+    const saved = getThreadScrollState(threadId);
+    const goBottom = Boolean(forceBottom || !state.scrollStateByThread.has(threadId) || saved.atBottom);
+
+    if ((Number(messageFeedEl.clientHeight) || 0) <= 0) {
+      needsFeedScrollRestoreOnVisible = true;
+      if (forceBottom) {
+        state.scrollStateByThread.set(threadId, {
+          atBottom: true,
+          scrollTop: 0,
+          anchorMsgId: null,
+          anchorOffset: 0,
+          unseenBelowCount: 0,
+        });
+      }
+      if (scrollToBottomBtn) {
+        scrollToBottomBtn.classList.add('hidden');
+        scrollToBottomBtn.classList.remove('has-unread');
+      }
+      return;
+    }
+    needsFeedScrollRestoreOnVisible = false;
+
+    const seq = beginFeedScrollSuppression();
+    try {
+      if (goBottom) {
+        messageFeedEl.scrollTop = messageFeedEl.scrollHeight;
+        state.scrollStateByThread.set(threadId, {
+          atBottom: true,
+          scrollTop: messageFeedEl.scrollTop,
+          anchorMsgId: null,
+          anchorOffset: 0,
+          unseenBelowCount: 0,
+        });
+      } else {
+        const maxTop = Math.max(0, (Number(messageFeedEl.scrollHeight) || 0) - (Number(messageFeedEl.clientHeight) || 0));
+        let targetTop = Number(saved.scrollTop) || 0;
+        if (saved.anchorMsgId && messageFeedEl.children && messageFeedEl.children.length) {
+          for (let i = 0; i < messageFeedEl.children.length; i += 1) {
+            const child = messageFeedEl.children[i];
+            if (child && typeof child.getAttribute === 'function' && child.getAttribute('data-msg-id') === saved.anchorMsgId) {
+              targetTop = (Number(child.offsetTop) || 0) + (Number(saved.anchorOffset) || 0);
+              break;
+            }
+          }
+        }
+        const clampedTop = Math.max(0, Math.min(maxTop, targetTop));
+        messageFeedEl.scrollTop = clampedTop;
+        if (isNearBottom(messageFeedEl)) {
+          state.scrollStateByThread.set(threadId, {
+            atBottom: true,
+            scrollTop: messageFeedEl.scrollTop,
+            anchorMsgId: null,
+            anchorOffset: 0,
+            unseenBelowCount: 0,
+          });
+        } else {
+          state.scrollStateByThread.set(threadId, {
+            atBottom: false,
+            scrollTop: clampedTop,
+            anchorMsgId: saved.anchorMsgId || null,
+            anchorOffset: Number(saved.anchorOffset) || 0,
+            unseenBelowCount: Math.max(0, Number(saved.unseenBelowCount || 0)),
+          });
+        }
+      }
+    } finally {
+      endFeedScrollSuppression(seq);
+    }
+    updateScrollToBottomButton(threadId);
+  }
+
+  function scrollActiveFeedToBottom() {
+    if (!state.activeId) return;
+    restoreThreadScrollPosition(state.activeId, { forceBottom: true });
   }
 
   function buildBotAvatarInnerHtml(entity) {
@@ -1448,6 +1673,7 @@
     }
     mentionTriggerBtn.title = t('mentionTitle');
     sendMsgBtn.title = t('sendTitle');
+    updateScrollToBottomButton(state.activeId);
 
     // Create modal static labels
     if (createModalTitleEl) createModalTitleEl.textContent = t('createModalTitle');
@@ -1736,17 +1962,25 @@
     `;
   }
 
-  function renderLiveThinkingCard() {
+  function renderLiveThinkingCard({ deferScroll = false } = {}) {
     const entity = getActiveEntity();
     const activeRun = entity ? getActiveRunForThread(entity.id) : null;
     const existingRow = document.getElementById('live-thinking-row');
 
     if (!activeRun || !entity) {
-      if (existingRow) existingRow.remove();
+      if (existingRow) {
+        existingRow.remove();
+        if (!deferScroll && entity && state.renderedFeedThreadId === entity.id) {
+          if ((Number(messageFeedEl?.clientHeight) || 0) > 0 && isNearBottom(messageFeedEl)) {
+            saveThreadScrollState(entity.id);
+          }
+          updateScrollToBottomButton(entity.id);
+        }
+      }
       return;
     }
 
-    const shouldScroll = isNearBottom(messageFeedEl);
+    const shouldScroll = !deferScroll && shouldFollowFeedBottom(entity.id);
     const key = `live:${activeRun.runId}`;
     const isOpen = state.traceOpenOverrides.has(key) ? state.traceOpenOverrides.get(key) : true;
 
@@ -1824,8 +2058,12 @@
       nextBody.scrollTop = wasAtBottom ? nextBody.scrollHeight : prevScrollTop;
     }
 
-    if (shouldScroll) {
-      messageFeedEl.scrollTop = messageFeedEl.scrollHeight;
+    if (!deferScroll) {
+      if (shouldScroll) {
+        restoreThreadScrollPosition(entity.id, { forceBottom: true });
+      } else {
+        updateScrollToBottomButton(entity.id);
+      }
     }
   }
 
@@ -2238,6 +2476,7 @@
     const changed = prevId !== id;
     if (changed && prevId) {
       saveActiveComposerDraft(prevId);
+      saveThreadScrollState(prevId);
     }
     state.activeId = id;
     try {
@@ -2267,7 +2506,7 @@
     updateGlobalUnreadIndicators();
     renderChatHeader();
     renderScenarioBar();
-    renderMessageFeed(true);
+    renderMessageFeed(false);
     renderPermissionDock();
     renderRunStatusBanner();
     if (state.inspectorOpen) renderInspector();
@@ -2288,7 +2527,7 @@
         };
         state.loadedThreads.add(id);
         if (state.activeId === id) {
-          renderMessageFeed(true);
+          renderMessageFeed(false);
         }
       } catch (err) {
         showToast(t('loadHistoryFailed', { msg: err.message }));
@@ -2305,8 +2544,6 @@
       btn.disabled = true;
       btn.textContent = t('loadingOlderMessages');
     }
-    const prevScrollHeight = messageFeedEl.scrollHeight;
-    const prevScrollTop = messageFeedEl.scrollTop;
     try {
       const res = await apiFetch(
         `/api/threads/${encodeURIComponent(threadId)}/messages?before=${encodeURIComponent(page.oldestCursor)}&limit=${WEB_PAGE_SIZE}`
@@ -2326,9 +2563,25 @@
       }
       page.loading = false;
       if (state.activeId === threadId) {
-        renderMessageFeed(false);
-        const delta = messageFeedEl.scrollHeight - prevScrollHeight;
-        messageFeedEl.scrollTop = Math.max(0, prevScrollTop + delta);
+        if (
+          toPrepend.length > 0 &&
+          state.renderedFeedThreadId === threadId &&
+          !needsFeedScrollRestoreOnVisible &&
+          (Number(messageFeedEl?.clientHeight) || 0) > 0
+        ) {
+          const { anchorMsgId, anchorOffset } = captureVisibleAnchor(messageFeedEl);
+          const prevSaved = state.scrollStateByThread.get(threadId);
+          state.scrollStateByThread.set(threadId, {
+            atBottom: false,
+            scrollTop: messageFeedEl.scrollTop,
+            anchorMsgId,
+            anchorOffset,
+            unseenBelowCount: Math.max(0, Number(prevSaved?.unseenBelowCount || 0)),
+          });
+          renderMessageFeed(false, { skipPreSave: true });
+        } else {
+          renderMessageFeed(false);
+        }
       }
     } catch (err) {
       page.loading = false;
@@ -2576,6 +2829,7 @@
     state.entities = state.entities.filter((x) => x.id !== botId);
     delete state.messagesByThread[botId];
     state.loadedThreads.delete(botId);
+    state.scrollStateByThread.delete(botId);
     if (state.draftsByThread.delete(botId)) {
       persistTextDrafts();
     }
@@ -2593,7 +2847,7 @@
       restoreActiveComposerDraft(state.activeId);
       renderChatHeader();
       renderScenarioBar();
-      renderMessageFeed(true);
+      renderMessageFeed(false);
       renderRunStatusBanner();
     } else {
       renderChatHeader();
@@ -3110,22 +3364,36 @@
   }
 
   // --- Message Feed Rendering ---
-  function renderMessageFeed(forceScrollBottom = false) {
+  function renderMessageFeed(forceScrollBottom = false, { skipPreSave = false } = {}) {
     const entity = getActiveEntity();
-    const shouldScroll = forceScrollBottom || isNearBottom(messageFeedEl);
+    if (entity && !forceScrollBottom && !skipPreSave && state.renderedFeedThreadId === entity.id) {
+      saveThreadScrollState(entity.id);
+    }
 
-    messageFeedEl.innerHTML = `<div class="date-divider">${escapeHtml(formatTodayDivider())}</div>`;
+    const clearSeq = beginFeedScrollSuppression();
+    try {
+      messageFeedEl.innerHTML = `<div class="date-divider">${escapeHtml(formatTodayDivider())}</div>`;
+    } finally {
+      endFeedScrollSuppression(clearSeq);
+    }
 
     if (!entity) {
+      state.renderedFeedThreadId = null;
+      state.renderedFeedMsgCount = 0;
       messageFeedEl.innerHTML += `<div class="empty-feed-hint">${escapeHtml(t('backendConnecting'))}</div>`;
+      updateScrollToBottomButton(null);
       return;
     }
 
+    state.renderedFeedThreadId = entity.id;
     const messages = getThreadMessages(entity.id);
     if (!messages.length) {
+      state.renderedFeedMsgCount = 0;
       messageFeedEl.innerHTML += `<div class="empty-feed-hint">${escapeHtml(t('emptyFeedHint', { name: getDisplayName(entity) }))}</div>`;
+      updateScrollToBottomButton(entity.id);
       return;
     }
+    state.renderedFeedMsgCount = messages.length;
 
     const pageState = state.threadPagination[entity.id];
     if (pageState && pageState.hasMoreBefore && pageState.oldestCursor) {
@@ -3142,8 +3410,9 @@
       messageFeedEl.appendChild(olderWrap);
     }
 
-    messages.forEach((msg) => {
+    messages.forEach((msg, msgIndex) => {
       const meta = parseMeta(msg.meta);
+      const domMsgKey = getMessageDomKey(msg, msgIndex);
 
       if (msg.type === 'routing_trace') {
         const steps = Array.isArray(meta.steps)
@@ -3162,6 +3431,7 @@
 
         const traceBox = document.createElement('div');
         traceBox.className = 'routing-trace-box';
+        traceBox.setAttribute('data-msg-id', domMsgKey);
         traceBox.innerHTML = `
           <button type="button" class="routing-trace-head" aria-expanded="${String(isOpen)}">
             <span class="routing-trace-status">
@@ -3197,6 +3467,7 @@
 
       const row = document.createElement('div');
       row.className = `msg-row ${msg.role === 'user' ? 'out' : 'in'}`;
+      row.setAttribute('data-msg-id', domMsgKey);
 
       const sender = msg.senderId ? getEntity(msg.senderId) || entity : entity;
       const showMiniAvatar = msg.role !== 'user' && (entity.kind === 'group' || entity.kind === 'chief');
@@ -3343,6 +3614,14 @@
       row.innerHTML = html;
 
       row.querySelectorAll('.msg-image-card img').forEach((imgEl) => {
+        imgEl.addEventListener('load', () => {
+          if (state.activeId !== entity.id || state.renderedFeedThreadId !== entity.id) return;
+          if (getThreadScrollState(entity.id).atBottom !== false) {
+            restoreThreadScrollPosition(entity.id, { forceBottom: true });
+          } else {
+            updateScrollToBottomButton(entity.id);
+          }
+        });
         imgEl.addEventListener('error', () => {
           const card = imgEl.closest('.msg-image-card');
           if (!card || card.querySelector('.msg-image-fallback')) return;
@@ -3401,11 +3680,8 @@
       messageFeedEl.appendChild(row);
     });
 
-    renderLiveThinkingCard();
-
-    if (shouldScroll) {
-      messageFeedEl.scrollTop = messageFeedEl.scrollHeight;
-    }
+    renderLiveThinkingCard({ deferScroll: true });
+    restoreThreadScrollPosition(entity.id, { forceBottom: forceScrollBottom });
   }
 
   let activeLightboxPath = '';
@@ -3489,10 +3765,57 @@
     showToast(t('copiedPath', { path: copyPath }));
   });
 
+  messageFeedEl.addEventListener(
+    'scroll',
+    () => {
+      if (isRestoringFeedScroll || !state.activeId) return;
+      saveThreadScrollState(state.activeId);
+      updateScrollToBottomButton(state.activeId);
+    },
+    { passive: true }
+  );
+
+  if (scrollToBottomBtn) {
+    scrollToBottomBtn.addEventListener('click', () => {
+      scrollActiveFeedToBottom();
+    });
+  }
+
+  if (typeof ResizeObserver === 'function' && messageFeedEl) {
+    const feedResizeObserver = new ResizeObserver(() => {
+      const nextHeight = Number(messageFeedEl.clientHeight) || 0;
+      const prevHeight = lastFeedClientHeight;
+      lastFeedClientHeight = nextHeight;
+      if (nextHeight <= 0) {
+        if (state.renderedFeedThreadId) {
+          needsFeedScrollRestoreOnVisible = true;
+        }
+        return;
+      }
+      if (!state.activeId || state.renderedFeedThreadId !== state.activeId) return;
+      if (prevHeight <= 0 || needsFeedScrollRestoreOnVisible) {
+        restoreThreadScrollPosition(state.activeId);
+        return;
+      }
+      if (nextHeight !== prevHeight) {
+        if (getThreadScrollState(state.activeId).atBottom !== false) {
+          restoreThreadScrollPosition(state.activeId, { forceBottom: true });
+        } else {
+          if (isNearBottom(messageFeedEl)) {
+            saveThreadScrollState(state.activeId);
+          }
+          updateScrollToBottomButton(state.activeId);
+        }
+      }
+    });
+    feedResizeObserver.observe(messageFeedEl);
+  }
+
   function applyThreadCleared(threadId, entityPayload) {
     if (!threadId) return;
     state.messagesByThread[threadId] = [];
     state.threadPagination[threadId] = { hasMoreBefore: false, oldestCursor: null, loading: false };
+    state.scrollStateByThread.delete(threadId);
     if (entityPayload) {
       upsertEntity(entityPayload);
     }
@@ -3777,7 +4100,7 @@
       if (res && res.userMessage) {
         upsertMessage(targetThreadId, res.userMessage);
         if (state.activeId === targetThreadId) {
-          renderMessageFeed(true);
+          renderMessageFeed(false);
         }
       }
       if (res && res.runId) {
@@ -5473,8 +5796,18 @@
         }
       }
 
+      if (wasAppended && !isTrace) {
+        if (threadId === state.activeId) {
+          saveThreadScrollState(threadId);
+        }
+        const savedScroll = state.scrollStateByThread.get(threadId);
+        if (savedScroll && savedScroll.atBottom === false && msg.role !== 'user') {
+          savedScroll.unseenBelowCount = Math.max(0, Number(savedScroll.unseenBelowCount || 0)) + 1;
+        }
+      }
+
       if (threadId === state.activeId) {
-        renderMessageFeed(wasAppended);
+        renderMessageFeed(false);
       }
 
       if (isTerminalBotReply && wasAppended && msg.id && !state.notifiedMessageIds.has(msg.id)) {
@@ -5983,6 +6316,17 @@
 
   // --- Bootstrap & Snapshot Sync ---
   function applyBootstrapData(data, { scrollToBottom = false } = {}) {
+    const prevMsgIdsByScrolledThread = new Map();
+    for (const [tid, scrollSt] of state.scrollStateByThread.entries()) {
+      if (scrollSt && scrollSt.atBottom === false) {
+        const prevList = Array.isArray(state.messagesByThread[tid]) ? state.messagesByThread[tid] : [];
+        const idSet = new Set();
+        for (const m of prevList) {
+          if (m && m.id != null) idSet.add(String(m.id));
+        }
+        prevMsgIdsByScrolledThread.set(tid, idSet);
+      }
+    }
     state.entities = Array.isArray(data.entities) ? data.entities : [];
     state.messagesByThread = Object.create(null);
     state.threadPagination = Object.create(null);
@@ -6130,6 +6474,31 @@
     if (prunedDrafts) {
       persistTextDrafts();
     }
+    for (const scrollThreadId of Array.from(state.scrollStateByThread.keys())) {
+      const hasThreadInMap = Object.prototype.hasOwnProperty.call(map, scrollThreadId);
+      const nextList = Array.isArray(state.messagesByThread[scrollThreadId]) ? state.messagesByThread[scrollThreadId] : [];
+      if (!getEntity(scrollThreadId) || (hasThreadInMap && !nextList.length)) {
+        state.scrollStateByThread.delete(scrollThreadId);
+        continue;
+      }
+      const savedScroll = state.scrollStateByThread.get(scrollThreadId);
+      const prevIds = prevMsgIdsByScrolledThread.get(scrollThreadId);
+      if (hasThreadInMap && savedScroll && savedScroll.atBottom === false && prevIds) {
+        let addedReplies = 0;
+        for (const m of nextList) {
+          if (!m || m.type === 'routing_trace' || m.role === 'user') continue;
+          if (m.id != null && !prevIds.has(String(m.id))) {
+            addedReplies += 1;
+          }
+        }
+        if (addedReplies > 0) {
+          savedScroll.unseenBelowCount = Math.max(0, Number(savedScroll.unseenBelowCount || 0)) + addedReplies;
+        }
+      }
+    }
+    if (prevActiveId && prevActiveId === state.activeId && !scrollToBottom) {
+      saveThreadScrollState(prevActiveId);
+    }
 
     state.bootstrapped = true;
     state.hasBootstrapData = true;
@@ -6215,6 +6584,14 @@
         disconnectSse();
       }
     } else if (state.bootstrapped) {
+      if (
+        needsFeedScrollRestoreOnVisible &&
+        state.activeId &&
+        state.renderedFeedThreadId === state.activeId &&
+        (Number(messageFeedEl?.clientHeight) || 0) > 0
+      ) {
+        restoreThreadScrollPosition(state.activeId);
+      }
       refreshSnapshot();
       connectSse();
       const active = getActiveEntity();
