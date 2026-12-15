@@ -414,7 +414,14 @@ export function createOrchestrator({
   getLocalConfig = () => resolveLocalConfig(),
   getModelProviders = null,
   mockEngine = process.env.AGY_BOT_MOCK_ENGINE === '1',
+  acpEngine = null,
 }) {
+  const acp = acpEngine || {
+    isAvailable: () => isAcpAvailable(),
+    runTurn: (turnOpts) => runAcpTurn(turnOpts),
+    getSessionContextUsage: (sessionId) => getAcpSessionContextUsage(sessionId),
+    close: () => closeAcpClient(),
+  };
   const resolvedDataDir = dataDir || resolveDataDir();
   const activeRuns = new Map();
   const pendingPermissions = new Map();
@@ -633,7 +640,7 @@ export function createOrchestrator({
       const enriched = {
         ...entity,
         contextUsage: computeEntityContextUsage(entity, {
-          liveAcpUsage: getAcpSessionContextUsage(entity.agyConversationId),
+          liveAcpUsage: acp.getSessionContextUsage(entity.agyConversationId),
           lastMessageUsage,
           recentMessages,
         }),
@@ -960,7 +967,7 @@ export function createOrchestrator({
       };
     }
 
-    if (!isAcpAvailable()) {
+    if (!acp.isAvailable()) {
       throw new EngineUnavailableError(formatAcpUnavailableMessage(bot, lang));
     }
 
@@ -971,7 +978,7 @@ export function createOrchestrator({
 
     let res;
     try {
-      res = await runAcpTurn({
+      res = await acp.runTurn({
         bot,
         systemPrompt,
         history,
@@ -2415,7 +2422,7 @@ export function createOrchestrator({
     for (const perm of Array.from(pendingPermissions.values())) {
       perm.finish({ cancelled: true });
     }
-    await closeAcpClient();
+    await acp.close();
     const pendingQueues = Array.from(threadQueues.values())
       .map((s) => s.running)
       .filter(Boolean);
