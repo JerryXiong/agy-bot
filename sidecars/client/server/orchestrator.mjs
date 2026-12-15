@@ -536,13 +536,83 @@ export function createOrchestrator({
     }
   }
 
-  function persistGroupBotConversationId(groupId, botId, conversationId) {
+  function persistGroupBotConversationId(groupId, botId, conversationId, opts = {}) {
     if (!groupId || !botId || !conversationId) return;
     try {
-      db.setGroupBotConversationId?.(groupId, botId, conversationId);
+      db.setGroupBotConversationId?.(groupId, botId, conversationId, opts);
     } catch (err) {
       if (!isClosedDbError(err)) throw err;
     }
+  }
+
+  function advanceGroupBotSyncedSeq(groupId, botId, conversationId, syncedSeq) {
+    if (!groupId || !botId || !conversationId || !(syncedSeq > 0)) return;
+    try {
+      db.advanceGroupBotSyncedSeq?.(groupId, botId, conversationId, syncedSeq);
+    } catch (err) {
+      if (!isClosedDbError(err)) throw err;
+    }
+  }
+
+  function resolveContiguousSyncedSeq({
+    threadId,
+    previousSyncedSeq = 0,
+    recentMessages = [],
+    userMessageId = null,
+    replyMessage = null,
+  }) {
+    const prev = Math.max(0, Number(previousSyncedSeq || 0));
+    const deliveredIds = new Set();
+    let candidateMaxSeq = prev;
+    for (const msg of recentMessages) {
+      if (msg?.id) deliveredIds.add(msg.id);
+      const s = Number(msg?.seq || 0);
+      if (s > candidateMaxSeq) candidateMaxSeq = s;
+    }
+    if (userMessageId) deliveredIds.add(userMessageId);
+    if (replyMessage?.id) deliveredIds.add(replyMessage.id);
+    if (Number(replyMessage?.seq || 0) > candidateMaxSeq) {
+      candidateMaxSeq = Number(replyMessage.seq);
+    }
+
+    let allMessages = [];
+    try {
+      allMessages = db.getMessages(threadId);
+    } catch (err) {
+      if (!isClosedDbError(err)) throw err;
+      return prev;
+    }
+
+    if (userMessageId) {
+      const userMsg = allMessages.find((m) => m.id === userMessageId);
+      const userSeq = Number(userMsg?.seq || 0);
+      if (userSeq > candidateMaxSeq) candidateMaxSeq = userSeq;
+    }
+
+    if (candidateMaxSeq <= prev) return prev;
+
+    const queuedUserMsgIds = new Set();
+    for (const active of activeRuns.values()) {
+      if (active.threadId === threadId && active.status === 'queued' && active.userMessageId) {
+        queuedUserMsgIds.add(active.userMessageId);
+      }
+    }
+    const earliestRecentSeq = recentMessages.length > 0 ? Number(recentMessages[0]?.seq || 0) : 0;
+    const scanFloor = earliestRecentSeq > 0 ? Math.max(prev, earliestRecentSeq - 1) : prev;
+
+    // Never advance the scalar watermark to or past any non-routing_trace message within the delivered
+    // causal window (or any queued user message) that was NOT delivered to this bot on this turn.
+    for (const msg of allMessages) {
+      const seq = Number(msg?.seq || 0);
+      if (seq <= prev || seq > candidateMaxSeq) continue;
+      if (msg.type === 'routing_trace') continue;
+      if (seq <= scanFloor && !queuedUserMsgIds.has(msg.id)) continue;
+      if (!deliveredIds.has(msg.id)) {
+        return Math.max(prev, seq - 1);
+      }
+    }
+
+    return candidateMaxSeq;
   }
 
   function reconcileStaleInteractiveRuns() {
@@ -1698,6 +1768,9 @@ export function createOrchestrator({
     let replyText = '';
     let responderReasoning = null;
     let hadError = false;
+    let syncedConvId = null;
+    let prevSyncedSeqForAdvance = 0;
+    let turnRecentMessages = [];
 
     if (mockEngine) {
       await sleep(75, signal);
@@ -1710,6 +1783,7 @@ export function createOrchestrator({
           ...m,
           senderName: m.senderId ? entityMap.get(m.senderId)?.name || m.senderId : isZh ? '用户' : 'User',
         }));
+      turnRecentMessages = recentMessages;
 
       const engine = normalizeEngineKind(responder.engine);
       const systemPrompt = buildGroupSystemPrompt(group, responder, recentMessages, lang, {
@@ -1718,8 +1792,20 @@ export function createOrchestrator({
         mode: 'responder',
       });
 
-      const groupConvId =
-        engine === 'acp' ? db.getGroupBotConversationId?.(group.id, responder.id) || null : null;
+      const groupSession =
+        engine === 'acp'
+          ? db.getGroupBotSession?.(group.id, responder.id) || {
+              agyConversationId: db.getGroupBotConversationId?.(group.id, responder.id) || null,
+              lastSyncedSeq: 0,
+            }
+          : null;
+      const groupConvId = groupSession?.agyConversationId || null;
+      const lastSyncedSeq = Number(groupSession?.lastSyncedSeq || 0);
+      const useDelta = Boolean(engine === 'acp' && groupConvId && lastSyncedSeq > 0);
+      const promptMessages = useDelta
+        ? recentMessages.filter((m) => Number(m.seq || 0) > lastSyncedSeq)
+        : recentMessages;
+
       const scopedBot =
         engine === 'acp'
           ? {
@@ -1734,11 +1820,12 @@ export function createOrchestrator({
           ? buildGroupTurnUserPrompt({
               group,
               responderBot: responder,
-              recentMessages,
+              recentMessages: promptMessages,
               userText,
               members: groupMembers,
               dispatchBrief,
               mode: 'responder',
+              isDelta: useDelta,
               lang,
             })
           : userText;
@@ -1768,6 +1855,8 @@ export function createOrchestrator({
             });
           },
         });
+        syncedConvId = engine === 'acp' ? res.conversationId || groupConvId : null;
+        prevSyncedSeqForAdvance = syncedConvId && syncedConvId === groupConvId ? lastSyncedSeq : 0;
         replyText =
           parseActionBlocks(res.text).visibleText ||
           (isZh ? `${responder.name} 已收到。` : `${responder.name} noted.`);
@@ -1786,7 +1875,7 @@ export function createOrchestrator({
       return { ok: false, aborted: true, replyText: '' };
     }
 
-    emitMessage(
+    const { message: emittedReply } = emitMessage(
       {
         threadId: group.id,
         role: 'bot',
@@ -1804,6 +1893,17 @@ export function createOrchestrator({
         previewOverride: `${responder.name}: ${previewText(replyText, 44)}`,
       }
     );
+
+    if (!hadError && syncedConvId) {
+      const safeSyncedSeq = resolveContiguousSyncedSeq({
+        threadId: group.id,
+        previousSyncedSeq: prevSyncedSeqForAdvance,
+        recentMessages: turnRecentMessages,
+        userMessageId: run?.userMessageId,
+        replyMessage: emittedReply,
+      });
+      advanceGroupBotSyncedSeq(group.id, responder.id, syncedConvId, safeSyncedSeq);
+    }
 
     return { ok: !hadError, aborted: false, replyText };
   }
@@ -1857,6 +1957,9 @@ export function createOrchestrator({
 
       let rawReply = '';
       let chiefRes = null;
+      let chiefSyncedConvId = null;
+      let chiefPrevSyncedSeq = 0;
+      let chiefRecentMessages = [];
 
       if (mockEngine) {
         await sleep(60, signal);
@@ -1876,21 +1979,34 @@ export function createOrchestrator({
             ...m,
             senderName: m.senderId ? entityMap.get(m.senderId)?.name || m.senderId : isZh ? '用户' : 'User',
           }));
+        chiefRecentMessages = recentMessages;
 
         const systemPrompt = buildGroupSystemPrompt(group, chief, recentMessages, lang, {
           members: groupMembers,
           mode: 'chief_router',
         });
+        const chiefSession =
+          db.getGroupBotSession?.(group.id, chief.id) || {
+            agyConversationId: db.getGroupBotConversationId?.(group.id, chief.id) || null,
+            lastSyncedSeq: 0,
+          };
+        const chiefGroupConvId = chiefSession?.agyConversationId || null;
+        const chiefLastSyncedSeq = Number(chiefSession?.lastSyncedSeq || 0);
+        const chiefUseDelta = Boolean(chiefGroupConvId && chiefLastSyncedSeq > 0);
+        const chiefPromptMessages = chiefUseDelta
+          ? recentMessages.filter((m) => Number(m.seq || 0) > chiefLastSyncedSeq)
+          : recentMessages;
+
         const turnUserPrompt = buildGroupTurnUserPrompt({
           group,
           responderBot: chief,
-          recentMessages,
+          recentMessages: chiefPromptMessages,
           userText,
           members: groupMembers,
           mode: 'chief_router',
+          isDelta: chiefUseDelta,
           lang,
         });
-        const chiefGroupConvId = db.getGroupBotConversationId?.(group.id, chief.id) || null;
         const scopedChief = {
           ...chief,
           id: `${group.id}::${chief.id}`,
@@ -1923,6 +2039,8 @@ export function createOrchestrator({
               });
             },
           });
+          chiefSyncedConvId = chiefRes.conversationId || chiefGroupConvId;
+          chiefPrevSyncedSeq = chiefSyncedConvId && chiefSyncedConvId === chiefGroupConvId ? chiefLastSyncedSeq : 0;
           rawReply = chiefRes.text;
         } catch (err) {
           if (isAbortError(err)) throw err;
@@ -1964,6 +2082,15 @@ export function createOrchestrator({
         : [];
 
       if (validTasks.length > 0) {
+        if (chiefSyncedConvId) {
+          const safeChiefSeq = resolveContiguousSyncedSeq({
+            threadId: group.id,
+            previousSyncedSeq: chiefPrevSyncedSeq,
+            recentMessages: chiefRecentMessages,
+            userMessageId: run?.userMessageId,
+          });
+          advanceGroupBotSyncedSeq(group.id, chief.id, chiefSyncedConvId, safeChiefSeq);
+        }
         const botNames = validTasks.map((t) => t.bot.name);
         const summaryTitle = isZh
           ? `已派发给 ${botNames.join(' + ')}`
@@ -2039,7 +2166,7 @@ export function createOrchestrator({
       // Chief chose to answer directly (no specialist matched or executive decision)
       const chiefReply = visibleText || (isZh ? `${chief.name} 已收到。` : `${chief.name} noted.`);
       const chiefReasoning = chiefRes ? buildReasoningMeta(chiefRes, turnStartedAt) : null;
-      emitMessage(
+      const { message: emittedChiefReply } = emitMessage(
         {
           threadId: group.id,
           role: 'bot',
@@ -2054,6 +2181,16 @@ export function createOrchestrator({
           previewOverride: `${chief.name}: ${previewText(chiefReply, 44)}`,
         }
       );
+      if (chiefSyncedConvId) {
+        const safeChiefSeq = resolveContiguousSyncedSeq({
+          threadId: group.id,
+          previousSyncedSeq: chiefPrevSyncedSeq,
+          recentMessages: chiefRecentMessages,
+          userMessageId: run?.userMessageId,
+          replyMessage: emittedChiefReply,
+        });
+        advanceGroupBotSyncedSeq(group.id, chief.id, chiefSyncedConvId, safeChiefSeq);
+      }
       return;
     }
 

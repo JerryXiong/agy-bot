@@ -366,6 +366,7 @@ export function createDatabase(dataDir = resolveDataDir()) {
       session_id TEXT NOT NULL,
       bot_id TEXT NOT NULL,
       agy_conversation_id TEXT,
+      last_synced_seq INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL,
       PRIMARY KEY (group_id, session_id, bot_id)
     );
@@ -403,6 +404,11 @@ export function createDatabase(dataDir = resolveDataDir()) {
   }
   if (!botCols.some((c) => c.name === 'cleared_seq')) {
     db.exec('ALTER TABLE bots ADD COLUMN cleared_seq INTEGER NOT NULL DEFAULT 0');
+  }
+
+  const gbsCols = db.prepare('PRAGMA table_info(group_bot_sessions)').all();
+  if (!gbsCols.some((c) => c.name === 'last_synced_seq')) {
+    db.exec('ALTER TABLE group_bot_sessions ADD COLUMN last_synced_seq INTEGER NOT NULL DEFAULT 0');
   }
 
   const msgCols = db.prepare('PRAGMA table_info(messages)').all();
@@ -1476,19 +1482,29 @@ export function createDatabase(dataDir = resolveDataDir()) {
     return getEntity(tid);
   }
 
-  function getGroupBotConversationId(groupId, botId) {
+  function getGroupBotSession(groupId, botId) {
     const gid = String(groupId || '').trim();
     const bid = String(botId || '').trim();
     if (!gid || !bid) return null;
     const activeSess = ensureActiveSession(gid);
     if (!activeSess?.id) return null;
     const row = db
-      .prepare('SELECT agy_conversation_id FROM group_bot_sessions WHERE group_id = ? AND session_id = ? AND bot_id = ?')
+      .prepare(
+        'SELECT agy_conversation_id, last_synced_seq FROM group_bot_sessions WHERE group_id = ? AND session_id = ? AND bot_id = ?'
+      )
       .get(gid, activeSess.id, bid);
-    return row?.agy_conversation_id || null;
+    if (!row || !row.agy_conversation_id) return null;
+    return {
+      agyConversationId: row.agy_conversation_id,
+      lastSyncedSeq: Math.max(0, Number(row.last_synced_seq || 0)),
+    };
   }
 
-  function setGroupBotConversationId(groupId, botId, conversationId) {
+  function getGroupBotConversationId(groupId, botId) {
+    return getGroupBotSession(groupId, botId)?.agyConversationId || null;
+  }
+
+  function setGroupBotConversationId(groupId, botId, conversationId, opts = {}) {
     const gid = String(groupId || '').trim();
     const bid = String(botId || '').trim();
     if (!gid || !bid) return null;
@@ -1503,15 +1519,41 @@ export function createDatabase(dataDir = resolveDataDir()) {
       );
       return null;
     }
+    const nextSyncedSeq = Math.max(0, Math.floor(Number(opts?.lastSyncedSeq || 0) || 0));
     const nowIso = new Date().toISOString();
     db.prepare(`
-      INSERT INTO group_bot_sessions (group_id, session_id, bot_id, agy_conversation_id, updated_at)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO group_bot_sessions (group_id, session_id, bot_id, agy_conversation_id, last_synced_seq, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(group_id, session_id, bot_id) DO UPDATE SET
+        last_synced_seq = CASE
+          WHEN group_bot_sessions.agy_conversation_id = excluded.agy_conversation_id
+            THEN MAX(group_bot_sessions.last_synced_seq, excluded.last_synced_seq)
+          ELSE excluded.last_synced_seq
+        END,
         agy_conversation_id = excluded.agy_conversation_id,
         updated_at = excluded.updated_at
-    `).run(gid, activeSess.id, bid, cleanCid, nowIso);
+    `).run(gid, activeSess.id, bid, cleanCid, nextSyncedSeq, nowIso);
     return cleanCid;
+  }
+
+  function advanceGroupBotSyncedSeq(groupId, botId, conversationId, syncedSeq) {
+    const gid = String(groupId || '').trim();
+    const bid = String(botId || '').trim();
+    const cleanCid = conversationId ? String(conversationId).trim() : '';
+    const seq = Math.max(0, Math.floor(Number(syncedSeq || 0) || 0));
+    if (!gid || !bid || !cleanCid || seq <= 0) return false;
+    const activeSess = ensureActiveSession(gid);
+    if (!activeSess?.id) return false;
+    const nowIso = new Date().toISOString();
+    const info = db
+      .prepare(`
+        UPDATE group_bot_sessions
+        SET last_synced_seq = MAX(last_synced_seq, ?),
+            updated_at = ?
+        WHERE group_id = ? AND session_id = ? AND bot_id = ? AND agy_conversation_id = ?
+      `)
+      .run(seq, nowIso, gid, activeSess.id, bid, cleanCid);
+    return Number(info?.changes || 0) > 0;
   }
 
   function clearGroupBotSessions(groupId, sessionId = null) {
@@ -2072,8 +2114,10 @@ export function createDatabase(dataDir = resolveDataDir()) {
     markRead,
     resetBotConversation,
     clearThreadMessages,
+    getGroupBotSession,
     getGroupBotConversationId,
     setGroupBotConversationId,
+    advanceGroupBotSyncedSeq,
     clearGroupBotSessions,
     listBotSessions,
     createNewBotSession,

@@ -316,6 +316,7 @@ export function buildGroupTurnUserPrompt({
   members = [],
   dispatchBrief = '',
   mode = 'responder',
+  isDelta = false,
   lang = 'en',
 }) {
   const isZh = lang === 'zh';
@@ -362,7 +363,14 @@ export function buildGroupTurnUserPrompt({
   }
 
   if (historyLines) {
-    sections.push(isZh ? `[近期群聊记录]\n${historyLines}` : `[Recent Group Messages]\n${historyLines}`);
+    const historyHeading = isDelta
+      ? isZh
+        ? '[新增群聊记录]'
+        : '[New Group Messages Since Last Turn]'
+      : isZh
+        ? '[近期群聊记录]'
+        : '[Recent Group Messages]';
+    sections.push(`${historyHeading}\n${historyLines}`);
   }
 
   sections.push(isZh ? `[用户最新消息]\n${userText}` : `[Latest User Message]\n${userText}`);
