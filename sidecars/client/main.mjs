@@ -2043,10 +2043,15 @@ export async function startServer(opts = {}) {
             patch.subtitle = `${isZh ? '在线' : 'Online'} · ${String(patch.role).trim()}`;
           }
 
+          const existingEngine = normalizeEngineKind(existing.engine);
+          const nextEngine = patch.engine !== undefined ? patch.engine : existingEngine;
+          const engineChanged = nextEngine !== existingEngine;
+          const modelChanged = patch.model !== undefined && patch.model !== existing.model;
+          const sameAcpEngine = existingEngine === 'acp' && nextEngine === 'acp';
           const shouldResetSession = Boolean(
             existing.agyConversationId &&
-              ((patch.model !== undefined && patch.model !== existing.model) ||
-                (patch.engine !== undefined && patch.engine !== existing.engine) ||
+              (engineChanged ||
+                (modelChanged && !sameAcpEngine) ||
                 (patch.role !== undefined && patch.role !== existing.role) ||
                 (patch.tone !== undefined && patch.tone !== existing.tone) ||
                 (patch.sandbox !== undefined && Boolean(patch.sandbox) !== Boolean(existing.sandbox)))
