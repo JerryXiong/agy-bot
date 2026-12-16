@@ -53,6 +53,7 @@ import {
   parseScutilProxyOutput,
   resolveAcpBinary,
   resolveAcpCommand,
+  resolveAcpWarmPoolConfig,
 } from '../server/engine-acp.mjs';
 import {
   isLocalWebSearchAvailable,
@@ -4764,6 +4765,719 @@ rl.on('line', (line) => {
     }
   } finally {
     await client.close();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('engine-acp.mjs enforces bounded warm-session LRU + idle TTL without evicting active sessions and rehydrates cleanly', async () => {
+  // 1. Env/option parsing and clamping
+  assert.deepEqual(resolveAcpWarmPoolConfig({}, {}), { maxWarmSessions: 6, sessionIdleTtlMs: 30 * 60 * 1000 });
+  assert.deepEqual(
+    resolveAcpWarmPoolConfig({}, { AGY_BOT_ACP_MAX_WARM_SESSIONS: '0', AGY_BOT_ACP_SESSION_IDLE_TTL_MS: '0' }),
+    { maxWarmSessions: 0, sessionIdleTtlMs: 0 }
+  );
+  assert.deepEqual(
+    resolveAcpWarmPoolConfig({}, { AGY_BOT_ACP_MAX_WARM_SESSIONS: '-5', AGY_BOT_ACP_SESSION_IDLE_TTL_MS: 'NaN' }),
+    { maxWarmSessions: 6, sessionIdleTtlMs: 30 * 60 * 1000 }
+  );
+  assert.deepEqual(
+    resolveAcpWarmPoolConfig({}, { AGY_BOT_ACP_MAX_WARM_SESSIONS: '0.5', AGY_BOT_ACP_SESSION_IDLE_TTL_MS: '0.5' }),
+    { maxWarmSessions: 1, sessionIdleTtlMs: 1 }
+  );
+  assert.deepEqual(
+    resolveAcpWarmPoolConfig(
+      { maxWarmSessions: 999, sessionIdleTtlMs: 9_999_999_999 },
+      { AGY_BOT_ACP_MAX_WARM_SESSIONS: '2' }
+    ),
+    { maxWarmSessions: 128, sessionIdleTtlMs: 2_147_400_000 }
+  );
+
+  // 2. Live LRU + active-session protection + idle TTL + transparent rehydration via session/resume
+  const dir = await createTempDir('agy-bot-warm-pool-');
+  const scriptPath = path.join(dir, 'mock-acp-pool.mjs');
+  const logPath = path.join(dir, 'pool-rpc.jsonl');
+  await fs.writeFile(
+    scriptPath,
+    `
+import fs from 'node:fs';
+import readline from 'node:readline';
+
+const logFile = ${JSON.stringify(logPath)};
+let seq = 0;
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
+
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  fs.appendFileSync(logFile, JSON.stringify({ method: msg.method, sid: msg.params?.sessionId || null }) + '\\n');
+  if (msg.method === 'initialize') return send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+  if (msg.method === 'session/new') {
+    seq += 1;
+    return send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'pool-' + seq } });
+  }
+  if (msg.method === 'session/resume') {
+    return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  }
+  if (msg.method === 'session/set_model') {
+    const delayMs = msg.params?.modelId === 'slow-prep-model' ? 140 : 0;
+    if (delayMs > 0) {
+      return setTimeout(() => send({ jsonrpc: '2.0', id: msg.id, result: {} }), delayMs);
+    }
+    return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  }
+  if (msg.method === 'session/set_mode') {
+    return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  }
+  if (msg.method === 'session/prompt') {
+    const sid = msg.params?.sessionId;
+    const text = msg.params?.prompt?.[0]?.text || '';
+    const delayMs = text === 'SLOW_TURN' ? 180 : 5;
+    setTimeout(() => {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok:' + sid } } },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    }, delayMs);
+  }
+});
+`,
+    'utf8'
+  );
+
+  let fakeNow = 10_000;
+  const evictions = [];
+  const client = createAcpClient({
+    bin: process.execPath,
+    args: [scriptPath],
+    env: process.env,
+    maxWarmSessions: 2,
+    sessionIdleTtlMs: 1000,
+    nowFn: () => fakeNow,
+    onSessionEvict: (ev) => evictions.push(ev),
+  });
+
+  try {
+    const a1 = await client.runTurn({ bot: { id: 'botA', model: 'flash' }, userPrompt: 'a1', cwd: dir });
+    fakeNow += 10;
+    const b1 = await client.runTurn({ bot: { id: 'botB', model: 'flash' }, userPrompt: 'b1', cwd: dir });
+    assert.equal(a1.conversationId, 'pool-1');
+    assert.equal(b1.conversationId, 'pool-2');
+    assert.equal(client.getConnectionState().loadedSessionsCount, 2);
+
+    // Touch botA (pool-1) so pool-2 becomes LRU
+    fakeNow += 10;
+    await client.runTurn({ bot: { id: 'botA', model: 'flash', agyConversationId: 'pool-1' }, userPrompt: 'a2', cwd: dir });
+
+    // Loading botC (pool-3) must evict LRU pool-2 (not pool-1)
+    fakeNow += 10;
+    const c1 = await client.runTurn({ bot: { id: 'botC', model: 'flash' }, userPrompt: 'c1', cwd: dir });
+    assert.equal(c1.conversationId, 'pool-3');
+    assert.equal(client.getConnectionState().loadedSessionsCount, 2);
+    assert.equal(client.getConnectionState().evictedLruCount, 1);
+    assert.deepEqual(evictions[0], { sessionId: 'pool-2', reason: 'lru' });
+
+    // Active-session protection: while pool-1 is running SLOW_TURN, loading pool-4 must evict idle pool-3, NOT busy pool-1
+    fakeNow += 10;
+    const slowPromise = client.runTurn({
+      bot: { id: 'botA', model: 'flash', agyConversationId: 'pool-1' },
+      userPrompt: 'SLOW_TURN',
+      cwd: dir,
+    });
+    await new Promise((r) => setTimeout(r, 35));
+    fakeNow += 10;
+    const d1 = await client.runTurn({ bot: { id: 'botD', model: 'flash' }, userPrompt: 'd1', cwd: dir });
+    await slowPromise;
+    assert.equal(d1.conversationId, 'pool-4');
+    assert.deepEqual(evictions[1], { sessionId: 'pool-3', reason: 'lru' });
+
+    // Preparing-window protection: while pool-1 is awaiting slow session/set_model inside prepareSession,
+    // concurrent pool-5 load must evict idle pool-4 and NEVER evict preparing pool-1
+    fakeNow += 10;
+    const prepSlowPromise = client.runTurn({
+      bot: { id: 'botA', model: 'slow-prep-model', agyConversationId: 'pool-1' },
+      userPrompt: 'after-slow-prep',
+      cwd: dir,
+    });
+    await new Promise((r) => setTimeout(r, 35));
+    fakeNow += 10;
+    const e1 = await client.runTurn({ bot: { id: 'botE', model: 'flash' }, userPrompt: 'e1', cwd: dir });
+    await prepSlowPromise;
+    assert.equal(e1.conversationId, 'pool-5');
+    assert.deepEqual(evictions[2], { sessionId: 'pool-4', reason: 'lru' });
+    assert.equal(client.getConnectionState().loadedSessionsCount, 2);
+
+    // Idle TTL eviction: advancing fake clock past 1000ms evicts both idle sessions cleanly
+    fakeNow += 1500;
+    const idleCount = client.evictIdleSessions();
+    assert.equal(idleCount, 2);
+    assert.equal(client.getConnectionState().loadedSessionsCount, 0);
+    assert.equal(client.getConnectionState().evictedIdleCount, 2);
+
+    // Next turn on evicted pool-2 rehydrates transparently via session/resume
+    const b2 = await client.runTurn({ bot: { id: 'botB', model: 'flash', agyConversationId: 'pool-2' }, userPrompt: 'b2', cwd: dir });
+    assert.equal(b2.conversationId, 'pool-2');
+    const rpcLog = (await fs.readFile(logPath, 'utf8')).trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    assert.ok(rpcLog.some((r) => r.method === 'session/resume' && r.sid === 'pool-2'));
+  } finally {
+    await client.close();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('group_bot_sessions migrates last_synced_seq and orchestrator sends incremental group context deltas on warm ACP sessions', async () => {
+  const dir = await createTempDir('agy-bot-group-delta-');
+  // 1. Verify additive migration on a legacy DB lacking group_bot_sessions.last_synced_seq
+  const legacyDbFile = path.join(dir, 'agy-bot.db');
+  const raw = new DatabaseSync(legacyDbFile);
+  raw.exec(`
+    CREATE TABLE group_bot_sessions (
+      group_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      bot_id TEXT NOT NULL,
+      agy_conversation_id TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (group_id, session_id, bot_id)
+    );
+  `);
+  raw.close();
+
+  const db = createDatabase(dir);
+  const sseEvents = [];
+  const sseHub = { broadcast: (event, data) => sseEvents.push({ event, data }) };
+  const mockAcpBin = path.join(dir, 'mock-acp-delta.mjs');
+  const promptLog = path.join(dir, 'delta-prompts.jsonl');
+  const prevBin = process.env.AGY_BOT_ACP_BIN;
+  const prevArgs = process.env.AGY_BOT_ACP_ARGS;
+  let orch = null;
+  try {
+    const botA = db.createBot({ id: 'spec_a', name: 'Alpha', role: 'Backend', engine: 'acp', model: 'flash', keywords: 'backend,api' });
+    const botB = db.createBot({ id: 'spec_b', name: 'Beta', role: 'Frontend', engine: 'acp', model: 'flash', keywords: 'ui,css' });
+    const grp = db.createGroup({ id: 'grp_delta', name: 'Delta Squad', role: 'Engineering', members: ['chief', botA.id, botB.id] });
+
+    // Verify DB watermark invariants: same conv preserves/advances, changed conv resets to 0, mismatched conv advance ignored
+    db.setGroupBotConversationId(grp.id, botA.id, 'conv-old', { lastSyncedSeq: 5 });
+    assert.deepEqual(db.getGroupBotSession(grp.id, botA.id), { agyConversationId: 'conv-old', lastSyncedSeq: 5 });
+    assert.equal(db.advanceGroupBotSyncedSeq(grp.id, botA.id, 'conv-wrong', 9), false);
+    assert.equal(db.getGroupBotSession(grp.id, botA.id).lastSyncedSeq, 5);
+    assert.equal(db.advanceGroupBotSyncedSeq(grp.id, botA.id, 'conv-old', 8), true);
+    assert.equal(db.getGroupBotSession(grp.id, botA.id).lastSyncedSeq, 8);
+    db.setGroupBotConversationId(grp.id, botA.id, 'conv-new');
+    assert.deepEqual(db.getGroupBotSession(grp.id, botA.id), { agyConversationId: 'conv-new', lastSyncedSeq: 0 });
+    db.clearGroupBotSessions(grp.id);
+
+    // 2. End-to-end orchestrator + engine-acp incremental delta sync verification
+    await fs.writeFile(
+      mockAcpBin,
+      `
+import fs from 'node:fs';
+import readline from 'node:readline';
+const logFile = ${JSON.stringify(promptLog)};
+let seq = 0;
+let turns = 0;
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') return send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+  if (msg.method === 'session/new') {
+    seq += 1;
+    return send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'grp-conv-' + seq } });
+  }
+  if (msg.method === 'session/resume' || msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
+    return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  }
+  if (msg.method === 'session/prompt') {
+    turns += 1;
+    const sid = msg.params?.sessionId;
+    const promptText = msg.params?.prompt?.[0]?.text || '';
+    fs.appendFileSync(logFile, JSON.stringify({ sid, promptText }) + '\\n');
+    const isChiefRouter = promptText.includes('[Group Routing Context') || promptText.includes('[群聊调度上下文');
+    const isBeta = promptText.includes('Your role: Beta') || promptText.includes('你的身份：Beta');
+    const reply = isChiefRouter
+      ? '<<<ACTION:GROUP_DELEGATE {"tasks":[{"botId":"${botB.id}","brief":"Handle UI"}]}>>>'
+      : 'Reply from ' + (isBeta ? 'Beta' : 'Alpha') + ' (' + turns + ')';
+    const delayMs = promptText.includes('SLOW_ALPHA_QUEUE_TEST') ? 120 : 0;
+    const finish = () => {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } } },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    };
+    if (delayMs > 0) return setTimeout(finish, delayMs);
+    return finish();
+  }
+});
+`,
+      'utf8'
+    );
+
+    await closeAcpClient();
+    process.env.AGY_BOT_ACP_BIN = process.execPath;
+    process.env.AGY_BOT_ACP_ARGS = JSON.stringify([mockAcpBin]);
+
+    orch = createOrchestrator({
+      db,
+      dataDir: dir,
+      sseHub,
+      mockEngine: false,
+    });
+
+    const waitForRunDone = async (runId) => {
+      for (let i = 0; i < 150; i += 1) {
+        if (sseEvents.some((e) => e.event === 'run_status' && e.data?.runId === runId && e.data?.status === 'done')) {
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      throw new Error(`Timed out waiting for run ${runId}`);
+    };
+
+    // Turn 1: @Alpha cold start -> saves (conv, lastSyncedSeq >= Alpha reply seq)
+    const r1 = orch.handleUserMessage(grp.id, '@Alpha first backend task', { lang: 'en' });
+    await waitForRunDone(r1.runId);
+    const alphaState1 = db.getGroupBotSession(grp.id, botA.id);
+    assert.ok(alphaState1?.agyConversationId);
+    assert.ok(alphaState1.lastSyncedSeq > 0);
+
+    // Turn 2: @Alpha again with NO intervening messages -> warm delta omits redundant history block completely!
+    const r2 = orch.handleUserMessage(grp.id, '@Alpha second backend task', { lang: 'en' });
+    await waitForRunDone(r2.runId);
+
+    // Turn 3: Chief routes (no @mention) -> delegates to Beta; Chief advances watermark to Turn 3 user msg (NOT past Beta reply)
+    const r3 = orch.handleUserMessage(grp.id, 'Please polish the CSS layout', { lang: 'en' });
+    await waitForRunDone(r3.runId);
+
+    // Turn 4: @Alpha returns -> must receive ONLY the delta since Turn 2 (Turn 3 user msg + Beta reply), NOT Turn 1 or Turn 2!
+    const r4 = orch.handleUserMessage(grp.id, '@Alpha review Beta work', { lang: 'en' });
+    await waitForRunDone(r4.runId);
+
+    // Turn 5: Chief routes again -> must see Beta's Turn 3 reply & Alpha's Turn 4 reply as delta (not Turn 1)
+    const r5 = orch.handleUserMessage(grp.id, 'Next UI tweak', { lang: 'en' });
+    await waitForRunDone(r5.runId);
+
+    const calls = (await fs.readFile(promptLog, 'utf8')).trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    // calls[0]=Alpha T1, calls[1]=Alpha T2, calls[2]=Chief T3, calls[3]=Beta T3, calls[4]=Alpha T4, calls[5]=Chief T5, calls[6]=Beta T5
+    assert.equal(calls[1].sid, alphaState1.agyConversationId);
+    assert.equal(calls[1].promptText.includes('first backend task'), false, 'Turn 2 warm Alpha must not re-inject synced Turn 1');
+    assert.equal(calls[1].promptText.includes('[New Group Messages Since Last Turn]'), false);
+    assert.equal(calls[1].promptText.includes('[Recent Group Messages]'), false);
+
+    assert.equal(calls[3].promptText.includes('first backend task'), true, 'Cold Beta must receive full recent group history');
+
+    assert.equal(calls[4].promptText.includes('[New Group Messages Since Last Turn]'), true);
+    assert.equal(calls[4].promptText.includes('Reply from Beta'), true, 'Warm Alpha must receive Beta delta reply');
+    assert.equal(calls[4].promptText.includes('first backend task'), false, 'Warm Alpha must NOT re-inject old Turn 1');
+    assert.equal(calls[4].promptText.includes('second backend task'), false, 'Warm Alpha must NOT re-inject old Turn 2');
+
+    assert.equal(calls[5].promptText.includes('[New Group Messages Since Last Turn]'), true);
+    assert.equal(calls[5].promptText.includes('Reply from Beta'), true, 'Warm Chief must see delegated Beta reply as delta');
+    assert.equal(calls[5].promptText.includes('first backend task'), false, 'Warm Chief must NOT re-inject old Turn 1');
+
+    // Turn 6+7 (Queued user message gap protection):
+    // Start slow @Alpha turn, immediately queue @Beta turn while Alpha is running.
+    // Alpha's reply gets a seq AFTER queued Beta user message, so Alpha's contiguous watermark must NOT skip queued Beta msg!
+    const r6 = orch.handleUserMessage(grp.id, '@Alpha SLOW_ALPHA_QUEUE_TEST', { lang: 'en' });
+    const r7 = orch.handleUserMessage(grp.id, '@Beta QUEUED_GAP_SECRET_99', { lang: 'en' });
+    await waitForRunDone(r6.runId);
+    await waitForRunDone(r7.runId);
+    const r8 = orch.handleUserMessage(grp.id, '@Alpha did you see queued Beta message?', { lang: 'en' });
+    await waitForRunDone(r8.runId);
+
+    const updatedCalls = (await fs.readFile(promptLog, 'utf8')).trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    const alphaTurn8 = updatedCalls[updatedCalls.length - 1];
+    assert.equal(
+      alphaTurn8.promptText.includes('QUEUED_GAP_SECRET_99'),
+      true,
+      'Contiguous watermark must NOT skip user messages that were queued while Alpha was running'
+    );
+
+    // Turn 9+10 (>12 history window truncation test):
+    // Seed 14 intervening messages so group history exceeds the 12-message getTurnHistory cap;
+    // cold/quiet bot must still advance last_synced_seq past its reply (never wedged by truncated pre-window history).
+    for (let i = 1; i <= 14; i += 1) {
+      db.addMessage({ threadId: grp.id, role: 'user', text: `bulk history msg ${i}` });
+    }
+    const r9 = orch.handleUserMessage(grp.id, '@Beta after 14 bulk messages', { lang: 'en' });
+    await waitForRunDone(r9.runId);
+    const msgsAfter9 = db.getMessages(grp.id);
+    const latestSeqAfter9 = msgsAfter9[msgsAfter9.length - 1].seq;
+    const betaStateAfter9 = db.getGroupBotSession(grp.id, botB.id);
+    assert.equal(
+      betaStateAfter9.lastSyncedSeq,
+      latestSeqAfter9,
+      'last_synced_seq must advance cleanly past reply even when >12 messages preceded the turn'
+    );
+
+    const r10 = orch.handleUserMessage(grp.id, '@Beta immediate follow-up', { lang: 'en' });
+    await waitForRunDone(r10.runId);
+    const finalCalls = (await fs.readFile(promptLog, 'utf8')).trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    const betaTurn10 = finalCalls[finalCalls.length - 1];
+    assert.equal(betaTurn10.promptText.includes('bulk history msg 14'), false, 'Follow-up turn after >12-msg advance must omit already-synced history');
+    assert.equal(betaTurn10.promptText.includes('[New Group Messages Since Last Turn]'), false);
+  } finally {
+    await orch?.shutdown?.().catch(() => {});
+    await closeAcpClient();
+    if (prevBin === undefined) delete process.env.AGY_BOT_ACP_BIN;
+    else process.env.AGY_BOT_ACP_BIN = prevBin;
+    if (prevArgs === undefined) delete process.env.AGY_BOT_ACP_ARGS;
+    else process.env.AGY_BOT_ACP_ARGS = prevArgs;
+    db.close();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('engine-acp.mjs releases preparingSessions and preserves warm-pool limits on model_switch_failed and preparation aborts', async () => {
+  const dir = await createTempDir('agy-bot-pool-model-switch-');
+  const scriptPath = path.join(dir, 'mock-acp-pool-switch.mjs');
+  await fs.writeFile(
+    scriptPath,
+    `
+import readline from 'node:readline';
+
+let seq = 0;
+const sessionModels = new Map();
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const rl = readline.createInterface({ input: process.stdin });
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    return send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+  }
+  if (msg.method === 'session/new') {
+    const appendPrompt = msg.params?._meta?.antigravity?.systemPrompt?.append || '';
+    if (appendPrompt.includes('FAIL_REBUILD_NEW')) {
+      return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'rebuild session/new failed' } });
+    }
+    seq += 1;
+    const sid = 'sw-' + seq;
+    sessionModels.set(sid, 'model-default');
+    return send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: sid,
+        models: { currentModelId: 'model-default', availableModels: [] },
+        modes: { currentModeId: 'auto' },
+      },
+    });
+  }
+  if (msg.method === 'session/resume') {
+    const sid = msg.params?.sessionId;
+    return send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        models: { currentModelId: sessionModels.get(sid) || 'model-default', availableModels: [] },
+        modes: { currentModeId: 'auto' },
+      },
+    });
+  }
+  if (msg.method === 'session/set_model') {
+    const { sessionId, modelId } = msg.params || {};
+    if (sessionId === 'sw-1' && modelId === 'model-rebuild') {
+      return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'warm switch rejected on sw-1' } });
+    }
+    if (modelId === 'model-fail-resume-switch') {
+      return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'warm switch rejected after resume' } });
+    }
+    if (modelId === 'model-slow-abort') {
+      return setTimeout(() => {
+        sessionModels.set(sessionId, modelId);
+        send({ jsonrpc: '2.0', id: msg.id, result: {} });
+      }, 200);
+    }
+    sessionModels.set(sessionId, modelId);
+    return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  }
+  if (msg.method === 'session/set_mode') {
+    return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  }
+  if (msg.method === 'session/prompt') {
+    const sid = msg.params?.sessionId;
+    const text = msg.params?.prompt?.[0]?.text || '';
+    const delayMs = text === 'SLOW_TURN' ? 180 : 5;
+    setTimeout(() => {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: sid,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: sid + ':' + (sessionModels.get(sid) || 'unknown') } },
+        },
+      });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    }, delayMs);
+  }
+});
+`,
+    'utf8'
+  );
+
+  // Part 1: model_switch_failed on warm sw-1 rebuilds to sw-3 without falsely evicting healthy sw-2 or leaking preparingSessions
+  let fakeNow = 50_000;
+  const evictions = [];
+  const client = createAcpClient({
+    bin: process.execPath,
+    args: [scriptPath],
+    env: process.env,
+    maxWarmSessions: 2,
+    sessionIdleTtlMs: 1000,
+    nowFn: () => fakeNow,
+    onSessionEvict: (ev) => evictions.push(ev),
+  });
+
+  // Part 2: maxWarmSessions=1 verifies error-path preparingSessions release & pool enforcement for both model_switch_failed and abort
+  let fakeNow2 = 80_000;
+  const evictions2 = [];
+  const tightClient = createAcpClient({
+    bin: process.execPath,
+    args: [scriptPath],
+    env: process.env,
+    maxWarmSessions: 1,
+    sessionIdleTtlMs: 1000,
+    nowFn: () => fakeNow2,
+    onSessionEvict: (ev) => evictions2.push(ev),
+  });
+
+  try {
+    const a1 = await client.runTurn({ bot: { id: 'botA', model: 'model-a' }, userPrompt: 'a1', cwd: dir });
+    fakeNow += 10;
+    const b1 = await client.runTurn({ bot: { id: 'botB', model: 'model-a' }, userPrompt: 'b1', cwd: dir });
+    assert.equal(a1.conversationId, 'sw-1');
+    assert.equal(b1.conversationId, 'sw-2');
+    assert.equal(client.getConnectionState().loadedSessionsCount, 2);
+
+    fakeNow += 10;
+    const a2 = await client.runTurn({
+      bot: { id: 'botA', model: 'model-rebuild', agyConversationId: 'sw-1' },
+      userPrompt: 'a2',
+      cwd: dir,
+    });
+    assert.equal(a2.conversationId, 'sw-3');
+    assert.equal(a2.text, 'sw-3:model-rebuild');
+    assert.equal(client.getConnectionState().loadedSessionsCount, 2);
+    assert.equal(client.getConnectionState().evictedLruCount, 0);
+    assert.equal(evictions.length, 0);
+
+    // Next bot load evicts LRU sw-2 (proving pool accounting stays exact and preparingSessions was not leaked)
+    fakeNow += 10;
+    const c1 = await client.runTurn({ bot: { id: 'botC', model: 'model-a' }, userPrompt: 'c1', cwd: dir });
+    assert.equal(c1.conversationId, 'sw-4');
+    assert.equal(client.getConnectionState().loadedSessionsCount, 2);
+    assert.equal(client.getConnectionState().evictedLruCount, 1);
+    assert.deepEqual(evictions[0], { sessionId: 'sw-2', reason: 'lru' });
+
+    fakeNow += 1500;
+    assert.equal(client.evictIdleSessions(), 2);
+    assert.equal(client.getConnectionState().loadedSessionsCount, 0);
+
+    // Tight pool (maxWarmSessions=1): load sw-1, then sw-2 (evicts sw-1)
+    const t1 = await tightClient.runTurn({ bot: { id: 'botA', model: 'model-a' }, userPrompt: 't1', cwd: dir });
+    fakeNow2 += 10;
+    const t2 = await tightClient.runTurn({ bot: { id: 'botB', model: 'model-a' }, userPrompt: 't2', cwd: dir });
+    assert.equal(t1.conversationId, 'sw-1');
+    assert.equal(t2.conversationId, 'sw-2');
+    assert.equal(tightClient.getConnectionState().loadedSessionsCount, 1);
+    assert.equal(tightClient.getConnectionState().evictedLruCount, 1);
+
+    // While sw-2 runs SLOW_TURN, resume sw-1 -> model_switch_failed -> rebuild session/new fails
+    fakeNow2 += 10;
+    const busyTurn = tightClient.runTurn({
+      bot: { id: 'botB', model: 'model-a', agyConversationId: 'sw-2' },
+      userPrompt: 'SLOW_TURN',
+      cwd: dir,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    fakeNow2 += 10;
+    await assert.rejects(
+      tightClient.runTurn({
+        bot: { id: 'botA', model: 'model-fail-resume-switch', agyConversationId: 'sw-1' },
+        systemPrompt: 'FAIL_REBUILD_NEW',
+        userPrompt: 'fail-switch',
+        cwd: dir,
+      }),
+      /rebuild session\/new failed/
+    );
+    assert.equal(tightClient.getConnectionState().loadedSessionsCount, 1);
+    assert.equal(tightClient.getConnectionState().evictedLruCount, 1);
+    await busyTurn;
+
+    // While sw-2 runs SLOW_TURN again, abort a concurrent session during slow session/set_model ->
+    // prepareSession catch must release preparingSessions and immediately enforce maxWarmSessions=1 via LRU
+    fakeNow2 += 10;
+    const busyTurn2 = tightClient.runTurn({
+      bot: { id: 'botB', model: 'model-a', agyConversationId: 'sw-2' },
+      userPrompt: 'SLOW_TURN',
+      cwd: dir,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    fakeNow2 += 10;
+    const abortCtrl = new AbortController();
+    const abortedTurn = tightClient.runTurn({
+      bot: { id: 'botC', model: 'model-slow-abort' },
+      userPrompt: 'abort-me',
+      cwd: dir,
+      signal: abortCtrl.signal,
+    });
+    setTimeout(() => abortCtrl.abort(), 40);
+    await assert.rejects(abortedTurn, (err) => err?.name === 'AbortError');
+    assert.equal(tightClient.getConnectionState().loadedSessionsCount, 1);
+    assert.equal(tightClient.getConnectionState().evictedLruCount, 2);
+    assert.deepEqual(evictions2[1], { sessionId: 'sw-3', reason: 'lru' });
+    await busyTurn2;
+
+    fakeNow2 += 1500;
+    assert.equal(tightClient.evictIdleSessions(), 1);
+    assert.equal(tightClient.getConnectionState().loadedSessionsCount, 0);
+  } finally {
+    await tightClient.close();
+    await client.close();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('main.mjs exposes consistent acpConnection warm-pool fields on /api/health and /api/bootstrap before and after first ACP turn', async () => {
+  const dir = await createTempDir('agy-bot-cold-warm-conn-');
+  const scriptPath = path.join(dir, 'mock-acp-health.mjs');
+  const prevBin = process.env.AGY_BOT_ACP_BIN;
+  const prevArgs = process.env.AGY_BOT_ACP_ARGS;
+  const prevMax = process.env.AGY_BOT_ACP_MAX_WARM_SESSIONS;
+  const prevTtl = process.env.AGY_BOT_ACP_SESSION_IDLE_TTL_MS;
+  let srv = null;
+
+  try {
+    delete process.env.AGY_BOT_ACP_BIN;
+    delete process.env.AGY_BOT_ACP_ARGS;
+    await fs.writeFile(
+      scriptPath,
+      `
+import readline from 'node:readline';
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') return send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } });
+  if (msg.method === 'session/new') {
+    return send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: 'health-sess-1',
+        models: { currentModelId: 'gemini-3-flash', availableModels: [] },
+        modes: { currentModeId: 'auto' },
+      },
+    });
+  }
+  if (msg.method === 'session/set_model' || msg.method === 'session/set_mode') {
+    return send({ jsonrpc: '2.0', id: msg.id, result: {} });
+  }
+  if (msg.method === 'session/prompt') {
+    const sid = msg.params?.sessionId;
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'pong' } } },
+    });
+    return send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+  }
+});
+`,
+      'utf8'
+    );
+
+    process.env.AGY_BOT_ACP_MAX_WARM_SESSIONS = '4';
+    process.env.AGY_BOT_ACP_SESSION_IDLE_TTL_MS = '45000';
+
+    srv = await startServer({
+      port: 0,
+      standalonePort: 0,
+      dataDir: dir,
+      mockEngine: false,
+      runtimeConfig: {
+        version: 1,
+        acp: {
+          bin: process.execPath,
+          args: [scriptPath],
+        },
+      },
+    });
+    srv.db.setSetting('acp_proxy', { mode: 'direct', customUrl: '' });
+
+    const expectedCold = {
+      connected: false,
+      pid: null,
+      respawnCount: 0,
+      lastExitReason: null,
+      lastExitAt: null,
+      loadedSessionsCount: 0,
+      maxWarmSessions: 4,
+      sessionIdleTtlMs: 45000,
+      evictedLruCount: 0,
+      evictedIdleCount: 0,
+    };
+
+    const coldHealthRes = await fetch(`${srv.url}api/health`);
+    assert.equal(coldHealthRes.status, 200);
+    const coldHealth = await coldHealthRes.json();
+    assert.deepEqual(coldHealth.acpConnection, expectedCold);
+
+    const coldBootstrapRes = await fetch(`${srv.url}api/bootstrap`);
+    assert.equal(coldBootstrapRes.status, 200);
+    const coldBootstrap = await coldBootstrapRes.json();
+    assert.deepEqual(coldBootstrap.acpConnection, expectedCold);
+
+    // Run one real ACP turn so acpClient is lazily instantiated, then verify warm schema matches cold keys exactly
+    const sendRes = await fetch(`${srv.url}api/threads/chief/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'ping', lang: 'en' }),
+    });
+    assert.equal(sendRes.status, 202);
+    const sendBody = await sendRes.json();
+    assert.ok(sendBody.runId);
+
+    for (let i = 0; i < 150; i += 1) {
+      if (srv.orchestrator.getActiveRuns().length === 0) {
+        const msgs = srv.db.getMessages('chief');
+        if (msgs.some((m) => m.role === 'bot' && m.text.includes('pong'))) break;
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    const warmHealthRes = await fetch(`${srv.url}api/health`);
+    const warmHealth = await warmHealthRes.json();
+    const warmBootstrapRes = await fetch(`${srv.url}api/bootstrap`);
+    const warmBootstrap = await warmBootstrapRes.json();
+
+    assert.deepEqual(Object.keys(warmHealth.acpConnection).sort(), Object.keys(expectedCold).sort());
+    assert.deepEqual(Object.keys(warmBootstrap.acpConnection).sort(), Object.keys(expectedCold).sort());
+    assert.equal(warmHealth.acpConnection.connected, true);
+    assert.equal(typeof warmHealth.acpConnection.pid, 'number');
+    assert.equal(warmHealth.acpConnection.loadedSessionsCount, 1);
+    assert.equal(warmHealth.acpConnection.maxWarmSessions, 4);
+    assert.equal(warmHealth.acpConnection.sessionIdleTtlMs, 45000);
+    assert.equal(warmHealth.acpConnection.evictedLruCount, 0);
+    assert.equal(warmHealth.acpConnection.evictedIdleCount, 0);
+    assert.deepEqual(warmBootstrap.acpConnection, warmHealth.acpConnection);
+  } finally {
+    if (srv) await srv.close();
+    if (prevBin === undefined) delete process.env.AGY_BOT_ACP_BIN;
+    else process.env.AGY_BOT_ACP_BIN = prevBin;
+    if (prevArgs === undefined) delete process.env.AGY_BOT_ACP_ARGS;
+    else process.env.AGY_BOT_ACP_ARGS = prevArgs;
+    if (prevMax === undefined) delete process.env.AGY_BOT_ACP_MAX_WARM_SESSIONS;
+    else process.env.AGY_BOT_ACP_MAX_WARM_SESSIONS = prevMax;
+    if (prevTtl === undefined) delete process.env.AGY_BOT_ACP_SESSION_IDLE_TTL_MS;
+    else process.env.AGY_BOT_ACP_SESSION_IDLE_TTL_MS = prevTtl;
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

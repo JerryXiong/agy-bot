@@ -569,12 +569,45 @@ function normalizeUsage(rawUsage, fallbackUsed = 0, contextWindow = 0) {
   };
 }
 
+const DEFAULT_ACP_MAX_WARM_SESSIONS = 6;
+const MAX_ACP_WARM_SESSIONS = 128;
+const DEFAULT_ACP_SESSION_IDLE_TTL_MS = 30 * 60 * 1000;
+const MAX_ACP_TIMER_MS = 2_147_400_000;
+
+function parseBoundedWarmPoolInt(raw, fallback, { min = 1, max = MAX_ACP_TIMER_MS, allowZero = true } = {}) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+  if (parsed === 0) return allowZero ? 0 : fallback;
+  return Math.max(min, Math.min(max, Math.floor(parsed)));
+}
+
+export function resolveAcpWarmPoolConfig(clientOpts = {}, env = process.env) {
+  const rawMax =
+    clientOpts.maxWarmSessions !== undefined ? clientOpts.maxWarmSessions : env?.AGY_BOT_ACP_MAX_WARM_SESSIONS;
+  const rawTtl =
+    clientOpts.sessionIdleTtlMs !== undefined ? clientOpts.sessionIdleTtlMs : env?.AGY_BOT_ACP_SESSION_IDLE_TTL_MS;
+  return {
+    maxWarmSessions: parseBoundedWarmPoolInt(rawMax, DEFAULT_ACP_MAX_WARM_SESSIONS, {
+      min: 1,
+      max: MAX_ACP_WARM_SESSIONS,
+      allowZero: true,
+    }),
+    sessionIdleTtlMs: parseBoundedWarmPoolInt(rawTtl, DEFAULT_ACP_SESSION_IDLE_TTL_MS, {
+      min: 1,
+      max: MAX_ACP_TIMER_MS,
+      allowZero: true,
+    }),
+  };
+}
+
 export function createAcpClient(clientOpts = {}) {
   let child = null;
   let lastSpawnedProc = null;
   let initPromise = null;
   let closed = false;
   let seq = 0;
+  let accessSeq = 0;
   let stdoutBuf = '';
   let cachedModels = [];
   let cachedTier = null;
@@ -583,11 +616,33 @@ export function createAcpClient(clientOpts = {}) {
   let lastExitReason = null;
   let lastExitAt = null;
   let setModelUnsupported = false;
+  let evictedLruCount = 0;
+  let evictedIdleCount = 0;
+  let idleSweepTimer = null;
+
+  const warmPoolConfig = resolveAcpWarmPoolConfig(clientOpts, clientOpts.env || process.env);
+  const nowFn = typeof clientOpts.nowFn === 'function' ? clientOpts.nowFn : () => Date.now();
 
   const pendingRpcs = new Map();
   const sessions = new Map();
   const sessionQueues = new Map();
   const sessionListeners = new Map();
+  const preparingSessions = new Map();
+
+  function acquirePreparing(sessionId) {
+    if (!sessionId) return;
+    preparingSessions.set(sessionId, (preparingSessions.get(sessionId) || 0) + 1);
+  }
+
+  function releasePreparing(sessionId) {
+    if (!sessionId) return;
+    const count = (preparingSessions.get(sessionId) || 0) - 1;
+    if (count > 0) {
+      preparingSessions.set(sessionId, count);
+    } else {
+      preparingSessions.delete(sessionId);
+    }
+  }
 
   function getOrCreateSession(sessionId) {
     let entry = sessions.get(sessionId);
@@ -602,16 +657,132 @@ export function createAcpClient(clientOpts = {}) {
         poisoned: false,
         contextUsed: 0,
         contextWindow: 0,
+        lastUsedAt: nowFn(),
+        lastUsedSeq: ++accessSeq,
       };
       sessions.set(sessionId, entry);
     }
     return entry;
   }
 
+  function touchSession(sessionId) {
+    const entry = sessions.get(sessionId);
+    if (!entry) return null;
+    entry.lastUsedAt = nowFn();
+    entry.lastUsedSeq = ++accessSeq;
+    return entry;
+  }
+
+  function isSessionEvictable(sessionId, entry) {
+    return Boolean(
+      entry &&
+        entry.loaded &&
+        entry.phase === 'idle' &&
+        !entry.drainPromise &&
+        !sessionListeners.has(sessionId) &&
+        !preparingSessions.has(sessionId)
+    );
+  }
+
+  function stopIdleSweepTimer() {
+    if (idleSweepTimer) {
+      clearInterval(idleSweepTimer);
+      idleSweepTimer = null;
+    }
+  }
+
+  function countLoadedSessions() {
+    let count = 0;
+    for (const entry of sessions.values()) {
+      if (entry?.loaded) count += 1;
+    }
+    return count;
+  }
+
+  function ensureIdleSweepTimer() {
+    if (closed || warmPoolConfig.sessionIdleTtlMs <= 0) {
+      stopIdleSweepTimer();
+      return;
+    }
+    if (countLoadedSessions() === 0) {
+      stopIdleSweepTimer();
+      return;
+    }
+    if (idleSweepTimer) return;
+    const intervalMs = Math.min(Math.max(25, Math.floor(warmPoolConfig.sessionIdleTtlMs / 2)), 60_000);
+    idleSweepTimer = setInterval(() => {
+      evictIdleSessions(nowFn());
+    }, intervalMs);
+    idleSweepTimer.unref?.();
+  }
+
+  function evictWarmSession(sessionId, reason) {
+    sessions.delete(sessionId);
+    if (reason === 'idle_ttl') evictedIdleCount += 1;
+    else if (reason === 'lru') evictedLruCount += 1;
+    if (typeof clientOpts.onSessionEvict === 'function') {
+      try {
+        clientOpts.onSessionEvict({ sessionId, reason });
+      } catch {
+        // ignore observer errors
+      }
+    }
+  }
+
+  function evictIdleSessions(nowMs = nowFn(), excludeSessionId = null) {
+    if (warmPoolConfig.sessionIdleTtlMs <= 0) return 0;
+    let evicted = 0;
+    for (const [sid, entry] of Array.from(sessions.entries())) {
+      if (sid === excludeSessionId) continue;
+      if (!isSessionEvictable(sid, entry)) continue;
+      if (nowMs - (entry.lastUsedAt || 0) >= warmPoolConfig.sessionIdleTtlMs) {
+        evictWarmSession(sid, 'idle_ttl');
+        evicted += 1;
+      }
+    }
+    if (countLoadedSessions() === 0) {
+      stopIdleSweepTimer();
+    }
+    return evicted;
+  }
+
+  function evictLruSessions(excludeSessionId = null) {
+    if (warmPoolConfig.maxWarmSessions <= 0) return 0;
+    let loadedCount = countLoadedSessions();
+    if (loadedCount <= warmPoolConfig.maxWarmSessions) return 0;
+    const candidates = [];
+    for (const [sid, entry] of sessions.entries()) {
+      if (sid === excludeSessionId) continue;
+      if (!isSessionEvictable(sid, entry)) continue;
+      candidates.push({ sid, lastUsedAt: entry.lastUsedAt || 0, lastUsedSeq: entry.lastUsedSeq || 0 });
+    }
+    candidates.sort((a, b) => a.lastUsedAt - b.lastUsedAt || a.lastUsedSeq - b.lastUsedSeq);
+    let evicted = 0;
+    for (const c of candidates) {
+      if (loadedCount <= warmPoolConfig.maxWarmSessions) break;
+      evictWarmSession(c.sid, 'lru');
+      loadedCount -= 1;
+      evicted += 1;
+    }
+    if (loadedCount === 0) {
+      stopIdleSweepTimer();
+    }
+    return evicted;
+  }
+
+  function enforceWarmPoolLimits(excludeSessionId = null) {
+    evictIdleSessions(nowFn(), excludeSessionId);
+    evictLruSessions(excludeSessionId);
+    ensureIdleSweepTimer();
+  }
+
   function recordLoadedSession(sessionId, res) {
     const entry = getOrCreateSession(sessionId);
     entry.loaded = true;
     entry.poisoned = false;
+    entry.failedModel = null;
+    entry.lastUsedAt = nowFn();
+    entry.lastUsedSeq = ++accessSeq;
     cacheSessionMetadata(res);
     if (res?.models?.currentModelId) {
       entry.model = res.models.currentModelId;
@@ -619,6 +790,7 @@ export function createAcpClient(clientOpts = {}) {
     if (res?.modes?.currentModeId) {
       entry.mode = res.modes.currentModeId;
     }
+    enforceWarmPoolLimits(sessionId);
     return entry;
   }
 
@@ -632,7 +804,14 @@ export function createAcpClient(clientOpts = {}) {
       phase: 'idle',
       drainPromise: null,
       poisoned,
+      contextUsed: 0,
+      contextWindow: 0,
+      lastUsedAt: nowFn(),
+      lastUsedSeq: ++accessSeq,
     });
+    if (countLoadedSessions() === 0) {
+      stopIdleSweepTimer();
+    }
   }
 
   function isChildAlive(proc = child) {
@@ -692,6 +871,8 @@ function rejectAllPending(err) {
       initPromise = null;
       stdoutBuf = '';
       setModelUnsupported = false;
+      stopIdleSweepTimer();
+      preparingSessions.clear();
       sessions.clear();
       rejectAllPending(transportErr);
     }
@@ -1000,10 +1181,13 @@ function rejectAllPending(err) {
     }
     const workdir = cwd || process.cwd();
     const existingId = bot?.agyConversationId ? String(bot.agyConversationId).trim() : '';
+    evictIdleSessions(nowFn());
     const existingEntry = existingId ? sessions.get(existingId) : null;
     const isPoisoned = Boolean(existingEntry?.poisoned);
 
     if (existingId && !isPoisoned && existingEntry?.loaded) {
+      acquirePreparing(existingId);
+      touchSession(existingId);
       return { sessionId: existingId, reused: true };
     }
 
@@ -1013,6 +1197,7 @@ function rejectAllPending(err) {
           sendRequest('session/resume', { sessionId: existingId, cwd: workdir, mcpServers: [] }, 20000),
           signal
         );
+        acquirePreparing(existingId);
         recordLoadedSession(existingId, resumed);
         return { sessionId: existingId, reused: true };
       } catch (err) {
@@ -1029,6 +1214,7 @@ function rejectAllPending(err) {
               sendRequest('session/load', { sessionId: existingId, cwd: workdir, mcpServers: [] }, 20000),
               signal
             );
+            acquirePreparing(existingId);
             recordLoadedSession(existingId, loaded);
             return { sessionId: existingId, reused: true };
           } catch (loadErr) {
@@ -1077,6 +1263,7 @@ function rejectAllPending(err) {
     if (existingId && existingId !== sessionId && isPoisoned) {
       sessions.delete(existingId);
     }
+    acquirePreparing(sessionId);
     recordLoadedSession(sessionId, created);
     return { sessionId, reused: false };
   }
@@ -1167,6 +1354,16 @@ function rejectAllPending(err) {
       }
       return { ok: true, sessionId };
     } catch (error) {
+      if (sessionId) {
+        const errKind = !signal?.aborted ? classifyAcpError(error) : 'other';
+        if (errKind === 'session_dead') {
+          evictSession(sessionId, { poisoned: false });
+        } else if (errKind === 'model_switch_failed') {
+          evictSession(sessionId, { poisoned: true });
+        }
+        releasePreparing(sessionId);
+        enforceWarmPoolLimits();
+      }
       return { ok: false, error, sessionId };
     }
   }
@@ -1181,6 +1378,8 @@ function rejectAllPending(err) {
     onPermissionRequest,
   }) {
     if (signal?.aborted) {
+      releasePreparing(sessionId);
+      enforceWarmPoolLimits();
       throw signal.reason || makeAbortError();
     }
 
@@ -1188,6 +1387,9 @@ function rejectAllPending(err) {
     sessionEntry.phase = 'running';
     sessionEntry.drainPromise = null;
     sessionEntry.poisoned = false;
+    sessionEntry.lastUsedAt = nowFn();
+    sessionEntry.lastUsedSeq = ++accessSeq;
+    releasePreparing(sessionId);
 
     let partialText = '';
     let thinking = '';
@@ -1419,6 +1621,9 @@ function rejectAllPending(err) {
         ? toolCalls[toolCalls.length - 1].summary || toolCalls[toolCalls.length - 1].name
         : null;
       const errKind = !signal?.aborted ? classifyAcpError(err) : 'other';
+      if (errKind === 'session_dead') {
+        evictSession(sessionId, { poisoned: false });
+      }
       const hasSideEffects = toolOrder.length > 0 || partialText.length > 0;
       const partialProgress = {
         conversationId: sessionId,
@@ -1456,8 +1661,12 @@ function rejectAllPending(err) {
               cur.phase = 'idle';
               cur.drainPromise = null;
               cur.poisoned = false;
+              cur.lastUsedAt = nowFn();
+              cur.lastUsedSeq = ++accessSeq;
+              enforceWarmPoolLimits();
             } else {
               evictSession(sessionId, { poisoned: true });
+              enforceWarmPoolLimits();
             }
           }
         });
@@ -1470,6 +1679,11 @@ function rejectAllPending(err) {
         if (cur?.phase === 'running') {
           cur.phase = 'idle';
           cur.drainPromise = null;
+          cur.lastUsedAt = nowFn();
+          cur.lastUsedSeq = ++accessSeq;
+          enforceWarmPoolLimits(sessionId);
+        } else {
+          enforceWarmPoolLimits();
         }
       }
     }
@@ -1571,6 +1785,7 @@ function rejectAllPending(err) {
 
   async function close() {
     closed = true;
+    stopIdleSweepTimer();
     const proc = child;
     teardownChild(proc, makeTransportError('ACP client closed', 'closed'), { kind: 'closed', kill: true });
   }
@@ -1578,6 +1793,7 @@ function rejectAllPending(err) {
   return {
     runTurn,
     close,
+    evictIdleSessions: () => evictIdleSessions(nowFn()),
     getAvailableModels: () => [...cachedModels],
     getTier: () => cachedTier,
     getSessionContextUsage: (sessionId) => {
@@ -1595,7 +1811,11 @@ function rejectAllPending(err) {
       respawnCount,
       lastExitReason,
       lastExitAt,
-      loadedSessionsCount: Array.from(sessions.values()).filter((s) => s.loaded).length,
+      loadedSessionsCount: countLoadedSessions(),
+      maxWarmSessions: warmPoolConfig.maxWarmSessions,
+      sessionIdleTtlMs: warmPoolConfig.sessionIdleTtlMs,
+      evictedLruCount,
+      evictedIdleCount,
     }),
   };
 }
@@ -1618,9 +1838,22 @@ export function getAcpSessionContextUsage(sessionId) {
 }
 
 export function getAcpConnectionState() {
-  return defaultClient
-    ? defaultClient.getConnectionState()
-    : { connected: false, pid: null, respawnCount: 0, lastExitReason: null, lastExitAt: null, loadedSessionsCount: 0 };
+  if (defaultClient) {
+    return defaultClient.getConnectionState();
+  }
+  const poolDefaults = resolveAcpWarmPoolConfig({}, process.env);
+  return {
+    connected: false,
+    pid: null,
+    respawnCount: 0,
+    lastExitReason: null,
+    lastExitAt: null,
+    loadedSessionsCount: 0,
+    maxWarmSessions: poolDefaults.maxWarmSessions,
+    sessionIdleTtlMs: poolDefaults.sessionIdleTtlMs,
+    evictedLruCount: 0,
+    evictedIdleCount: 0,
+  };
 }
 
 export async function runAcpTurn(opts) {

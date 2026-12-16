@@ -31,6 +31,7 @@ import {
   createAcpClient,
   isAcpAvailable,
   resolveAcpBinary,
+  resolveAcpWarmPoolConfig,
   normalizeAcpProxyConfig,
   resolveEffectiveAcpProxy,
   validateProxyUrl,
@@ -617,10 +618,24 @@ export async function startServer(opts = {}) {
     resolveBinary: () => resolveAcpBinary(process.env, process.platform, runtimeConfig),
     getAvailableModels: () => (acpClient ? acpClient.getAvailableModels() : []),
     getSessionContextUsage: (sessionId) => (acpClient ? acpClient.getSessionContextUsage(sessionId) : null),
-    getConnectionState: () =>
-      acpClient
-        ? acpClient.getConnectionState()
-        : { connected: false, pid: null, respawnCount: 0, lastExitReason: null, lastExitAt: null, loadedSessionsCount: 0 },
+    getConnectionState: () => {
+      if (acpClient) {
+        return acpClient.getConnectionState();
+      }
+      const poolDefaults = resolveAcpWarmPoolConfig({}, process.env);
+      return {
+        connected: false,
+        pid: null,
+        respawnCount: 0,
+        lastExitReason: null,
+        lastExitAt: null,
+        loadedSessionsCount: 0,
+        maxWarmSessions: poolDefaults.maxWarmSessions,
+        sessionIdleTtlMs: poolDefaults.sessionIdleTtlMs,
+        evictedLruCount: 0,
+        evictedIdleCount: 0,
+      };
+    },
     runTurn: (turnOpts) => getOrCreateAcpClient().runTurn(turnOpts),
     close: resetAcpClient,
   };
