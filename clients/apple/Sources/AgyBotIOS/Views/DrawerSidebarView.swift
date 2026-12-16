@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AgyBotCore
 
 /// Airy Grok-inspired left slide-out drawer: single-column bot/group list, sessions, and host footer.
@@ -12,6 +13,7 @@ struct DrawerSidebarView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var searchText = ""
     @State private var sessionPendingDelete: BotSession?
+    @State private var dayBoundaryTick = 0
 
     private var sortedEntities: [Entity] {
         store.entities.sorted { lhs, rhs in
@@ -127,6 +129,12 @@ struct DrawerSidebarView: View {
             .padding(.vertical, 14)
         }
         .background(IOSTheme.canvasBackground(colorScheme))
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            dayBoundaryTick &+= 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            dayBoundaryTick &+= 1
+        }
         .task(id: store.selectedEntity?.id) {
             if let ent = store.selectedEntity, ent.kind != .group {
                 await store.loadSessions(for: ent.id)
@@ -190,8 +198,14 @@ struct DrawerSidebarView: View {
                         }
                         Spacer(minLength: 4)
                         if !entity.lastTime.isEmpty {
-                            Text(entity.lastTime)
-                                .font(.system(size: 12))
+                            let _ = dayBoundaryTick
+                            let displayTime = ChatTimestampFormatter.formatRosterTime(
+                                iso: entity.lastMessageAt,
+                                fallback: entity.lastTime,
+                                language: store.language
+                            )
+                            Text(displayTime)
+                                .font(.system(size: 12).monospacedDigit())
                                 .foregroundStyle(IOSTheme.subtleText(colorScheme))
                         }
                     }

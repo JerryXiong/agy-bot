@@ -12,6 +12,7 @@ struct IOSChatView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var isPinnedToBottom = true
     @State private var showJumpButton = false
+    @State private var dayBoundaryTick = 0
 
     private var threadId: String {
         store.selectedThreadId ?? store.selectedEntity?.id ?? "chief"
@@ -71,9 +72,33 @@ struct IOSChatView: View {
                                 if messages.isEmpty && executingRuns.isEmpty {
                                     emptyConversationView
                                 } else {
-                                    ForEach(messages) { msg in
+                                    let _ = dayBoundaryTick
+                                    ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
+                                        let dayKey = ChatTimestampFormatter.localDayKey(iso: msg.createdAt)
+                                        let prevDayKey = idx > 0 ? ChatTimestampFormatter.localDayKey(iso: messages[idx - 1].createdAt) : nil
+                                        if let dayKey, dayKey != prevDayKey,
+                                           let dayLabel = ChatTimestampFormatter.formatDayDivider(
+                                               iso: msg.createdAt,
+                                               language: store.language
+                                           ) {
+                                            HStack {
+                                                Spacer()
+                                                Text(dayLabel)
+                                                    .font(.system(size: 12, weight: .medium))
+                                                    .foregroundStyle(IOSTheme.subtleText(colorScheme))
+                                                    .padding(.horizontal, 12)
+                                                    .padding(.vertical, 4)
+                                                    .background(
+                                                        Capsule()
+                                                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.1 : 0.06))
+                                                    )
+                                                Spacer()
+                                            }
+                                            .padding(.vertical, 4)
+                                        }
                                         IOSMessageRow(
                                             message: msg,
+                                            dayBoundaryTick: dayBoundaryTick,
                                             store: store,
                                             imageCache: imageCache,
                                             isGroupChat: store.selectedEntity?.kind == .group
@@ -133,6 +158,12 @@ struct IOSChatView: View {
                             if isPinnedToBottom {
                                 proxy.scrollTo("bottom_anchor", anchor: .bottom)
                             }
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                            dayBoundaryTick &+= 1
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                            dayBoundaryTick &+= 1
                         }
 
                         if showJumpButton {
@@ -347,6 +378,7 @@ struct IOSChatView: View {
 
 private struct IOSMessageRow: View {
     let message: ChatMessage
+    var dayBoundaryTick: Int = 0
     @Bindable var store: AppStore
     let imageCache: IOSImageCache
     let isGroupChat: Bool
@@ -354,6 +386,15 @@ private struct IOSMessageRow: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var showReasoning = false
     @State private var showRoutingSteps = false
+
+    private var displayTime: String {
+        let _ = dayBoundaryTick
+        return ChatTimestampFormatter.formatMessageTime(
+            iso: message.createdAt,
+            fallback: message.time,
+            language: store.language
+        )
+    }
 
     var body: some View {
         if message.isRoutingTrace {
@@ -368,34 +409,43 @@ private struct IOSMessageRow: View {
     private var userBubble: some View {
         HStack {
             Spacer(minLength: 56)
-            VStack(alignment: .trailing, spacing: 8) {
-                if !message.attachments.isEmpty {
-                    attachmentStrip(message.attachments, alignTrailing: true)
+            VStack(alignment: .trailing, spacing: 4) {
+                VStack(alignment: .trailing, spacing: 8) {
+                    if !message.attachments.isEmpty {
+                        attachmentStrip(message.attachments, alignTrailing: true)
+                    }
+                    if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(message.text)
+                            .font(.system(size: store.fontSize.iosBodySize))
+                            .lineSpacing(store.fontSize.iosLineSpacing)
+                            .foregroundStyle(IOSTheme.userBubbleText(colorScheme))
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                            .background(
+                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    .fill(IOSTheme.userBubble(colorScheme))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    .strokeBorder(IOSTheme.userBubbleBorder(colorScheme), lineWidth: 0.75)
+                            )
+                    }
                 }
-                if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(message.text)
-                        .font(.system(size: store.fontSize.iosBodySize))
-                        .lineSpacing(store.fontSize.iosLineSpacing)
-                        .foregroundStyle(IOSTheme.userBubbleText(colorScheme))
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
-                        .background(
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .fill(IOSTheme.userBubble(colorScheme))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .strokeBorder(IOSTheme.userBubbleBorder(colorScheme), lineWidth: 0.75)
-                        )
+                .contextMenu {
+                    Button {
+                        UIPasteboard.general.string = message.text
+                        store.showToast(store.t(.iosCopiedToast))
+                    } label: {
+                        Label(store.t(.copy), systemImage: "doc.on.doc")
+                    }
                 }
-            }
-            .contextMenu {
-                Button {
-                    UIPasteboard.general.string = message.text
-                    store.showToast(store.t(.iosCopiedToast))
-                } label: {
-                    Label(store.t(.copy), systemImage: "doc.on.doc")
+
+                if !displayTime.isEmpty {
+                    Text(displayTime)
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(IOSTheme.subtleText(colorScheme))
+                        .padding(.trailing, 4)
                 }
             }
         }
@@ -472,20 +522,23 @@ private struct IOSMessageRow: View {
                 }
             }
 
-            if let meta = message.meta?.reasoning, (meta.model?.isEmpty == false || meta.durationMs != nil) {
-                HStack(spacing: 6) {
-                    if let m = meta.model, !m.isEmpty {
-                        Text(AcpModelCatalog.displayLabel(for: m))
-                    }
-                    if let ms = meta.durationMs, ms > 0 {
-                        Text("· \(String(format: "%.1fs", Double(ms) / 1000.0))")
-                    }
-                    if !message.time.isEmpty {
-                        Text("· \(message.time)")
-                    }
+            let metaParts: [String] = {
+                var parts: [String] = []
+                if let m = message.meta?.reasoning?.model, !m.isEmpty {
+                    parts.append(AcpModelCatalog.displayLabel(for: m))
                 }
-                .font(.system(size: 12))
-                .foregroundStyle(IOSTheme.subtleText(colorScheme))
+                if let ms = message.meta?.reasoning?.durationMs, ms > 0 {
+                    parts.append(String(format: "%.1fs", Double(ms) / 1000.0))
+                }
+                if !displayTime.isEmpty {
+                    parts.append(displayTime)
+                }
+                return parts
+            }()
+            if !metaParts.isEmpty {
+                Text(metaParts.joined(separator: " · "))
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(IOSTheme.subtleText(colorScheme))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
