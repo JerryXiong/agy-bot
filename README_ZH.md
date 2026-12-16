@@ -6,9 +6,9 @@
 
 纯原生 Node.js ESM（内置 `node:sqlite` WAL 持久化），**零第三方 npm 依赖**，通过 Antigravity 原生 Aux Pane Sidecar（`sidecars/client/sidecar.json`）挂载运行。
 
-![Agy Bot macOS 独立 PWA 浅色模式：首席（CEO）派活模式与专员实时工具调用追踪](./docs/images/agy-bot-pwa-light.png)
+![Agy Bot 原生 macOS 客户端浅色模式：群聊派活调度卡片与专员实时推理](./docs/images/macos-light-delegation.png)
 
-> *macOS 独立 PWA 浅色模式（Light Mode）实拍：**首席（CEO）派活模式**运行中——首席自动将排查任务派发给「技术官」并行执行 44 步工具调用并实时回传进度，完成后汇总结论。默认初次安装仅包含 **首席执行官（CEO）** 一个角色，专员、头像与群聊均按需创建。*
+> *原生 SwiftUI macOS 客户端（`AgyBot.app` 浅色模式）：多专员群聊中的 **首席派活模式**——首席自动将任务派发给多个专员并生成实时调度状态卡（`Dispatched to ...`），追踪专员推理与工具执行进度。默认初次安装仅包含 **首席执行官（CEO）** 一个角色，专员、头像与群聊均按需创建。*
 
 ## 核心特性
 
@@ -25,15 +25,15 @@
 
 ### 官方 ACP 云端模型与会话绑定
 
-![Bot 配置抽屉：官方 Antigravity ACP（Gemini 4 Neon XHigh）与常驻 ACP Session ID 绑定](./docs/images/ui-acp-config.png)
+![原生 macOS 检查器：官方 Antigravity ACP 模型选择器与 Apple Speech 语音听写](./docs/images/macos-acp-models.png)
 
-> *右侧 Bot 档案与路由面板：可为专员配置官方 Antigravity ACP 模型（如 `Gemini 4 Neon (XHigh)`）、自定义头像与人设规则，并直观查看与一键重置常驻复用的 **ACP Session Binding** 会话 ID。*
+> *原生 macOS 客户端（`AgyBot.app`）右侧档案检查器：支持在线切换 **官方 Antigravity ACP** 模型（`Gemini 4 Neon / Hydrogen / Carbon`、`Orchestrator`）、自定义头像与人设规则，并内置 **Apple Speech** 实时语音听写。*
 
-### 深色模式与 CEO 派活实拍（macOS PWA）
+### 深色模式与多专员群聊实拍（macOS 原生客户端）
 
-![Agy Bot macOS 独立 PWA 深色模式：首席（CEO）派活模式与实时工具调用追踪](./docs/images/agy-bot-pwa-dark.png)
+![Agy Bot 原生 macOS 客户端深色模式：群聊多工具执行与 Markdown 表格](./docs/images/macos-dark-group.png)
 
-> *macOS 独立 PWA 深色模式（Dark Mode）实拍，展现 **首席（CEO）派活模式** 与专员多工具调用实时进度卡片。*
+> *原生 SwiftUI macOS 客户端深色模式（Dark Mode）实拍，展现多专员群聊中的可折叠 **推理与工具调用** 卡片、Markdown 对比表格及 `@专员` 精准调度。*
 
 <details>
 <summary>多 Bot 群聊与本地生图工作流实拍</summary>
@@ -119,7 +119,7 @@ agy plugin validate ~/.gemini/config/plugins/agy-bot --strict
 
 ## 本机 OpenAI 兼容模型配置
 
-![专员 Bot 实测接入本机 oMLX 模型](./docs/images/ui-local-omlx-zh.png)
+![原生 macOS 客户端专员接入本机 OpenAI 兼容模型实拍](./docs/images/macos-local-omlx.png)
 
 <details>
 <summary>本机端点配置抽屉</summary>

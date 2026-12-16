@@ -6,9 +6,9 @@ A Telegram-style multi-agent IM workbench inside **Antigravity**, powered by **O
 
 Zero external npm dependencies. Built with pure Node.js ESM (`node:sqlite` WAL persistence) and native Antigravity Aux Pane Sidecar integration (`sidecars/client/sidecar.json`).
 
-![Agy Bot macOS PWA Light Mode — Chief (CEO) Delegation Mode & Live Specialist Tool Tracking](./docs/images/agy-bot-pwa-light.png)
+![Agy Bot Native macOS App Light Mode — Chief Group Delegation & Live Specialist Execution](./docs/images/macos-light-delegation.png)
 
-> *Live macOS standalone PWA Light Mode showcase: **Chief (CEO) Delegation Mode** in action — Chief dispatches an investigation to a specialist, tracks live tool calls across 44 steps, and synthesizes the final report. Fresh installations start cleanly with only **Chief (CEO)** while specialists, avatars, and groups are created on demand.*
+> *Native SwiftUI macOS App (`AgyBot.app`, Light Mode): **Chief Delegation Mode** inside a multi-agent group — Chief dispatches tasks to multiple specialists with live routing status cards (`Dispatched to ...`) and real-time reasoning/tool execution. Fresh installations start cleanly with only **Chief (CEO)** while specialists, avatars, and groups are created on demand.*
 
 ## Why Agy Bot
 
@@ -25,15 +25,15 @@ Zero external npm dependencies. Built with pure Node.js ESM (`node:sqlite` WAL p
 
 ### Official ACP Cloud Model & Session Binding
 
-![Bot Profile & Routing — Official Antigravity ACP (Gemini 4 Neon XHigh) & Persistent ACP Session ID](./docs/images/ui-acp-config.png)
+![Native macOS Inspector — Official Antigravity ACP Model Picker & Apple Speech Dictation](./docs/images/macos-acp-models.png)
 
-> *Per-bot profile drawer showing Official Antigravity ACP (`Gemini 4 Neon (XHigh)`), custom avatar & persona controls, and persistent **ACP Session Binding** (warm resident context reuse with one-click session reset).*
+> *Native macOS client (`AgyBot.app`) showing the Inspector panel with live **Official Antigravity ACP** model selection (`Gemini 4 Neon / Hydrogen / Carbon`, `Orchestrator`), custom avatar & persona guidelines, and built-in **Apple Speech** voice dictation.*
 
-### Dark Mode & Chief Delegation (macOS PWA)
+### Dark Mode & Multi-Tool Group Chat (macOS App)
 
-![Agy Bot macOS PWA Dark Mode — Chief Delegation Mode & Live Specialist Execution](./docs/images/agy-bot-pwa-dark.png)
+![Agy Bot Native macOS App Dark Mode — Group Chat, 5-Tool Execution & Markdown Tables](./docs/images/macos-dark-group.png)
 
-> *macOS standalone PWA Dark Mode displaying **Chief (CEO) Delegation Mode** with live multi-tool specialist execution tracking.*
+> *Native SwiftUI macOS App Dark Mode displaying a multi-agent group thread with collapsible **Reasoning & Tool Calls**, crisp Markdown tables, and `@mention` routing.*
 
 <details>
 <summary>Multi-Bot Group Chat & Local Image Generation Showcase</summary>
@@ -119,7 +119,7 @@ Starting in **`v0.3.2`**, persistent user data (`agy-bot.db`, `avatars/`, `uploa
 
 ## Local OpenAI-Compatible Models
 
-![Local oMLX Model Running Live in Specialist Chat](./docs/images/ui-local-omlx-en.png)
+![Local OpenAI-Compatible Model Running Live in Native macOS Specialist Chat](./docs/images/macos-local-omlx.png)
 
 <details>
 <summary>Endpoint Settings Drawer</summary>
