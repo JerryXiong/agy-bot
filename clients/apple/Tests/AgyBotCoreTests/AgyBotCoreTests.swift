@@ -835,4 +835,29 @@ final class AgyBotCoreTests: XCTestCase {
         XCTAssertEqual(ChatTimestampFormatter.formatMessageTime(iso: "not-a-date", fallback: "22:13", language: .zh, now: now, calendar: cal), "22:13")
         XCTAssertNil(ChatTimestampFormatter.localDayKey(iso: "", calendar: cal))
     }
+
+    @MainActor
+    func testSuspendAndResumeLifecycle() async {
+        let suiteName = "AgyBotCoreTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        let store = AppStore(secretStore: InMemorySecretStore(), defaults: defaults)
+
+        store.entities = [Entity(id: "chief", kind: .chief, name: "Chief")]
+        store.suspendForBackground()
+        XCTAssertEqual(store.entities.count, 1)
+
+        await store.resumeFromBackground()
+        XCTAssertEqual(store.entities.count, 1)
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    func testPairingURIParserTailscaleAndEncodedHost() throws {
+        let raw = "agybot://pair?v=1&url=https%3A%2F%2Fmac.tail1234.ts.net%3A8790&code=ABCD-EFGH-1234&host=Mac%20Studio"
+        let parsed = try PairingURIParser.parse(raw)
+        XCTAssertEqual(parsed.version, 1)
+        XCTAssertEqual(parsed.baseURL, "https://mac.tail1234.ts.net:8790")
+        XCTAssertEqual(parsed.code, "ABCD-EFGH-1234")
+        XCTAssertEqual(parsed.hostName, "Mac Studio")
+    }
 }

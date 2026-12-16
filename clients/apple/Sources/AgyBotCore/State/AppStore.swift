@@ -182,7 +182,11 @@ public final class AppStore {
         if let existingCid = defaults.string(forKey: DefaultsKeys.clientId), !existingCid.isEmpty {
             self.clientId = existingCid
         } else {
+            #if os(iOS)
+            let cid = "ios_\(UUID().uuidString.prefix(12))"
+            #else
             let cid = "mac_\(UUID().uuidString.prefix(12))"
+            #endif
             defaults.set(cid, forKey: DefaultsKeys.clientId)
             self.clientId = cid
         }
@@ -312,6 +316,14 @@ public final class AppStore {
     public func start() async {
         onHotkeyChanged?(hotkeyPreset)
 
+        #if os(iOS)
+        if let profile = activeProfile ?? profiles.first {
+            await connect(to: profile)
+        } else {
+            connectionStatus = .idle
+            showOnboardingSheet = true
+        }
+        #else
         // If user explicitly saved a remote profile as active, connect to it directly
         if let profile = activeProfile, profile.kind == .remote {
             await connect(to: profile)
@@ -319,6 +331,33 @@ public final class AppStore {
         }
 
         await resolveLocalEngineAndConnect()
+        #endif
+    }
+
+    public func resumeFromBackground() async {
+        if let profile = activeProfile, let client = apiClient {
+            if case .authRequired = connectionStatus {
+                await connect(to: profile)
+                return
+            }
+            if case .offline = connectionStatus {
+                await connect(to: profile)
+                return
+            }
+            await hydrateFromServer(forceBootstrap: entities.isEmpty || syncCursor == 0)
+            if sseTask == nil {
+                let baseURL = await client.currentBaseURL()
+                let token = await client.currentToken()
+                startSSE(baseURL: baseURL, token: token)
+                startHealthPolling()
+            }
+        } else if let profile = activeProfile ?? profiles.first {
+            await connect(to: profile)
+        }
+    }
+
+    public func suspendForBackground() {
+        disconnectSSE()
     }
 
     /// Single-protocol local engine resolver:
@@ -555,7 +594,8 @@ public final class AppStore {
         }
 
         // 2. Network Hydration: enforce single canonical v0.3.2+ protocol (zero dual-protocol fallbacks)
-        if let health = try? await client.health(timeout: 3.0) {
+        let probeTimeout: TimeInterval = isLoopbackURL(url) ? 3.0 : 5.0
+        if let health = try? await client.health(timeout: probeTimeout) {
             serverHealth = health
             serverCapabilities = Set(health.capabilities ?? [])
             if let avail = health.acpAvailable {
@@ -1041,15 +1081,20 @@ public final class AppStore {
         let tempClient = AgyBotAPIClient(baseURL: url)
         let cleanDevice = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
         #if os(macOS)
+        let pairPlatform = "macos"
         let fallbackHost = Host.current().localizedName ?? "Mac Client"
+        #elseif os(iOS)
+        let pairPlatform = "ios"
+        let fallbackHost = "iPhone"
         #else
+        let pairPlatform = "apple"
         let fallbackHost = "Apple Client"
         #endif
         let effectiveDevice = cleanDevice.isEmpty ? fallbackHost : cleanDevice
         let exchanged = try await tempClient.exchangePairingCode(
             code: pairingCode.trimmingCharacters(in: .whitespacesAndNewlines),
             deviceName: effectiveDevice,
-            platform: "macos"
+            platform: pairPlatform
         )
 
         let displayName = (profileName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

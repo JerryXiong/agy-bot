@@ -405,6 +405,36 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case voiceLocaleSwitchTooltip
     case voiceLocaleUnavailable
     case acpDiscoveredModels
+    case iosScanQrTitle
+    case iosScanQrHint
+    case iosScanQrCameraDenied
+    case iosManualConnectToggle
+    case iosConfirmPairBtn
+    case iosQuickSwitchModel
+    case iosReadOnlyContext
+    case iosManageOnMacHint
+    case iosModelsEmptyHint
+    case iosAttachCamera
+    case iosAttachPhotos
+    case iosAttachFiles
+    case iosVoiceListening
+    case iosVoiceTapToStop
+    case iosVoiceNoMic
+    case iosSessionsSection
+    case iosNoHostTitle
+    case iosNoHostSubtitle
+    case iosReconnectNow
+    case iosDeleteSessionConfirm
+    case iosDeleteSessionBtn
+    case iosCopiedToast
+    case iosEmptyGreeting
+    case iosStarterChip1
+    case iosStarterChip2
+    case iosStarterChip3
+    case iosJumpToBottom
+    case iosInterruptSend
+    case iosPairAnotherMac
+    case iosAppInfoSection
 }
 
 public enum L10n {
@@ -696,6 +726,36 @@ public enum L10n {
         .voiceLocaleSwitchTooltip: "Speech recognition language",
         .voiceLocaleUnavailable: "Apple Speech recognizer is unavailable for {locale}. Enable Dictation for this language in macOS System Settings -> Keyboard.",
         .acpDiscoveredModels: "ACP Discovered",
+        .iosScanQrTitle: "Scan Mac QR Code",
+        .iosScanQrHint: "Open Agy Bot on your Mac -> Settings -> Pairing, then point the camera at the QR code.",
+        .iosScanQrCameraDenied: "Camera permission is required to scan the Mac pairing QR code. Allow Camera in iOS Settings.",
+        .iosManualConnectToggle: "Or enter pairing details manually",
+        .iosConfirmPairBtn: "Confirm & Pair Host",
+        .iosQuickSwitchModel: "Switch Model",
+        .iosReadOnlyContext: "Context Window (Read-Only)",
+        .iosManageOnMacHint: "Create bots, edit prompts & configure engines on Mac",
+        .iosModelsEmptyHint: "No models reported by Mac host yet.",
+        .iosAttachCamera: "Take Photo",
+        .iosAttachPhotos: "Photo Library",
+        .iosAttachFiles: "Choose File",
+        .iosVoiceListening: "Listening...",
+        .iosVoiceTapToStop: "Tap mic to stop",
+        .iosVoiceNoMic: "Microphone unavailable on this device.",
+        .iosSessionsSection: "Sessions",
+        .iosNoHostTitle: "Connect Your Mac",
+        .iosNoHostSubtitle: "Scan the pairing QR code from Agy Bot on your Mac (via Tailscale HTTPS) to start chatting anywhere.",
+        .iosReconnectNow: "Reconnect",
+        .iosDeleteSessionConfirm: "Delete this archived session from Mac host?",
+        .iosDeleteSessionBtn: "Delete Session",
+        .iosCopiedToast: "Copied to clipboard",
+        .iosEmptyGreeting: "How can {name} help today?",
+        .iosStarterChip1: "Summarize recent updates",
+        .iosStarterChip2: "Review my current task",
+        .iosStarterChip3: "Draft a quick plan",
+        .iosJumpToBottom: "Scroll to bottom",
+        .iosInterruptSend: "Interrupt & Send Now",
+        .iosPairAnotherMac: "Pair Another Mac",
+        .iosAppInfoSection: "App & Host Info",
     ]
 
     public static let zh: [L10nKey: String] = [
@@ -986,6 +1046,36 @@ public enum L10n {
         .voiceLocaleSwitchTooltip: "切换语音识别语言",
         .voiceLocaleUnavailable: "当前系统不支持 {locale} 语音识别，请在 macOS「系统设置 -> 键盘 -> 听写」中启用对应语言。",
         .acpDiscoveredModels: "ACP 自动发现",
+        .iosScanQrTitle: "扫描 Mac 配对二维码",
+        .iosScanQrHint: "在 Mac 版 Agy Bot 打开「设置 -> 远程配对」，将镜头对准二维码即可秒连。",
+        .iosScanQrCameraDenied: "需要相机权限以扫描 Mac 配对二维码，请在 iOS 设置中开启相机权限。",
+        .iosManualConnectToggle: "或手动输入配对信息",
+        .iosConfirmPairBtn: "确认配对并连接",
+        .iosQuickSwitchModel: "切换模型",
+        .iosReadOnlyContext: "上下文窗口（只读）",
+        .iosManageOnMacHint: "新建专员、编辑人设与配置引擎请在 Mac 端完成",
+        .iosModelsEmptyHint: "Mac 宿主机暂未上报可用模型。",
+        .iosAttachCamera: "拍照",
+        .iosAttachPhotos: "照片图库",
+        .iosAttachFiles: "选取文件",
+        .iosVoiceListening: "正在聆听...",
+        .iosVoiceTapToStop: "轻点麦克风停止",
+        .iosVoiceNoMic: "当前设备无可用麦克风。",
+        .iosSessionsSection: "会话历史",
+        .iosNoHostTitle: "连接你的 Mac 宿主机",
+        .iosNoHostSubtitle: "扫描 Mac 端 Agy Bot 的 Tailscale HTTPS 配对二维码，随时随地轻便对话。",
+        .iosReconnectNow: "重新连接",
+        .iosDeleteSessionConfirm: "确定从 Mac 宿主机删除这条归档会话吗？",
+        .iosDeleteSessionBtn: "删除会话",
+        .iosCopiedToast: "已复制到剪贴板",
+        .iosEmptyGreeting: "{name} 随时待命，想聊点什么？",
+        .iosStarterChip1: "帮我总结今天的关键进展",
+        .iosStarterChip2: "排查一下手头这个任务",
+        .iosStarterChip3: "快速列一个行动方案",
+        .iosJumpToBottom: "回到底部",
+        .iosInterruptSend: "打断并立刻发送",
+        .iosPairAnotherMac: "配对另一台 Mac",
+        .iosAppInfoSection: "客户端与宿主机信息",
     ]
 
     public static func text(_ key: L10nKey, lang: AppLanguage, vars: [String: String] = [:]) -> String {

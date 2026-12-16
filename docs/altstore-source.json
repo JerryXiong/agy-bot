@@ -1,0 +1,41 @@
+{
+  "name": "Agy Bot",
+  "subtitle": "Grok-style iPhone companion for Agy Bot Mac hosts",
+  "description": "Lightweight native SwiftUI iPhone companion client for Agy Bot. Connect securely over Tailscale HTTPS by scanning your Mac's pairing QR code to chat with Chief & specialist bots, approve tool permissions remotely, dictate with Apple Speech, and switch sessions or models on the go.",
+  "identifier": "com.jerryxiong.agybot.source",
+  "website": "https://github.com/JerryXiong/agy-bot",
+  "tintColor": "#2563EB",
+  "apps": [
+    {
+      "name": "Agy Bot",
+      "bundleIdentifier": "com.jerryxiong.agybot.ios",
+      "developerName": "Jerry Xiong (@Jerry_Galaxy)",
+      "subtitle": "Multi-agent AI chat companion for Mac hosts",
+      "localizedDescription": "Lightweight Grok-inspired SwiftUI iPhone companion for Agy Bot.\n\nFeatures:\n- Instant QR code pairing via Tailscale HTTPS\n- Full-screen chat with left drawer for bots, groups, and sessions\n- Remote tool permission approvals\n- Live streaming Markdown, syntax-highlighted code copy, and image lightbox\n- Apple Speech tap-to-dictate and photo/file attachments\n- Quick model switcher and read-only context window indicator",
+      "iconURL": "https://raw.githubusercontent.com/JerryXiong/agy-bot/main/assets/icon-512.png",
+      "tintColor": "#2563EB",
+      "category": "productivity",
+      "screenshots": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSCameraUsageDescription": "Scan Mac pairing QR codes and capture photos to send in Agy Bot chats.",
+          "NSMicrophoneUsageDescription": "Dictate messages with your voice using Apple Speech.",
+          "NSPhotoLibraryUsageDescription": "Attach photos from your library to Agy Bot conversations.",
+          "NSSpeechRecognitionUsageDescription": "Convert voice dictation into message drafts on your iPhone."
+        }
+      },
+      "versions": [
+        {
+          "version": "0.3.3",
+          "date": "2026-12-15",
+          "localizedDescription": "Initial iPhone release: Grok-inspired drawer UI, QR pairing, remote permission approvals, streaming Markdown, and Apple Speech dictation.",
+          "downloadURL": "https://github.com/JerryXiong/agy-bot/releases/download/v0.3.3/AgyBot-iOS-v0.3.3-unsigned.ipa",
+          "size": 0,
+          "minOSVersion": "17.0"
+        }
+      ]
+    }
+  ],
+  "news": []
+}

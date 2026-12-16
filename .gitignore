@@ -12,4 +12,7 @@ clients/apple/.build/
 clients/apple/.swiftpm/
 *.app
 *.dmg
+*.ipa
+*.xcarchive
+xcuserdata/
 *.local.env
