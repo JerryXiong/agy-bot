@@ -2,6 +2,10 @@ import SwiftUI
 import AppKit
 import AgyBotCore
 
+private var isDevPreviewBundle: Bool {
+    Bundle.main.bundleIdentifier?.hasSuffix(".dev") == true
+}
+
 @MainActor
 final class AgyBotAppDelegate: NSObject, NSApplicationDelegate {
     var store: AppStore?
@@ -12,12 +16,14 @@ final class AgyBotAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        // Stay resident in Menu Bar when user closes the main window
-        return false
+        // Dev preview exits when its window closes; stable host stays resident in Menu Bar
+        return isDevPreviewBundle
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        ManagedSidecarManager.shared.stop()
+        if !isDevPreviewBundle {
+            ManagedSidecarManager.shared.stop()
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -56,7 +62,7 @@ struct AgyBotMacApp: App {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        Window("Agy Bot", id: "main") {
+        Window(isDevPreviewBundle ? "Agy Bot Dev" : "Agy Bot", id: "main") {
             MainSplitView(store: store)
                 .preferredColorScheme(store.appearance.preferredColorScheme)
                 .frame(minWidth: 820, minHeight: 560)
@@ -69,8 +75,7 @@ struct AgyBotMacApp: App {
                     appDelegate.summonMainWindow()
                 }
         }
-        .windowStyle(.titleBar)
-        .windowToolbarStyle(.unified(showsTitle: false))
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1120, height: 740)
         .commands {
             CommandGroup(after: .newItem) {
@@ -116,7 +121,8 @@ struct AgyBotMacApp: App {
         } label: {
             MenuBarStatusLabel(
                 unread: store.totalUnreadCount,
-                running: store.activeRunCount
+                running: store.activeRunCount,
+                isDev: isDevPreviewBundle
             )
         }
 
@@ -142,25 +148,27 @@ struct AgyBotMacApp: App {
         store.onUnreadChanged = { count in
             DesktopNotificationManager.shared.updateDockBadge(count: count)
         }
-        store.onHotkeyChanged = { preset in
-            GlobalHotkeyManager.shared.configure(preset: preset) {
+        if !isDevPreviewBundle {
+            store.onHotkeyChanged = { preset in
+                GlobalHotkeyManager.shared.configure(preset: preset) {
+                    appDelegate.summonMainWindow()
+                }
+            }
+            store.onEnsureManagedSidecar = {
+                await ManagedSidecarManager.shared.ensureStarted(preferredPort: 8790)
+            }
+            store.onStartBuiltInSidecarOnPort = { port in
+                await ManagedSidecarManager.shared.ensureStarted(preferredPort: port)
+            }
+            store.onIsManagedSidecarRunning = {
+                ManagedSidecarManager.shared.isRunning
+            }
+            store.onRestartManagedSidecar = {
+                await ManagedSidecarManager.shared.restart()
+            }
+            GlobalHotkeyManager.shared.configure(preset: store.hotkeyPreset) {
                 appDelegate.summonMainWindow()
             }
-        }
-        store.onEnsureManagedSidecar = {
-            await ManagedSidecarManager.shared.ensureStarted(preferredPort: 8790)
-        }
-        store.onStartBuiltInSidecarOnPort = { port in
-            await ManagedSidecarManager.shared.ensureStarted(preferredPort: port)
-        }
-        store.onIsManagedSidecarRunning = {
-            ManagedSidecarManager.shared.isRunning
-        }
-        store.onRestartManagedSidecar = {
-            await ManagedSidecarManager.shared.restart()
-        }
-        GlobalHotkeyManager.shared.configure(preset: store.hotkeyPreset) {
-            appDelegate.summonMainWindow()
         }
     }
 }
@@ -168,10 +176,15 @@ struct AgyBotMacApp: App {
 private struct MenuBarStatusLabel: View {
     let unread: Int
     let running: Int
+    let isDev: Bool
 
     var body: some View {
         HStack(spacing: 4) {
             Image(nsImage: Self.menuBarMark(running: running > 0))
+            if isDev {
+                Text("DEV")
+                    .font(.system(size: 8.5, weight: .bold))
+            }
             if unread > 0 {
                 Text(unread > 99 ? "99+" : "\(unread)")
                     .font(.caption2.monospacedDigit())

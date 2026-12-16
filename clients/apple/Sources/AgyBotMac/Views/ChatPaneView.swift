@@ -6,11 +6,14 @@ import AgyBotCore
 struct ChatPaneView: View {
     @Bindable var store: AppStore
     let entity: Entity
+    var isSidebarCollapsed: Bool = false
+    var toggleSidebar: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var showModelPopover = false
     @State private var showSessionsPopover = false
     @State private var isDropTargeted = false
+    @State private var isSidebarToggleHovered = false
 
     private var hasActiveRun: Bool { store.runningThreadIds.contains(entity.id) }
     private var hasPendingPermission: Bool { !store.pendingPermissions(for: entity.id).isEmpty }
@@ -30,6 +33,7 @@ struct ChatPaneView: View {
                 ComposerView(store: store, entity: entity)
                     .zIndex(10)
             }
+            .ignoresSafeArea(.container, edges: .top)
             .background(AgyTheme.canvasBackground(colorScheme))
 
             if isDropTargeted {
@@ -58,6 +62,28 @@ struct ChatPaneView: View {
 
     private var chatHeader: some View {
         HStack(spacing: 10) {
+            if isSidebarCollapsed {
+                Color.clear
+                    .frame(width: 66, height: 1)
+
+                Button {
+                    toggleSidebar?()
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(isSidebarToggleHovered ? Color.primary : Color.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(isSidebarToggleHovered ? Color.primary.opacity(0.08) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { isSidebarToggleHovered = $0 }
+                .help("Toggle Sidebar")
+            }
+
             EntityAvatarView(
                 entity: entity,
                 allEntities: store.entities,
@@ -71,7 +97,7 @@ struct ChatPaneView: View {
                     Text(entity.name)
                         .font(.system(size: 14, weight: .semibold))
                         .lineLimit(1)
-                    if !entity.role.isEmpty {
+                    if !entity.role.isEmpty && !(entity.kind == .group && entity.role == entity.subtitle) {
                         Text(entity.role)
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.secondary)
@@ -108,7 +134,8 @@ struct ChatPaneView: View {
                 }
             }
 
-            Spacer()
+            WindowDragArea()
+                .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34)
 
             HStack(spacing: 4) {
                 if entity.kind != .group {

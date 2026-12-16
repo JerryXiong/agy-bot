@@ -283,6 +283,7 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case acpDiagProxy
     case acpDiagBinary
     case acpDiagSidecarMode
+    case acpDiagRemoteHost
     case acpModeManaged
     case acpModePlugin
     case acpModeRemote
@@ -573,6 +574,7 @@ public enum L10n {
         .acpDiagProxy: "Upstream Proxy",
         .acpDiagBinary: "CLI Binary",
         .acpDiagSidecarMode: "Host Mode",
+        .acpDiagRemoteHost: "Remote Host",
         .acpModeManaged: "Built-in",
         .acpModePlugin: "Plugin",
         .acpModeRemote: "Remote",
@@ -862,6 +864,7 @@ public enum L10n {
         .acpDiagProxy: "上游代理",
         .acpDiagBinary: "agy 路径",
         .acpDiagSidecarMode: "托管模式",
+        .acpDiagRemoteHost: "远程主机",
         .acpModeManaged: "内置托管",
         .acpModePlugin: "插件复用",
         .acpModeRemote: "远程宿主机",

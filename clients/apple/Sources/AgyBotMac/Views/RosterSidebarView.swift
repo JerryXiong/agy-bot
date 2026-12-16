@@ -4,8 +4,11 @@ import AgyBotCore
 
 struct RosterSidebarView: View {
     @Bindable var store: AppStore
+    var toggleSidebar: (() -> Void)? = nil
     @State private var searchText = ""
     @State private var showAcpDiagPopover = false
+    @State private var isCreateHovered = false
+    @State private var isSidebarToggleHovered = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openSettings) private var openSettings
 
@@ -21,92 +24,50 @@ struct RosterSidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Top Server Switcher & Quick Create Bar
-            HStack(spacing: 8) {
-                Menu {
-                    ForEach(store.profiles) { profile in
-                        Button {
-                            Task { await store.connect(to: profile) }
-                        } label: {
-                            HStack {
-                                Image(systemName: profile.kind == .local ? "desktopcomputer" : "network")
-                                Text(profile.name)
-                                if profile.id == store.activeProfileId {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                    if !store.profiles.isEmpty { Divider() }
-                    Button {
-                        store.showOnboardingSheet = true
-                    } label: {
-                        Label(store.t(.addServer), systemImage: "plus.circle")
-                    }
-                    if store.isLocalHostConnected {
-                        Button {
-                            openSettingsTab(.pairing)
-                        } label: {
-                            Label(store.t(.pairingPairAnotherDevice), systemImage: "qrcode")
-                        }
-                    }
-                    Divider()
-                    Button {
-                        openSettingsTab(nil)
-                    } label: {
-                        Label("\(store.t(.settings))...", systemImage: "gearshape")
-                    }
+            // Titlebar-aligned control strip (traffic lights + sidebar toggle + drag area + new chat)
+            HStack(spacing: 4) {
+                Color.clear
+                    .frame(width: 72, height: 1)
+
+                Button {
+                    toggleSidebar?()
                 } label: {
-                    HStack(spacing: 7) {
-                        Circle()
-                            .fill(statusDotColor)
-                            .frame(width: 8, height: 8)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(sidebarEngineTitle)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(sidebarEngineTint)
-                                .lineLimit(1)
-                            Text(sidebarEngineSubtitle)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 2)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(sidebarEngineTint.opacity(colorScheme == .dark ? 0.14 : 0.08))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(sidebarEngineTint.opacity(0.28), lineWidth: 0.7)
-                    )
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(isSidebarToggleHovered ? Color.primary : Color.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isSidebarToggleHovered ? Color.primary.opacity(0.08) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton)
+                .buttonStyle(.plain)
+                .onHover { isSidebarToggleHovered = $0 }
+                .help("Toggle Sidebar")
+
+                WindowDragArea()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 Button {
                     store.showCreateSheet = true
                 } label: {
                     Image(systemName: "square.and.pencil")
-                        .font(.system(size: 14, weight: .medium))
-                        .frame(width: 28, height: 28)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(isCreateHovered ? Color.primary : Color.secondary)
+                        .frame(width: 26, height: 26)
                         .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(AgyTheme.accent(colorScheme).opacity(0.14))
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isCreateHovered ? Color.primary.opacity(0.08) : Color.clear)
                         )
-                        .foregroundStyle(AgyTheme.accent(colorScheme))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .onHover { isCreateHovered = $0 }
                 .help(store.t(.newBotOrGroup))
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
+            .padding(.trailing, 10)
+            .frame(height: 38)
 
             // Search Field
             HStack(spacing: 6) {
@@ -128,15 +89,14 @@ struct RosterSidebarView: View {
                 }
             }
             .padding(.horizontal, 9)
-            .padding(.vertical, 6)
+            .frame(height: 28)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color.primary.opacity(0.055))
             )
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
+            .padding(.top, 2)
             .padding(.bottom, 8)
-
-            Divider().overlay(AgyTheme.hairline(colorScheme))
 
             // Roster List
             ScrollView {
@@ -198,6 +158,7 @@ struct RosterSidebarView: View {
             // Subtle Version & Build Commit Strip (click -> Settings > About)
             versionFooterStrip
         }
+        .ignoresSafeArea(.container, edges: .top)
         .background(.ultraThinMaterial)
     }
 
@@ -351,6 +312,7 @@ struct RosterSidebarView: View {
                 Circle().fill(info.color).frame(width: 8, height: 8)
                 Text(store.t(.acpDiagTitle))
                     .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
                 Spacer()
                 if let ver = health?.formattedVersion {
                     Text(ver)
@@ -372,6 +334,12 @@ struct RosterSidebarView: View {
                         store.t(.acpDiagSidecarMode),
                         value: health?.pid.map { "\(badge) (PID \($0))" } ?? badge
                     )
+                }
+
+                if store.sidecarOrigin == .remote,
+                   let hostName = store.activeProfile?.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !hostName.isEmpty {
+                    diagRow(store.t(.acpDiagRemoteHost), value: hostName)
                 }
 
                 if let url = store.activeProfile?.baseURL, !url.isEmpty {
@@ -465,11 +433,21 @@ struct RosterSidebarView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                } else if store.sidecarOrigin == .remote {
+                    Button {
+                        showAcpDiagPopover = false
+                        openSettingsTab(.servers)
+                    } label: {
+                        Label(store.t(.settingsServers), systemImage: "network")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
             }
         }
         .padding(12)
-        .frame(width: 300)
+        .frame(width: 320)
     }
 
     private func diagRow(
@@ -488,61 +466,6 @@ struct RosterSidebarView: View {
                 .foregroundStyle(valueColor)
                 .lineLimit(1)
                 .truncationMode(.middle)
-        }
-    }
-
-    private var sidebarEngineTitle: String {
-        let portSuffix: String = {
-            if let port = store.activePort, port != 8790 {
-                return " :\(port)"
-            }
-            return ""
-        }()
-        switch store.sidecarOrigin {
-        case .managedBuiltIn:
-            return "\(store.t(.engineBadgeBuiltIn))\(portSuffix)"
-        case .externalPlugin:
-            return "\(store.t(.engineBadgePlugin))\(portSuffix)"
-        case .remote:
-            return store.activeProfile?.name ?? store.t(.engineBadgeRemote)
-        case .unknown:
-            return store.activeProfile?.name ?? store.t(.appName)
-        }
-    }
-
-    private var sidebarEngineSubtitle: String {
-        if let ver = store.serverHealth?.version, !ver.isEmpty, store.connectionStatus == .live {
-            return "\(statusText) · v\(ver)"
-        }
-        return statusText
-    }
-
-    private var sidebarEngineTint: Color {
-        switch store.sidecarOrigin {
-        case .managedBuiltIn: return AgyTheme.accent(colorScheme)
-        case .externalPlugin: return .green
-        case .remote: return .purple
-        case .unknown: return .primary
-        }
-    }
-
-    private var statusDotColor: Color {
-        switch store.connectionStatus {
-        case .live: return .green
-        case .connecting, .probing, .reconnecting: return .orange
-        case .authRequired: return .yellow
-        case .offline, .idle: return .red
-        }
-    }
-
-    private var statusText: String {
-        switch store.connectionStatus {
-        case .live: return store.t(.statusLive)
-        case .probing: return store.t(.probingLocal)
-        case .connecting: return store.t(.statusConnecting)
-        case .reconnecting: return store.t(.statusReconnecting)
-        case .authRequired: return store.t(.statusAuthRequired)
-        case .offline, .idle: return store.t(.statusOffline)
         }
     }
 }

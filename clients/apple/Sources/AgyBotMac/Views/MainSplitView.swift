@@ -1,26 +1,43 @@
 import SwiftUI
+import AppKit
 import AgyBotCore
 
 struct MainSplitView: View {
     @Bindable var store: AppStore
     @Environment(\.colorScheme) private var colorScheme
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+
+    private func toggleSidebar() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            columnVisibility = (columnVisibility == .detailOnly) ? .all : .detailOnly
+        }
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            NavigationSplitView {
-                RosterSidebarView(store: store)
+            NavigationSplitView(columnVisibility: $columnVisibility) {
+                RosterSidebarView(store: store, toggleSidebar: toggleSidebar)
                     .navigationSplitViewColumnWidth(min: 230, ideal: 268, max: 340)
             } detail: {
                 if let entity = store.selectedEntity {
-                    ChatPaneView(store: store, entity: entity)
-                        .inspector(isPresented: $store.showInspector) {
-                            BotInspectorView(store: store, entity: entity)
-                                .inspectorColumnWidth(min: 270, ideal: 310, max: 380)
-                        }
+                    ChatPaneView(
+                        store: store,
+                        entity: entity,
+                        isSidebarCollapsed: columnVisibility == .detailOnly,
+                        toggleSidebar: toggleSidebar
+                    )
+                    .inspector(isPresented: $store.showInspector) {
+                        BotInspectorView(store: store, entity: entity)
+                            .inspectorColumnWidth(min: 270, ideal: 310, max: 380)
+                    }
                 } else {
                     emptyDetailView
+                        .ignoresSafeArea(.container, edges: .top)
                 }
             }
+            .toolbar(removing: .sidebarToggle)
+            .toolbar(.hidden, for: .windowToolbar)
+            .background(MainWindowChromeConfigurator())
 
             if let toast = store.toastMessage {
                 Text(toast)
@@ -90,5 +107,53 @@ struct MainSplitView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AgyTheme.canvasBackground(colorScheme))
+    }
+}
+
+struct WindowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        DragHandleNSView()
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class DragHandleNSView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
+}
+
+private struct MainWindowChromeConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        ChromeObserverView()
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        (nsView as? ChromeObserverView)?.applyChrome()
+    }
+
+    private final class ChromeObserverView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            applyChrome()
+            Task { @MainActor [weak self] in
+                self?.applyChrome()
+            }
+        }
+
+        func applyChrome() {
+            guard let window else { return }
+            let isMainWindow = window.identifier?.rawValue == "main"
+                || (window.styleMask.contains(.fullSizeContentView) && !window.isSheet)
+            guard isMainWindow else { return }
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
+            if window.toolbar != nil {
+                window.toolbar = nil
+            }
+        }
     }
 }
