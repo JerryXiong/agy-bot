@@ -546,3 +546,80 @@ test('extractLocalImages and formatInlineMarkdown support Windows multi-drive pa
   sandbox.formatInlineMarkdown(nastyLine);
   assert.ok(performance.now() - t0 < 100, 'Pathological unmatched [ line should stay linear and fast');
 });
+
+test('web/app.js timestamp helpers format local dates, day dividers, weekdays, cross-year, and fallbacks', async () => {
+  const code = await fs.readFile(path.join(WEB_DIR, 'app.js'), 'utf8');
+  const start = code.indexOf('  const EN_SHORT_MONTHS =');
+  const end = code.indexOf('  function parseMeta(');
+  assert.ok(start !== -1 && end > start, 'Timestamp formatter block must exist in web/app.js');
+
+  const slice = code.slice(start, end);
+  let activeLang = 'zh';
+  const sandbox = {
+    window: {
+      AgyBotI18n: {
+        getLang: () => activeLang,
+      },
+    },
+    document: { documentElement: { lang: 'zh' } },
+    t: (key) => {
+      if (key === 'dateToday') return activeLang === 'zh' ? '今天' : 'Today';
+      if (key === 'dateYesterday') return activeLang === 'zh' ? '昨天' : 'Yesterday';
+      return key;
+    },
+  };
+  vm.runInNewContext(
+    `${slice}
+    this.getLocalDayKey = getLocalDayKey;
+    this.formatFullLocalTimestamp = formatFullLocalTimestamp;
+    this.formatMessageTime = formatMessageTime;
+    this.formatDayDividerLabel = formatDayDividerLabel;
+    this.formatRosterTime = formatRosterTime;`,
+    sandbox
+  );
+
+  // Use local-time constructed Dates so test stays deterministic regardless of runner TZ
+  const now = new Date(2026, 11, 16, 17, 0, 0); // Wed 2026-12-16 17:00
+  const todayIso = new Date(2026, 11, 16, 11, 42, 15).toISOString();
+  const yesterdayIso = new Date(2026, 11, 15, 0, 30, 0).toISOString();
+  const threeDaysAgoIso = new Date(2026, 11, 13, 22, 13, 0).toISOString(); // Sun
+  const tenDaysAgoIso = new Date(2026, 11, 6, 9, 5, 0).toISOString();
+  const lastYearIso = new Date(2025, 11, 13, 13, 0, 0).toISOString();
+
+  assert.equal(sandbox.getLocalDayKey(todayIso), '2026-12-16');
+  assert.equal(sandbox.formatMessageTime(todayIso, '00:00', now), '11:42');
+  assert.equal(sandbox.formatFullLocalTimestamp(todayIso), '2026-12-16 11:42:15');
+  assert.equal(sandbox.formatDayDividerLabel(todayIso, now), '今天');
+  assert.equal(sandbox.formatRosterTime(todayIso, '99:99', now), '11:42');
+
+  assert.equal(sandbox.getLocalDayKey(yesterdayIso), '2026-12-15');
+  assert.equal(sandbox.formatMessageTime(yesterdayIso, '', now), '昨天 00:30');
+  assert.equal(sandbox.formatDayDividerLabel(yesterdayIso, now), '昨天');
+  assert.equal(sandbox.formatRosterTime(yesterdayIso, '', now), '昨天');
+
+  assert.equal(sandbox.formatDayDividerLabel(threeDaysAgoIso, now), '12月13日');
+  assert.equal(sandbox.formatMessageTime(threeDaysAgoIso, '', now), '12/13 22:13');
+  assert.equal(sandbox.formatRosterTime(threeDaysAgoIso, '', now), '周日');
+
+  assert.equal(sandbox.formatDayDividerLabel(tenDaysAgoIso, now), '12月6日');
+  assert.equal(sandbox.formatRosterTime(tenDaysAgoIso, '', now), '12/06');
+
+  assert.equal(sandbox.formatDayDividerLabel(lastYearIso, now), '2025年12月13日');
+  assert.equal(sandbox.formatMessageTime(lastYearIso, '', now), '2025/12/13 13:00');
+  assert.equal(sandbox.formatRosterTime(lastYearIso, '', now), '2025/12/13');
+
+  // Switch to EN
+  activeLang = 'en';
+  assert.equal(sandbox.formatDayDividerLabel(todayIso, now), 'Today');
+  assert.equal(sandbox.formatDayDividerLabel(yesterdayIso, now), 'Yesterday');
+  assert.equal(sandbox.formatMessageTime(yesterdayIso, '', now), 'Yesterday 00:30');
+  assert.equal(sandbox.formatDayDividerLabel(threeDaysAgoIso, now), 'Dec 13');
+  assert.equal(sandbox.formatRosterTime(threeDaysAgoIso, '', now), 'Sun');
+  assert.equal(sandbox.formatDayDividerLabel(lastYearIso, now), 'Dec 13, 2025');
+  assert.equal(sandbox.formatRosterTime(lastYearIso, '', now), '2025/12/13');
+
+  // Empty / invalid ISO falls back cleanly
+  assert.equal(sandbox.formatRosterTime('', '22:13', now), '22:13');
+  assert.equal(sandbox.formatMessageTime('invalid', '22:13'), '22:13');
+  assert.equal(sandbox.getLocalDayKey(''), null);
+});

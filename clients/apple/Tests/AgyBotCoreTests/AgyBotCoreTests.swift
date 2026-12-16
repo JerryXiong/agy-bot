@@ -783,4 +783,56 @@ final class AgyBotCoreTests: XCTestCase {
             "日"
         )
     }
+
+    func testChatTimestampFormatterCoversRelativeDatesWeekdaysCrossYearAndTimezones() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let now = ChatTimestampFormatter.parseISO("2026-12-16T09:00:00Z")! // 2026-12-16 17:00:00 +0800 (Wednesday)
+
+        // Today (same local day, formatted in +08:00 rather than UTC)
+        let todayISO = "2026-12-16T03:42:15.123Z" // 11:42:15 +0800
+        XCTAssertEqual(ChatTimestampFormatter.localDayKey(iso: todayISO, calendar: cal), "2026-12-16")
+        XCTAssertEqual(ChatTimestampFormatter.formatMessageTime(iso: todayISO, language: .zh, now: now, calendar: cal), "11:42")
+        XCTAssertEqual(ChatTimestampFormatter.formatFullTimestamp(iso: todayISO, calendar: cal), "2026-12-16 11:42:15")
+        XCTAssertEqual(ChatTimestampFormatter.formatDayDivider(iso: todayISO, language: .zh, now: now, calendar: cal), "今天")
+        XCTAssertEqual(ChatTimestampFormatter.formatDayDivider(iso: todayISO, language: .en, now: now, calendar: cal), "Today")
+        XCTAssertEqual(ChatTimestampFormatter.formatRosterTime(iso: todayISO, language: .zh, now: now, calendar: cal), "11:42")
+
+        // Yesterday across UTC midnight boundary: 2026-12-15T14:12:00Z == 2026-12-15 22:12:00 +0800
+        // and 2026-12-14T16:30:00Z == 2026-12-15 00:30:00 +0800 (still yesterday in +08:00!)
+        let yesterdayCrossMidnightISO = "2026-12-14T16:30:00Z"
+        XCTAssertEqual(ChatTimestampFormatter.localDayKey(iso: yesterdayCrossMidnightISO, calendar: cal), "2026-12-15")
+        XCTAssertEqual(ChatTimestampFormatter.formatMessageTime(iso: yesterdayCrossMidnightISO, language: .zh, now: now, calendar: cal), "昨天 00:30")
+        XCTAssertEqual(ChatTimestampFormatter.formatMessageTime(iso: yesterdayCrossMidnightISO, language: .en, now: now, calendar: cal), "Yesterday 00:30")
+        XCTAssertEqual(ChatTimestampFormatter.formatDayDivider(iso: yesterdayCrossMidnightISO, language: .zh, now: now, calendar: cal), "昨天")
+        XCTAssertEqual(ChatTimestampFormatter.formatDayDivider(iso: yesterdayCrossMidnightISO, language: .en, now: now, calendar: cal), "Yesterday")
+        XCTAssertEqual(ChatTimestampFormatter.formatRosterTime(iso: yesterdayCrossMidnightISO, language: .zh, now: now, calendar: cal), "昨天")
+        XCTAssertEqual(ChatTimestampFormatter.formatRosterTime(iso: yesterdayCrossMidnightISO, language: .en, now: now, calendar: cal), "Yesterday")
+
+        // 3 days ago (2026-12-13 Sunday): divider shows date, roster shows weekday
+        let threeDaysAgoISO = "2026-12-13T14:13:00Z" // 22:13 +0800 on 2026-12-13
+        XCTAssertEqual(ChatTimestampFormatter.formatMessageTime(iso: threeDaysAgoISO, language: .zh, now: now, calendar: cal), "12/13 22:13")
+        XCTAssertEqual(ChatTimestampFormatter.formatDayDivider(iso: threeDaysAgoISO, language: .zh, now: now, calendar: cal), "12月13日")
+        XCTAssertEqual(ChatTimestampFormatter.formatDayDivider(iso: threeDaysAgoISO, language: .en, now: now, calendar: cal), "Dec 13")
+        XCTAssertEqual(ChatTimestampFormatter.formatRosterTime(iso: threeDaysAgoISO, language: .zh, now: now, calendar: cal), "周日")
+        XCTAssertEqual(ChatTimestampFormatter.formatRosterTime(iso: threeDaysAgoISO, language: .en, now: now, calendar: cal), "Sun")
+
+        // 10 days ago (same year, outside 7-day window): 2026-12-06
+        let tenDaysAgoISO = "2026-12-06T01:05:00Z" // 09:05 +0800
+        XCTAssertEqual(ChatTimestampFormatter.formatDayDivider(iso: tenDaysAgoISO, language: .zh, now: now, calendar: cal), "12月6日")
+        XCTAssertEqual(ChatTimestampFormatter.formatDayDivider(iso: tenDaysAgoISO, language: .en, now: now, calendar: cal), "Dec 6")
+        XCTAssertEqual(ChatTimestampFormatter.formatRosterTime(iso: tenDaysAgoISO, language: .zh, now: now, calendar: cal), "12/06")
+
+        // Cross-year: 2025-12-13
+        let lastYearISO = "2025-12-13T05:00:00Z"
+        XCTAssertEqual(ChatTimestampFormatter.formatMessageTime(iso: lastYearISO, language: .en, now: now, calendar: cal), "2025/12/13 13:00")
+        XCTAssertEqual(ChatTimestampFormatter.formatDayDivider(iso: lastYearISO, language: .zh, now: now, calendar: cal), "2025年12月13日")
+        XCTAssertEqual(ChatTimestampFormatter.formatDayDivider(iso: lastYearISO, language: .en, now: now, calendar: cal), "Dec 13, 2025")
+        XCTAssertEqual(ChatTimestampFormatter.formatRosterTime(iso: lastYearISO, language: .en, now: now, calendar: cal), "2025/12/13")
+
+        // Empty / invalid ISO falls back cleanly
+        XCTAssertEqual(ChatTimestampFormatter.formatRosterTime(iso: "", fallback: "22:13", language: .zh, now: now, calendar: cal), "22:13")
+        XCTAssertEqual(ChatTimestampFormatter.formatMessageTime(iso: "not-a-date", fallback: "22:13", language: .zh, now: now, calendar: cal), "22:13")
+        XCTAssertNil(ChatTimestampFormatter.localDayKey(iso: "", calendar: cal))
+    }
 }

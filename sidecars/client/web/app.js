@@ -807,6 +807,100 @@
     return t('dateToday');
   }
 
+  const EN_SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const ZH_SHORT_WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  const EN_SHORT_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+  function parseIsoDate(raw) {
+    if (raw instanceof Date) {
+      return Number.isFinite(raw.getTime()) ? raw : null;
+    }
+    const text = String(raw || '').trim();
+    if (!text) return null;
+    const ms = Date.parse(text);
+    if (!Number.isFinite(ms)) return null;
+    const d = new Date(ms);
+    return Number.isFinite(d.getTime()) ? d : null;
+  }
+
+  function pad2(n) {
+    return String(n).padStart(2, '0');
+  }
+
+  function getLocalDayKey(raw) {
+    const d = parseIsoDate(raw);
+    if (!d) return null;
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
+
+  function formatLocalHHMM(d) {
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+
+  function formatFullLocalTimestamp(raw) {
+    const d = parseIsoDate(raw);
+    if (!d) return '';
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  }
+
+  function formatMessageTime(iso, fallback = '', now = new Date()) {
+    const d = parseIsoDate(iso);
+    if (!d) return String(fallback || '');
+    const hhmm = formatLocalHHMM(d);
+    const dayDelta = getLocalDayDelta(d, now);
+    if (dayDelta === 0) return hhmm;
+    if (dayDelta === 1) return `${t('dateYesterday')} ${hhmm}`;
+    if (d.getFullYear() === now.getFullYear()) {
+      return `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${hhmm}`;
+    }
+    return `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${hhmm}`;
+  }
+
+  function getLocalDayDelta(date, now = new Date()) {
+    const startDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    const startNow = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    return Math.round((startNow - startDate) / 86400000);
+  }
+
+  function isZhUiLang() {
+    const lang = window.AgyBotI18n?.getLang?.();
+    if (lang) return lang === 'zh';
+    return String(document?.documentElement?.lang || '').toLowerCase().startsWith('zh');
+  }
+
+  function formatDayDividerLabel(iso, now = new Date()) {
+    const d = parseIsoDate(iso);
+    if (!d) return '';
+    const dayDelta = getLocalDayDelta(d, now);
+    if (dayDelta === 0) return t('dateToday');
+    if (dayDelta === 1) return t('dateYesterday');
+
+    const isZh = isZhUiLang();
+    const month = d.getMonth() + 1;
+    const day = d.getDate();
+    if (d.getFullYear() === now.getFullYear()) {
+      return isZh ? `${month}月${day}日` : `${EN_SHORT_MONTHS[month - 1]} ${day}`;
+    }
+    return isZh ? `${d.getFullYear()}年${month}月${day}日` : `${EN_SHORT_MONTHS[month - 1]} ${day}, ${d.getFullYear()}`;
+  }
+
+  function formatRosterTime(iso, fallback = '', now = new Date()) {
+    const d = parseIsoDate(iso);
+    if (!d) return String(fallback || '');
+    const dayDelta = getLocalDayDelta(d, now);
+    if (dayDelta === 0) return formatLocalHHMM(d);
+    if (dayDelta === 1) return t('dateYesterday');
+    const isZh = isZhUiLang();
+    if (dayDelta >= 2 && dayDelta <= 6) {
+      const wd = d.getDay();
+      return isZh ? ZH_SHORT_WEEKDAYS[wd] : EN_SHORT_WEEKDAYS[wd];
+    }
+    if (d.getFullYear() === now.getFullYear()) {
+      return `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`;
+    }
+    return `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`;
+  }
+
   function nowHHMM() {
     const d = new Date();
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -2765,6 +2859,9 @@
         const isPinned = isTruthyFlag(entity.pinned);
         const displayName = getDisplayName(entity);
         const preview = getRosterDefaultPreview(entity);
+        const hasLastTime = Boolean(entity.lastTime);
+        const rosterTimeText = hasLastTime ? formatRosterTime(entity.lastMessageAt, entity.lastTime) : '';
+        const rosterTimeTitle = hasLastTime ? (formatFullLocalTimestamp(entity.lastMessageAt) || entity.lastTime) : '';
 
         row.innerHTML = `
           <div class="roster-avatar-wrap">
@@ -2779,7 +2876,7 @@
                 <span class="roster-name">${escapeHtml(displayName)}</span>
                 ${isPinned ? `<span class="pin-icon" title="${escapeHtml(t('pinTitle'))}">${buildPinSvg()}</span>` : ''}
               </div>
-              <span class="roster-time">${escapeHtml(entity.lastTime || '')}</span>
+              <span class="roster-time"${rosterTimeTitle ? ` title="${escapeHtml(rosterTimeTitle)}"` : ''}>${escapeHtml(rosterTimeText)}</span>
             </div>
             <div class="roster-item-bottom">
               ${buildRosterBottomHtml(entity, live, preview)}
@@ -3372,7 +3469,7 @@
 
     const clearSeq = beginFeedScrollSuppression();
     try {
-      messageFeedEl.innerHTML = `<div class="date-divider">${escapeHtml(formatTodayDivider())}</div>`;
+      messageFeedEl.innerHTML = '';
     } finally {
       endFeedScrollSuppression(clearSeq);
     }
@@ -3410,7 +3507,20 @@
       messageFeedEl.appendChild(olderWrap);
     }
 
+    let lastDayKey = null;
     messages.forEach((msg, msgIndex) => {
+      const msgDayKey = getLocalDayKey(msg.createdAt);
+      if (msgDayKey && msgDayKey !== lastDayKey) {
+        const dayLabel = formatDayDividerLabel(msg.createdAt);
+        if (dayLabel) {
+          const dividerEl = document.createElement('div');
+          dividerEl.className = 'date-divider';
+          dividerEl.textContent = dayLabel;
+          messageFeedEl.appendChild(dividerEl);
+        }
+        lastDayKey = msgDayKey;
+      }
+
       const meta = parseMeta(msg.meta);
       const domMsgKey = getMessageDomKey(msg, msgIndex);
 
@@ -3606,7 +3716,11 @@
           <div class="bubble-footer">
             ${canResume ? `<button type="button" class="bubble-resume-btn" data-resume-thread="1">${escapeHtml(t('resumeTurn'))}</button>` : ''}
             ${canForwardToChief ? `<button type="button" class="bubble-cc-btn" data-cc-chief="1">${escapeHtml(t('ccToChief'))}</button>` : ''}
-            <span class="bubble-time">${escapeHtml(msg.time || nowHHMM())}</span>
+            ${(() => {
+              const bubbleTime = formatMessageTime(msg.createdAt, msg.time || nowHHMM());
+              const bubbleFullTime = formatFullLocalTimestamp(msg.createdAt) || msg.time || '';
+              return `<span class="bubble-time"${bubbleFullTime ? ` title="${escapeHtml(bubbleFullTime)}"` : ''}>${escapeHtml(bubbleTime)}</span>`;
+            })()}
           </div>
         </div>
       `;
@@ -6575,6 +6689,19 @@
     }
   }
 
+  let lastKnownLocalDayKey = getLocalDayKey(new Date());
+  function refreshIfLocalDayChanged() {
+    const currentKey = getLocalDayKey(new Date());
+    if (currentKey && currentKey !== lastKnownLocalDayKey) {
+      lastKnownLocalDayKey = currentKey;
+      if (state.bootstrapped) {
+        renderRoster();
+        renderMessageFeed(false);
+      }
+    }
+  }
+  setInterval(refreshIfLocalDayChanged, 60_000);
+
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       stopFallbackPoll();
@@ -6584,6 +6711,7 @@
         disconnectSse();
       }
     } else if (state.bootstrapped) {
+      refreshIfLocalDayChanged();
       if (
         needsFeedScrollRestoreOnVisible &&
         state.activeId &&

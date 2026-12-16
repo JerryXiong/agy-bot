@@ -520,6 +520,7 @@ private struct ThreadMessageStreamView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var scrollTracker = ScrollPositionTracker()
     @State private var needsInitialBottomPin = true
+    @State private var dayBoundaryTick = 0
 
     private var hasActiveRun: Bool { store.runningThreadIds.contains(entity.id) }
 
@@ -582,8 +583,36 @@ private struct ThreadMessageStreamView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.top, 90)
                     } else {
-                        ForEach(messages) { msg in
-                            MessageBubbleView(message: msg, threadEntity: entity, store: store)
+                        let _ = dayBoundaryTick
+                        ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
+                            let dayKey = ChatTimestampFormatter.localDayKey(iso: msg.createdAt)
+                            let prevDayKey = idx > 0 ? ChatTimestampFormatter.localDayKey(iso: messages[idx - 1].createdAt) : nil
+                            if let dayKey, dayKey != prevDayKey,
+                               let dayLabel = ChatTimestampFormatter.formatDayDivider(
+                                   iso: msg.createdAt,
+                                   language: store.language
+                               ) {
+                                HStack {
+                                    Spacer()
+                                    Text(dayLabel)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 3.5)
+                                        .background(
+                                            Capsule()
+                                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.055))
+                                        )
+                                    Spacer()
+                                }
+                                .padding(.vertical, 4)
+                            }
+                            MessageBubbleView(
+                                message: msg,
+                                threadEntity: entity,
+                                dayBoundaryTick: dayBoundaryTick,
+                                store: store
+                            )
                                 .id(msg.id)
                         }
                     }
@@ -616,6 +645,15 @@ private struct ThreadMessageStreamView: View {
             }
             .onDisappear {
                 scrollTracker.detach()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                dayBoundaryTick &+= 1
+            }
+            .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+                dayBoundaryTick &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                dayBoundaryTick &+= 1
             }
             .onChange(of: messages.isEmpty) { wasEmpty, isEmpty in
                 if wasEmpty && !isEmpty {

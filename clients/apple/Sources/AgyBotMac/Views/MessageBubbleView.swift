@@ -5,6 +5,7 @@ import AgyBotCore
 struct MessageBubbleView: View {
     let message: ChatMessage
     let threadEntity: Entity
+    var dayBoundaryTick: Int = 0
     @Bindable var store: AppStore
 
     @Environment(\.colorScheme) private var colorScheme
@@ -20,6 +21,21 @@ struct MessageBubbleView: View {
         } else {
             botMessageRow
         }
+    }
+
+    // MARK: - Timestamp Helpers
+
+    private var displayTime: String {
+        let _ = dayBoundaryTick
+        return ChatTimestampFormatter.formatMessageTime(
+            iso: message.createdAt,
+            fallback: message.time,
+            language: store.language
+        )
+    }
+
+    private var fullTimestamp: String? {
+        ChatTimestampFormatter.formatFullTimestamp(iso: message.createdAt)
     }
 
     // MARK: - Snug Grok-Style User Bubble
@@ -61,11 +77,12 @@ struct MessageBubbleView: View {
                     }
                 }
 
-                if !message.time.isEmpty {
-                    Text(message.time)
+                if !displayTime.isEmpty {
+                    Text(displayTime)
                         .font(.system(size: 10).monospacedDigit())
                         .foregroundStyle(AgyTheme.subtleText(colorScheme))
                         .padding(.trailing, 4)
+                        .help(fullTimestamp ?? displayTime)
                 }
             }
             .frame(maxWidth: 520, alignment: .trailing)
@@ -96,10 +113,11 @@ struct MessageBubbleView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
-                    if !message.time.isEmpty {
-                        Text("· \(message.time)")
+                    if !displayTime.isEmpty {
+                        Text("· \(displayTime)")
                             .font(.system(size: 10.5).monospacedDigit())
                             .foregroundStyle(AgyTheme.subtleText(colorScheme))
+                            .help(fullTimestamp ?? displayTime)
                     }
                     Spacer(minLength: 8)
                     if isHovering && !message.text.isEmpty {

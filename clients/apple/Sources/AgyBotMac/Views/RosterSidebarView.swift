@@ -9,6 +9,7 @@ struct RosterSidebarView: View {
     @State private var showAcpDiagPopover = false
     @State private var isCreateHovered = false
     @State private var isSidebarToggleHovered = false
+    @State private var dayBoundaryTick = 0
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openSettings) private var openSettings
 
@@ -105,6 +106,7 @@ struct RosterSidebarView: View {
                         RosterRowView(
                             entity: entity,
                             isSelected: store.selectedThreadId == entity.id,
+                            dayBoundaryTick: dayBoundaryTick,
                             store: store
                         )
                         .onTapGesture {
@@ -160,6 +162,15 @@ struct RosterSidebarView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .background(.ultraThinMaterial)
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            dayBoundaryTick &+= 1
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            dayBoundaryTick &+= 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            dayBoundaryTick &+= 1
+        }
     }
 
     private var acpStatusSummary: (color: Color, label: String) {
@@ -473,6 +484,7 @@ struct RosterSidebarView: View {
 private struct RosterRowView: View {
     let entity: Entity
     let isSelected: Bool
+    let dayBoundaryTick: Int
     @Bindable var store: AppStore
 
     @Environment(\.colorScheme) private var colorScheme
@@ -517,9 +529,17 @@ private struct RosterRowView: View {
                     }
                     Spacer(minLength: 4)
                     if !entity.lastTime.isEmpty {
-                        Text(entity.lastTime)
+                        let _ = dayBoundaryTick
+                        let displayTime = ChatTimestampFormatter.formatRosterTime(
+                            iso: entity.lastMessageAt,
+                            fallback: entity.lastTime,
+                            language: store.language
+                        )
+                        let fullTime = ChatTimestampFormatter.formatFullTimestamp(iso: entity.lastMessageAt)
+                        Text(displayTime)
                             .font(.system(size: 10.5).monospacedDigit())
                             .foregroundStyle(isSelected ? Color.white.opacity(0.75) : .secondary)
+                            .help(fullTime ?? displayTime)
                     }
                 }
 
