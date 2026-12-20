@@ -60,6 +60,7 @@ These core constraints apply across all milestones:
 - [x] **2-Second QR Pairing & Keychain Auth**: Scan the host Mac's pairing QR code (`agybot://pair?...`) or enter the 12-character code to connect securely over Tailscale Serve HTTPS with credentials stored in iOS Keychain.
 - [x] **Native Mobile IM Experience**: Grok-inspired full-screen chat with slide-out left drawer for bots, groups, and sessions; 120Hz elastic scrolling, streaming Markdown + code copy, image lightbox, day dividers, inline remote tool permission approvals, quick model switcher, Apple Speech tap-to-dictate, and Photos / Camera / Files attachments.
 - [x] **Unsigned IPA & AltStore/SideStore Distribution**: Reproducible unsigned `.ipa` build script (`scripts/build-ios-ipa.sh`) and `docs/altstore-source.json` feed for SideStore / AltStore / Sideloadly or direct Xcode builds.
+- [x] **Gemini Helium & macOS Custom Avatar Editor**: First-class **Gemini Helium** (`Medium / Low / High / XHigh`) model group across macOS, iPhone, and Web/PWA, plus native macOS Inspector bot/group avatar upload & reset synced live over SSE.
 
 ---
 

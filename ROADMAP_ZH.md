@@ -60,6 +60,7 @@
 - [x] **扫码 2 秒配对与 Keychain 凭据**：扫描宿主机配对二维码（`agybot://pair?...`）或输入 12 位配对码即可接入 Tailscale Serve HTTPS，凭证安全存入 iOS Keychain。
 - [x] **原生移动端 IM 体验**：Grok 风格全屏对话 + 左侧滑出抽屉（Bot、群聊与历史会话）、120Hz 弹性滚动、流式 Markdown 与代码复制、全屏图片灯箱、本地日期分隔线、远程工具权限审批、模型快速切换、Apple Speech 语音听写，以及系统相册 / 相机 / 文件附件上传。
 - [x] **未签名 IPA 与 SideStore / AltStore 源**：提供一键构建脚本（`scripts/build-ios-ipa.sh`）与 `docs/altstore-source.json` 订阅源，支持 SideStore / AltStore / Sideloadly 自签安装或直接用 Xcode 真机编译。
+- [x] **Gemini Helium 与 macOS 自定义头像**：三端模型选择器一等支持最新 **Gemini Helium**（`Medium / Low / High / XHigh`），并为 macOS 原生端检查器补齐 Bot / 群聊自定义头像上传与一键恢复默认（经 SSE 实时同步三端）。
 
 ---
 
