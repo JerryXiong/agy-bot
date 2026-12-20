@@ -883,4 +883,18 @@ final class AgyBotCoreTests: XCTestCase {
         XCTAssertEqual(annotated.map(\.id), ["m1", "m2", "m3", "m4", "m5"])
         XCTAssertEqual(annotated.map(\.dayDividerLabel), ["12月15日", nil, nil, "昨天", "今天"])
     }
+
+    func testAcpModelCatalogIncludesGeminiHeliumFamily() {
+        let heliumIds = [
+            "gemini-helium-medium",
+            "gemini-helium-low",
+            "gemini-helium-high",
+            "gemini-helium-xhigh",
+        ]
+        for id in heliumIds {
+            XCTAssertTrue(AcpModelCatalog.knownModelIds.contains(id), "Missing \(id) in AcpModelCatalog")
+        }
+        XCTAssertEqual(AcpModelCatalog.displayLabel(for: "gemini-helium-high"), "Gemini Helium (High)")
+        XCTAssertEqual(AcpModelCatalog.displayLabel(for: "gemini-helium-xhigh"), "Gemini Helium (XHigh)")
+    }
 }

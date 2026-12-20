@@ -327,6 +327,9 @@ test('orchestrator.mjs parseActionBlocks & parseCreateBotIntent handle valid and
 test('engine-acp.mjs resolves binary across platforms and maps model aliases', async () => {
   assert.equal(mapAcpModelId(''), 'gemini-4-hydrogen-medium');
   assert.equal(mapAcpModelId('pro'), 'gemini-4-neon-medium');
+  assert.equal(mapAcpModelId('helium'), 'gemini-helium-medium');
+  assert.equal(mapAcpModelId('Gemini Helium'), 'gemini-helium-medium');
+  assert.equal(mapAcpModelId('gemini-helium-high'), 'gemini-helium-high');
   assert.equal(mapAcpModelId('flash'), 'gemini-4-hydrogen-medium');
   assert.equal(mapAcpModelId('flash_lite'), 'gemini-4-hydrogen-low');
   assert.equal(mapAcpModelId('claude-sonnet-5-5-high'), 'claude-sonnet-5-5-high');

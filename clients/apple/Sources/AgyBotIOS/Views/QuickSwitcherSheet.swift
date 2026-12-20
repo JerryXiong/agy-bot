@@ -52,9 +52,19 @@ struct QuickSwitcherSheet: View {
 
                     // Model Switcher (DM / Chief bots)
                     if entity.kind != .group {
-                        if !store.acpModels.isEmpty {
+                        let acpChoices: [AcpModelInfo] = {
+                            if !store.acpModels.isEmpty {
+                                return store.acpModels
+                            }
+                            return AcpModelCatalog.groups
+                                .filter { $0.id != "aliases" }
+                                .flatMap(\.options)
+                                .map { AcpModelInfo(modelId: $0.value, name: $0.label) }
+                        }()
+
+                        if !acpChoices.isEmpty {
                             Section(store.t(.acpCloudModels)) {
-                                ForEach(store.acpModels) { model in
+                                ForEach(acpChoices) { model in
                                     let selected = entity.engine == .acp && entity.model == model.modelId
                                     Button {
                                         IOSHaptics.impact(.light)
@@ -105,7 +115,7 @@ struct QuickSwitcherSheet: View {
                             }
                         }
 
-                        if store.acpModels.isEmpty && store.localModels.isEmpty {
+                        if acpChoices.isEmpty && store.localModels.isEmpty {
                             Section(store.t(.iosQuickSwitchModel)) {
                                 Text(store.t(.iosModelsEmptyHint))
                                     .font(.system(size: 13))

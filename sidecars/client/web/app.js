@@ -14,6 +14,15 @@
       ],
     },
     {
+      label: 'Gemini Helium',
+      options: [
+        { value: 'gemini-helium-medium', label: 'Gemini Helium (Medium)' },
+        { value: 'gemini-helium-low', label: 'Gemini Helium (Low)' },
+        { value: 'gemini-helium-high', label: 'Gemini Helium (High)' },
+        { value: 'gemini-helium-xhigh', label: 'Gemini Helium (XHigh)' },
+      ],
+    },
+    {
       label: 'Gemini 4 Hydrogen',
       options: [
         { value: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },

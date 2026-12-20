@@ -378,6 +378,7 @@ export function mapAcpModelId(model) {
   if (!raw) return 'gemini-4-hydrogen-medium';
   const lower = raw.toLowerCase();
   if (lower === 'pro' || lower === 'gemini 4 pro') return 'gemini-4-neon-medium';
+  if (lower === 'helium' || lower === 'gemini helium') return 'gemini-helium-medium';
   if (lower === 'flash' || lower === 'gemini 4 flash') return 'gemini-4-hydrogen-medium';
   if (lower === 'flash_lite' || lower === 'flash-lite' || lower === 'gemini 4 flash lite') {
     return 'gemini-4-hydrogen-low';

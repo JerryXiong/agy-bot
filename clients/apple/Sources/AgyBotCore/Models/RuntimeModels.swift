@@ -1164,6 +1164,12 @@ public enum AcpModelCatalog {
             .init(value: "gemini-4-neon-high", label: "Gemini 4 Neon (High)"),
             .init(value: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)"),
         ]),
+        AcpModelGroup(id: "helium", label: "Gemini Helium", options: [
+            .init(value: "gemini-helium-medium", label: "Gemini Helium (Medium)"),
+            .init(value: "gemini-helium-low", label: "Gemini Helium (Low)"),
+            .init(value: "gemini-helium-high", label: "Gemini Helium (High)"),
+            .init(value: "gemini-helium-xhigh", label: "Gemini Helium (XHigh)"),
+        ]),
         AcpModelGroup(id: "hydrogen", label: "Gemini 4 Hydrogen", options: [
             .init(value: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)"),
             .init(value: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)"),
