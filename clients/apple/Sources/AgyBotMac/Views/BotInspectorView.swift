@@ -56,8 +56,12 @@ struct BotInspectorView: View {
                                     client: store.currentAPIClient(),
                                     size: 52
                                 )
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color(hex: entity.color).opacity(0.65), lineWidth: 1.5)
+                                )
                                 Circle()
-                                    .fill(AgyTheme.accent(colorScheme))
+                                    .fill(Color(hex: entity.color))
                                     .frame(width: 20, height: 20)
                                     .overlay(
                                         Image(systemName: "camera.fill")
@@ -129,8 +133,7 @@ struct BotInspectorView: View {
                         Spacer(minLength: 4)
                         HStack(spacing: 6) {
                             ForEach(AvatarColorPreset.all) { preset in
-                                let active = entity.avatarUrl.isEmpty
-                                    && entity.color.uppercased() == preset.color.uppercased()
+                                let active = entity.color.uppercased() == preset.color.uppercased()
                                 Button {
                                     Task {
                                         await store.updateBot(
@@ -143,17 +146,26 @@ struct BotInspectorView: View {
                                         )
                                     }
                                 } label: {
-                                    Circle()
-                                        .fill(Color(hex: preset.color))
-                                        .frame(width: 16, height: 16)
-                                        .overlay(
-                                            Circle()
-                                                .strokeBorder(
-                                                    active ? Color.primary : Color.primary.opacity(0.18),
-                                                    lineWidth: active ? 2 : 1
-                                                )
-                                                .padding(active ? -2 : 0)
-                                        )
+                                    ZStack {
+                                        Circle()
+                                            .fill(Color(hex: preset.color))
+                                            .frame(width: 17, height: 17)
+                                        if active {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 8.5, weight: .bold))
+                                                .foregroundStyle(.white)
+                                        }
+                                    }
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(
+                                                active ? Color.primary : Color.primary.opacity(0.18),
+                                                lineWidth: active ? 1.8 : 1
+                                            )
+                                            .padding(active ? -2.5 : 0)
+                                    )
+                                    .frame(width: 22, height: 22)
+                                    .contentShape(Circle())
                                 }
                                 .buttonStyle(.plain)
                                 .help(store.t(.avatarColorLabel))
