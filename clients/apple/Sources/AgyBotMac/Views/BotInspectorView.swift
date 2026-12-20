@@ -25,6 +25,33 @@ struct BotInspectorView: View {
         store.entity(for: entity.id) ?? entity
     }
 
+    private struct ProfileSyncSignature: Equatable {
+        let id: String
+        let name: String
+        let role: String
+        let tone: String
+        let engine: EngineKind
+        let model: String
+        let keywords: String
+        let sandbox: Bool
+        let members: [String]
+    }
+
+    private var profileSyncSignature: ProfileSyncSignature {
+        let e = liveEntity
+        return ProfileSyncSignature(
+            id: e.id,
+            name: e.name,
+            role: e.role,
+            tone: e.tone,
+            engine: e.engine,
+            model: e.model,
+            keywords: e.keywords,
+            sandbox: e.sandbox,
+            members: e.members
+        )
+    }
+
     private var nonGroupEntities: [Entity] {
         store.entities.filter { $0.kind != .group }
     }
@@ -162,7 +189,7 @@ struct BotInspectorView: View {
             showCustomModelField = false
             syncFromEntity()
         }
-        .onChange(of: entity) { _, _ in syncFromEntity() }
+        .onChange(of: profileSyncSignature) { _, _ in syncFromEntity() }
     }
 
     private var botEditor: some View {
@@ -227,8 +254,8 @@ struct BotInspectorView: View {
                 TextField("", text: $keywords).textFieldStyle(.roundedBorder)
             }
 
-            Toggle(store.t(.fieldSandbox), isOn: $sandbox)
-                .font(.system(size: 12.5))
+            NativeCheckboxToggle(title: store.t(.fieldSandbox), isOn: $sandbox)
+                .frame(height: 22)
 
             Button {
                 Task { await saveBot() }
@@ -269,25 +296,29 @@ struct BotInspectorView: View {
                 .foregroundStyle(.secondary)
 
             ForEach(nonGroupEntities) { member in
-                Toggle(
-                    isOn: Binding(
-                        get: { selectedMembers.contains(member.id) },
-                        set: { checked in
-                            if checked { selectedMembers.insert(member.id) }
-                            else { selectedMembers.remove(member.id) }
-                        }
-                    )
-                ) {
-                    HStack(spacing: 8) {
-                        EntityAvatarView(
-                            entity: member,
-                            allEntities: store.entities,
-                            client: store.currentAPIClient(),
-                            size: 22
-                        )
-                        Text(member.name)
-                            .font(.system(size: 12.5))
+                let isMemberSelected = Binding<Bool>(
+                    get: { selectedMembers.contains(member.id) },
+                    set: { checked in
+                        if checked { selectedMembers.insert(member.id) }
+                        else { selectedMembers.remove(member.id) }
                     }
+                )
+                HStack(spacing: 8) {
+                    NativeCheckboxToggle(title: "", isOn: isMemberSelected)
+                        .frame(width: 18, height: 22)
+                    EntityAvatarView(
+                        entity: member,
+                        allEntities: store.entities,
+                        client: store.currentAPIClient(),
+                        size: 22
+                    )
+                    Text(member.name)
+                        .font(.system(size: 12.5))
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    isMemberSelected.wrappedValue.toggle()
                 }
             }
 
@@ -316,14 +347,15 @@ struct BotInspectorView: View {
     }
 
     private func syncFromEntity() {
-        name = entity.name
-        role = entity.role
-        tone = entity.tone
-        engine = entity.kind == .chief ? .acp : entity.engine
-        model = entity.model
-        keywords = entity.keywords
-        sandbox = entity.sandbox
-        selectedMembers = Set(entity.members)
+        let e = liveEntity
+        name = e.name
+        role = e.role
+        tone = e.tone
+        engine = e.kind == .chief ? .acp : e.engine
+        model = e.model
+        keywords = e.keywords
+        sandbox = e.sandbox
+        selectedMembers = Set(e.members)
     }
 
     private func saveBot() async {
@@ -456,6 +488,52 @@ struct BotInspectorView: View {
             }
         }
         throw AvatarPreparationError.tooLarge
+    }
+}
+
+/// AppKit-backed checkbox for reliable mouse hit-testing inside macOS `.inspector` ScrollViews.
+private struct NativeCheckboxToggle: NSViewRepresentable {
+    let title: String
+    @Binding var isOn: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isOn: $isOn)
+    }
+
+    func makeNSView(context: Context) -> NSButton {
+        let btn = NSButton(checkboxWithTitle: title, target: context.coordinator, action: #selector(Coordinator.toggled(_:)))
+        btn.font = .systemFont(ofSize: 12.5)
+        btn.state = isOn ? .on : .off
+        btn.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        btn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return btn
+    }
+
+    func updateNSView(_ nsView: NSButton, context: Context) {
+        context.coordinator.isOn = $isOn
+        if nsView.title != title {
+            nsView.title = title
+        }
+        let expected: NSControl.StateValue = isOn ? .on : .off
+        if nsView.state != expected {
+            nsView.state = expected
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var isOn: Binding<Bool>
+
+        init(isOn: Binding<Bool>) {
+            self.isOn = isOn
+        }
+
+        @objc func toggled(_ sender: NSButton) {
+            let next = sender.state == .on
+            if isOn.wrappedValue != next {
+                isOn.wrappedValue = next
+            }
+        }
     }
 }
 
