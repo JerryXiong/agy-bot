@@ -12,7 +12,7 @@ Zero external npm dependencies. Built with pure Node.js ESM (`node:sqlite` WAL p
 
 ## Why Agy Bot
 
-- **Official Antigravity Models + Quota Freedom**: Reuse your existing Antigravity subscription models (`Gemini 4 Neon`, `Carbon`, `Hydrogen`, `Claude Opus / Sonnet`, etc.) directly inside your own multi-bot workspace.
+- **Official Antigravity Models + Quota Freedom**: Reuse your existing Antigravity subscription models (`Gemini 4 Neon`, `Gemini Helium`, `Carbon`, `Hydrogen`, `Claude Opus / Sonnet`, etc.) directly inside your own multi-bot workspace.
 - **100% Antigravity ToS Compliant**: Runs strictly via unmodified official interfaces (`agy acp --stdio` + Antigravity Sidecar), binds strictly to `127.0.0.1`, performs zero OAuth token extraction, and never exposes an external model proxy.
 - **Warm Resident ACP + Idle Watchdog**: Reuses persistent in-memory ACP agent instances (zero CLI cold start) with an activity-resetting idle watchdog for long multi-step tool runs.
 - **Light & Dark Theme + Custom Bot Avatars**: Toggle Telegram Day/Night themes in the header and upload custom avatars (or accent colors) per bot and group.
@@ -27,7 +27,7 @@ Zero external npm dependencies. Built with pure Node.js ESM (`node:sqlite` WAL p
 
 ![Native macOS Inspector — Official Antigravity ACP Model Picker & Apple Speech Dictation](./docs/images/macos-acp-models.png)
 
-> *Native macOS client (`AgyBot.app`) showing the Inspector panel with live **Official Antigravity ACP** model selection (`Gemini 4 Neon / Hydrogen / Carbon`, `Orchestrator`), custom avatar & persona guidelines, and built-in **Apple Speech** voice dictation.*
+> *Native macOS client (`AgyBot.app`) showing the Inspector panel with live **Official Antigravity ACP** model selection (`Gemini 4 Neon / Helium / Hydrogen / Carbon`, `Orchestrator`), custom avatar & persona guidelines, and built-in **Apple Speech** voice dictation.*
 
 ### Dark Mode & Multi-Tool Group Chat (macOS App)
 

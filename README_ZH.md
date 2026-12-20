@@ -12,7 +12,7 @@
 
 ## 核心特性
 
-- **顶级官方模型 + 额度自由**：直接复用本机已登录的 Antigravity 订阅模型（`Gemini 4 Neon` / `Carbon` / `Hydrogen`、`Claude Opus / Sonnet` 等），无需额外 API Key。
+- **顶级官方模型 + 额度自由**：直接复用本机已登录的 Antigravity 订阅模型（`Gemini 4 Neon` / `Gemini Helium` / `Carbon` / `Hydrogen`、`Claude Opus / Sonnet` 等），无需额外 API Key。
 - **严格遵守官方 ToS**：仅调用未修改的官方 `agy acp --stdio` 与 Sidecar 接口，仅监听 `127.0.0.1` 回环地址，不提取 OAuth Token，不对外充当模型中转代理。
 - **常驻 ACP 实例热复用 + 空闲看门狗**：后台常驻复用已创建的 ACP Agent 会话（免除 CLI 冷启动），并采用随工具与流式进展自动续期的空闲看门狗，长耗时生图/代码批处理不误杀。
 - **Light / Dark 亮暗切换 + 自定义 Bot 头像**：顶部栏支持日/月切换 Telegram 浅色与深色模式，可在任意 Bot 与群组的「档案/路由」上传自定义头像或配色。
@@ -27,7 +27,7 @@
 
 ![原生 macOS 检查器：官方 Antigravity ACP 模型选择器与 Apple Speech 语音听写](./docs/images/macos-acp-models.png)
 
-> *原生 macOS 客户端（`AgyBot.app`）右侧档案检查器：支持在线切换 **官方 Antigravity ACP** 模型（`Gemini 4 Neon / Hydrogen / Carbon`、`Orchestrator`）、自定义头像与人设规则，并内置 **Apple Speech** 实时语音听写。*
+> *原生 macOS 客户端（`AgyBot.app`）右侧档案检查器：支持在线切换 **官方 Antigravity ACP** 模型（`Gemini 4 Neon / Helium / Hydrogen / Carbon`、`Orchestrator`）、自定义头像与人设规则，并内置 **Apple Speech** 实时语音听写。*
 
 ### 深色模式与多专员群聊实拍（macOS 原生客户端）
 
