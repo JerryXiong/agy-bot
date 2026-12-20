@@ -443,7 +443,6 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case avatarUploadFailed
     case avatarInvalidType
     case avatarTooLarge
-    case avatarColorLabel
 }
 
 public enum L10n {
@@ -773,7 +772,6 @@ public enum L10n {
         .avatarUploadFailed: "Avatar update failed: {msg}",
         .avatarInvalidType: "Please choose a PNG, JPG, WebP, GIF, or HEIC image",
         .avatarTooLarge: "Image is too large (max 1MB after compression)",
-        .avatarColorLabel: "Accent color",
     ]
 
     public static let zh: [L10nKey: String] = [
@@ -1102,7 +1100,6 @@ public enum L10n {
         .avatarUploadFailed: "头像更新失败：{msg}",
         .avatarInvalidType: "请选择 PNG、JPG、WebP、GIF 或 HEIC 图片",
         .avatarTooLarge: "图片过大（压缩后需小于 1MB）",
-        .avatarColorLabel: "主题配色",
     ]
 
     public static func text(_ key: L10nKey, lang: AppLanguage, vars: [String: String] = [:]) -> String {

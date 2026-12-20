@@ -499,6 +499,15 @@ final class AgyBotCoreTests: XCTestCase {
         let resetAvatarRes = try await authedClient.deleteBotAvatar(id: "chief")
         XCTAssertEqual(resetAvatarRes.resolvedEntity?.avatarUrl, "")
 
+        // Update accent color via BotUpdatePatch (color/bg1/bg2)
+        let colorRes = try await authedClient.updateBot(
+            id: "chief",
+            patch: BotUpdatePatch(color: "#10B981", bg1: "#133A2E", bg2: "#0A211A")
+        )
+        XCTAssertEqual(colorRes.resolvedEntity?.color, "#10B981")
+        XCTAssertEqual(colorRes.resolvedEntity?.bg1, "#133A2E")
+        XCTAssertEqual(colorRes.resolvedEntity?.bg2, "#0A211A")
+
         // Open native URLSession.bytes SSE stream & send a message
         let sse = SSEClient()
         let stream = sse.stream(baseURL: baseURL, token: exchanged.token, clientId: "swift-e2e")

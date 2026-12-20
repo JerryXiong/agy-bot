@@ -3,22 +3,6 @@ import AppKit
 import UniformTypeIdentifiers
 import AgyBotCore
 
-private struct AvatarColorPreset: Identifiable {
-    let color: String
-    let bg1: String
-    let bg2: String
-    var id: String { color }
-
-    static let all: [AvatarColorPreset] = [
-        .init(color: "#5EB5F7", bg1: "#1E3A5F", bg2: "#0F223A"),
-        .init(color: "#10B981", bg1: "#133A2E", bg2: "#0A211A"),
-        .init(color: "#F59E0B", bg1: "#422C10", bg2: "#271908"),
-        .init(color: "#F472B6", bg1: "#461C36", bg2: "#291020"),
-        .init(color: "#A78BFA", bg1: "#2E1F4F", bg2: "#1A112C"),
-        .init(color: "#2DD4BF", bg1: "#123A36", bg2: "#09201E"),
-    ]
-}
-
 struct BotInspectorView: View {
     @Bindable var store: AppStore
     let entity: Entity
@@ -37,141 +21,93 @@ struct BotInspectorView: View {
     @State private var isSaving = false
     @State private var isUploadingAvatar = false
 
+    private var liveEntity: Entity {
+        store.entity(for: entity.id) ?? entity
+    }
+
     private var nonGroupEntities: [Entity] {
         store.entities.filter { $0.kind != .group }
     }
 
     var body: some View {
+        let current = liveEntity
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .center, spacing: 12) {
-                        Button {
-                            pickAndUploadAvatar()
-                        } label: {
-                            ZStack(alignment: .bottomTrailing) {
-                                EntityAvatarView(
-                                    entity: entity,
-                                    allEntities: store.entities,
-                                    client: store.currentAPIClient(),
-                                    size: 52
+                HStack(alignment: .center, spacing: 12) {
+                    Button {
+                        pickAndUploadAvatar()
+                    } label: {
+                        ZStack(alignment: .bottomTrailing) {
+                            EntityAvatarView(
+                                entity: current,
+                                allEntities: store.entities,
+                                client: store.currentAPIClient(),
+                                size: 52
+                            )
+                            Circle()
+                                .fill(AgyTheme.accent(colorScheme))
+                                .frame(width: 20, height: 20)
+                                .overlay(
+                                    Image(systemName: "camera.fill")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(.white)
                                 )
                                 .overlay(
                                     Circle()
-                                        .strokeBorder(Color(hex: entity.color).opacity(0.65), lineWidth: 1.5)
+                                        .strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5)
                                 )
-                                Circle()
-                                    .fill(Color(hex: entity.color))
-                                    .frame(width: 20, height: 20)
-                                    .overlay(
-                                        Image(systemName: "camera.fill")
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                            .foregroundStyle(.white)
-                                    )
-                                    .overlay(
-                                        Circle()
-                                            .strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5)
-                                    )
-                                    .offset(x: 2, y: 2)
-                            }
-                            .contentShape(Circle())
+                                .offset(x: 2, y: 2)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(isUploadingAvatar)
-                        .help(store.t(.avatarUploadBtn))
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isUploadingAvatar)
+                    .help(store.t(.avatarUploadBtn))
 
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(entity.name)
-                                .font(.system(size: 14.5, weight: .semibold))
-                                .lineLimit(1)
-                            Text(entity.role.isEmpty ? entity.subtitle : entity.role)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                            HStack(spacing: 6) {
-                                Button {
-                                    pickAndUploadAvatar()
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        if isUploadingAvatar {
-                                            ProgressView()
-                                                .controlSize(.mini)
-                                        }
-                                        Text(isUploadingAvatar ? store.t(.avatarUploading) : store.t(.avatarUploadBtn))
-                                            .font(.system(size: 11, weight: .medium))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(current.name)
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .lineLimit(1)
+                        Text(current.role.isEmpty ? current.subtitle : current.role)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                        HStack(spacing: 6) {
+                            Button {
+                                pickAndUploadAvatar()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if isUploadingAvatar {
+                                        ProgressView()
+                                            .controlSize(.mini)
                                     }
+                                    Text(isUploadingAvatar ? store.t(.avatarUploading) : store.t(.avatarUploadBtn))
+                                        .font(.system(size: 11, weight: .medium))
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(isUploadingAvatar)
+
+                            if !current.avatarUrl.isEmpty {
+                                Button {
+                                    Task {
+                                        isUploadingAvatar = true
+                                        defer { isUploadingAvatar = false }
+                                        await store.deleteBotAvatar(id: current.id)
+                                    }
+                                } label: {
+                                    Text(store.t(.avatarResetBtn))
+                                        .font(.system(size: 11, weight: .medium))
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                                 .disabled(isUploadingAvatar)
-
-                                if !entity.avatarUrl.isEmpty {
-                                    Button {
-                                        Task {
-                                            isUploadingAvatar = true
-                                            defer { isUploadingAvatar = false }
-                                            await store.deleteBotAvatar(id: entity.id)
-                                        }
-                                    } label: {
-                                        Text(store.t(.avatarResetBtn))
-                                            .font(.system(size: 11, weight: .medium))
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .disabled(isUploadingAvatar)
-                                }
-                            }
-                            .padding(.top, 2)
-                        }
-                        Spacer(minLength: 0)
-                    }
-
-                    HStack(spacing: 8) {
-                        Text(store.t(.avatarColorLabel))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        Spacer(minLength: 4)
-                        HStack(spacing: 6) {
-                            ForEach(AvatarColorPreset.all) { preset in
-                                let active = entity.color.uppercased() == preset.color.uppercased()
-                                Button {
-                                    Task {
-                                        await store.updateBot(
-                                            id: entity.id,
-                                            patch: BotUpdatePatch(
-                                                color: preset.color,
-                                                bg1: preset.bg1,
-                                                bg2: preset.bg2
-                                            )
-                                        )
-                                    }
-                                } label: {
-                                    ZStack {
-                                        Circle()
-                                            .fill(Color(hex: preset.color))
-                                            .frame(width: 17, height: 17)
-                                        if active {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 8.5, weight: .bold))
-                                                .foregroundStyle(.white)
-                                        }
-                                    }
-                                    .overlay(
-                                        Circle()
-                                            .strokeBorder(
-                                                active ? Color.primary : Color.primary.opacity(0.18),
-                                                lineWidth: active ? 1.8 : 1
-                                            )
-                                            .padding(active ? -2.5 : 0)
-                                    )
-                                    .frame(width: 22, height: 22)
-                                    .contentShape(Circle())
-                                }
-                                .buttonStyle(.plain)
-                                .help(store.t(.avatarColorLabel))
                             }
                         }
+                        .padding(.top, 2)
                     }
+                    Spacer(minLength: 0)
                 }
 
                 Divider()
