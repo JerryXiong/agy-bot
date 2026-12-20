@@ -31,7 +31,7 @@
           "date": "2026-12-20",
           "localizedDescription": "v0.4.0 initial native iPhone release: Grok-inspired drawer UI, 2-second QR pairing over Tailscale HTTPS, remote tool permission approvals, streaming Markdown + code copy, local day dividers, image lightbox, Apple Speech dictation, and quick model switcher.",
           "downloadURL": "https://github.com/JerryXiong/agy-bot/releases/download/v0.4.0/AgyBot-iOS-v0.4.0-unsigned.ipa",
-          "size": 0,
+          "size": 2830398,
           "minOSVersion": "17.0"
         }
       ]
