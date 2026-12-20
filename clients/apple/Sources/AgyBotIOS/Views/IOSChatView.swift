@@ -73,14 +73,12 @@ struct IOSChatView: View {
                                     emptyConversationView
                                 } else {
                                     let _ = dayBoundaryTick
-                                    ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
-                                        let dayKey = ChatTimestampFormatter.localDayKey(iso: msg.createdAt)
-                                        let prevDayKey = idx > 0 ? ChatTimestampFormatter.localDayKey(iso: messages[idx - 1].createdAt) : nil
-                                        if let dayKey, dayKey != prevDayKey,
-                                           let dayLabel = ChatTimestampFormatter.formatDayDivider(
-                                               iso: msg.createdAt,
-                                               language: store.language
-                                           ) {
+                                    let datedMessages = ChatTimestampFormatter.annotateDayDividers(
+                                        messages,
+                                        language: store.language
+                                    )
+                                    ForEach(datedMessages) { item in
+                                        if let dayLabel = item.dayDividerLabel {
                                             HStack {
                                                 Spacer()
                                                 Text(dayLabel)
@@ -97,13 +95,13 @@ struct IOSChatView: View {
                                             .padding(.vertical, 4)
                                         }
                                         IOSMessageRow(
-                                            message: msg,
+                                            message: item.message,
                                             dayBoundaryTick: dayBoundaryTick,
                                             store: store,
                                             imageCache: imageCache,
                                             isGroupChat: store.selectedEntity?.kind == .group
                                         )
-                                        .id(msg.id)
+                                        .id(item.id)
                                     }
                                 }
 

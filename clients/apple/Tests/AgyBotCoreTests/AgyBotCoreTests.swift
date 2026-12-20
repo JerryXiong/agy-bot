@@ -860,4 +860,27 @@ final class AgyBotCoreTests: XCTestCase {
         XCTAssertEqual(parsed.code, "ABCD-EFGH-1234")
         XCTAssertEqual(parsed.hostName, "Mac Studio")
     }
+
+    func testAnnotateDayDividersGroupsDaysAndHandlesEmptyAndInvalidTimestamps() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let now = ChatTimestampFormatter.parseISO("2026-12-19T09:00:00Z")! // 2026-12-19 17:00 +0800
+
+        // Empty array
+        XCTAssertTrue(
+            ChatTimestampFormatter.annotateDayDividers([], language: .zh, now: now, calendar: cal).isEmpty
+        )
+
+        let msgs = [
+            ChatMessage(id: "m1", threadId: "t1", role: "user", text: "a", createdAt: "2026-12-15T13:56:00Z"), // 2026-12-15 21:56 +0800
+            ChatMessage(id: "m2", threadId: "t1", role: "bot", text: "b", createdAt: "invalid-date"),
+            ChatMessage(id: "m3", threadId: "t1", role: "user", text: "c", createdAt: "2026-12-15T14:10:00Z"), // same day as m1 -> no duplicate divider
+            ChatMessage(id: "m4", threadId: "t1", role: "user", text: "d", createdAt: "2026-12-18T02:00:00Z"), // yesterday
+            ChatMessage(id: "m5", threadId: "t1", role: "bot", text: "e", createdAt: "2026-12-19T05:00:00Z"),  // today
+        ]
+
+        let annotated = ChatTimestampFormatter.annotateDayDividers(msgs, language: .zh, now: now, calendar: cal)
+        XCTAssertEqual(annotated.map(\.id), ["m1", "m2", "m3", "m4", "m5"])
+        XCTAssertEqual(annotated.map(\.dayDividerLabel), ["12月15日", nil, nil, "昨天", "今天"])
+    }
 }

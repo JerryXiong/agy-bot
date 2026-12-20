@@ -158,4 +158,42 @@ public enum ChatTimestampFormatter: Sendable {
         }
         return String(format: "%04d/%02d/%02d", year, month, day)
     }
+
+    public struct DatedChatMessage: Identifiable, Sendable {
+        public let message: ChatMessage
+        public let dayDividerLabel: String?
+        public var id: String { message.id }
+
+        public init(message: ChatMessage, dayDividerLabel: String?) {
+            self.message = message
+            self.dayDividerLabel = dayDividerLabel
+        }
+    }
+
+    /// Precomputes day-divider annotations in O(N) without array subscripting inside SwiftUI `ForEach`.
+    public static func annotateDayDividers(
+        _ messages: [ChatMessage],
+        language: AppLanguage,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [DatedChatMessage] {
+        var result: [DatedChatMessage] = []
+        result.reserveCapacity(messages.count)
+        var lastDayKey: String?
+        for msg in messages {
+            let dayKey = localDayKey(iso: msg.createdAt, calendar: calendar)
+            var dividerLabel: String?
+            if let dayKey, dayKey != lastDayKey {
+                dividerLabel = formatDayDivider(
+                    iso: msg.createdAt,
+                    language: language,
+                    now: now,
+                    calendar: calendar
+                )
+                lastDayKey = dayKey
+            }
+            result.append(DatedChatMessage(message: msg, dayDividerLabel: dividerLabel))
+        }
+        return result
+    }
 }
