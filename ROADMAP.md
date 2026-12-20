@@ -42,9 +42,9 @@ These core constraints apply across all milestones:
 
 ---
 
-### v0.3.2 / v0.3.3 — Native macOS Client (SwiftUI) & Security/Media Hardening *(Shipped)*
+### v0.3.2 – v0.3.4 — Native macOS Client (SwiftUI), Warm ACP Pool & Security Hardening *(Shipped)*
 
-**Deliverable**: `v0.3.2` shipped the Web Plugin + Sidecar (`~/.agy-bot/data/` storage, multi-session archive, group ACP isolation, and persistent tool grants), and `v0.3.3` shipped the standalone native macOS desktop app (`AgyBot-v0.3.3-arm64.dmg`, `macOS 14+ Apple Silicon`) sharing a reusable Apple Core module for iOS, together with `Host`/proxy security hardening (#18), cross-platform media paths & SVG sandbox CSP (#21), per-thread composer draft isolation (#22), and standalone reload port retry (#17).
+**Deliverable**: `v0.3.2` shipped the Web Plugin + Sidecar (`~/.agy-bot/data/` storage, multi-session archive, group ACP isolation, and persistent tool grants); `v0.3.3` shipped the standalone native macOS desktop app (`AgyBot-v0.3.3-arm64.dmg`, `macOS 14+ Apple Silicon`) sharing a reusable Apple Core module for iOS, together with `Host`/proxy security hardening (#18), cross-platform media paths & SVG sandbox CSP (#21), per-thread composer draft isolation (#22), and standalone reload port retry (#17); `v0.3.4` added bounded warm-session LRU/idle-TTL pooling & incremental `seq` group deltas (#24–#26), streamlined hidden-titlebar macOS layout with isolated Dev preview runner, and local date/day-divider formatting.
 
 - [x] **Native Typography & Visual Polish**: CoreText SF Pro + PingFang SC rendering, native `.ultraThinMaterial` translucent `NavigationSplitView` sidebar, Grok/Telegram-inspired dark & light palettes, and hairline borders.
 - [x] **120Hz Incremental Streaming & Native SSE**: Native `URLSession.bytes` SSE stream parser (free from browser connection pool limits), block-cached streaming Markdown + syntax-highlighted code blocks, collapsible reasoning/tool cards, and full-screen image viewer.
@@ -53,21 +53,22 @@ These core constraints apply across all milestones:
 
 ---
 
-### v0.4 — Native iPhone Client (SwiftUI iOS) *(Planned Deliverable)*
+### v0.4.0 — Native iPhone Client (SwiftUI iOS) *(Shipped)*
 
-**Deliverable**: Standalone native iPhone app (`iOS 17+`), reusing the `v0.3.2` SwiftUI Core (API client, SSE engine, Markdown renderer, cache, and chat components).
+**Deliverable**: Standalone native iPhone companion app (`AgyBot-iOS-v0.4.0-unsigned.ipa`, `iOS 17+`), completing the **macOS + iPhone + Web/PWA** tri-platform suite while reusing `AgyBotCore` (API client, SSE engine, local cache, localization, and timestamp formatting).
 
-- [ ] **2-Second QR Pairing**: Scan the host machine's pairing QR code to connect over Tailscale Serve HTTPS with credentials stored in iOS Keychain.
-- [ ] **Native Mobile IM Feel**: 120Hz elastic scrolling, zero-lag floating composer bound to keyboard geometry, `CoreHaptics` / `sensoryFeedback` for streaming milestones and tool approvals, and native Photos / Files / Share Sheet attachments.
-- [ ] **Live Activity (Exploration)**: Display active Chief delegation progress (specialist name, tool step count, elapsed time) on the Lock Screen and Dynamic Island while away from the app.
+- [x] **2-Second QR Pairing & Keychain Auth**: Scan the host Mac's pairing QR code (`agybot://pair?...`) or enter the 12-character code to connect securely over Tailscale Serve HTTPS with credentials stored in iOS Keychain.
+- [x] **Native Mobile IM Experience**: Grok-inspired full-screen chat with slide-out left drawer for bots, groups, and sessions; 120Hz elastic scrolling, streaming Markdown + code copy, image lightbox, day dividers, inline remote tool permission approvals, quick model switcher, Apple Speech tap-to-dictate, and Photos / Camera / Files attachments.
+- [x] **Unsigned IPA & AltStore/SideStore Distribution**: Reproducible unsigned `.ipa` build script (`scripts/build-ios-ipa.sh`) and `docs/altstore-source.json` feed for SideStore / AltStore / Sideloadly or direct Xcode builds.
 
 ---
 
 ### v0.5+ — Ecosystem & Community Contributions *(Exploring / Help Wanted)*
 
+- [ ] **iOS Live Activity & Push Enhancements**: Display active Chief delegation progress (specialist name, tool step count, elapsed time) on the Lock Screen and Dynamic Island during long multi-tool runs.
 - [ ] **Native Android Client (Jetpack Compose)**: Reuse the exact `v0.3.1` REST + SSE + Pairing protocol (planned after Apple clients or open for community collaboration).
 - [ ] **Additional UI Locales (`i18n.js`)**: Japanese, Korean, Spanish, Portuguese, French, German, etc. — PRs very welcome!
-- [ ] **Voice & Scheduled Workflows**: Voice input / local TTS playback and scheduled background check-ins reporting back to Chief.
+- [ ] **Voice & Scheduled Workflows**: Local TTS playback and scheduled background check-ins reporting back to Chief.
 
 ---
 

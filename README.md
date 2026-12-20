@@ -19,7 +19,7 @@ Zero external npm dependencies. Built with pure Node.js ESM (`node:sqlite` WAL p
 - **File & Image Attachments**: Attach files or images via the paperclip button or paste screenshots directly from clipboard; ACP bots inspect local paths via `read_file`, while local models receive inlined text/code excerpts.
 - **Privacy-First Local LLM Support**: Route specialist bots (such as casual chat or sensitive local tasks) to your local OpenAI-compatible server (`oMLX`, `LM Studio`, `Ollama`) so private prompts never leave your machine.
 - **Clean CEO-First Onboarding, Delegation & Group Chats**: Starts with a single **Chief (CEO)** orchestrator. In **Chief Delegation Mode**, ask Chief directly to spin up specialists or delegate multi-step tasks with real-time execution tracking and synthesized reports, or create bots/groups via `+` and mention members (`@BotName`) inside group channels.
-- **Mobile & Desktop PWA + Configurable ACP Proxy**: Install as a standalone PWA on macOS and iPhone over Tailscale Serve HTTPS, and switch built-in `Auto / Direct / Custom` **ACP Upstream Proxy** settings right inside Chief's drawer when running behind local proxies.
+- **Native macOS, iPhone & Web/PWA Clients**: Run as a standalone native macOS app (`AgyBot.app`), pair the native SwiftUI iPhone companion app (`AgyBotIOS`, iOS 17+) in 2 seconds via QR code over Tailscale Serve HTTPS, or use the Web/PWA console inside Antigravity Aux Pane — with built-in `Auto / Direct / Custom` **ACP Upstream Proxy** controls.
 - **Interactive Tool Approval & Image Preview**: Approve or reject ACP tool calls inline in the chat pane, and preview generated local images full-screen via `/api/media` Lightbox.
 - **Bilingual UI (EN / 中文) & Extensible i18n**: Switch live between English and Chinese in the header (`EN / 中文`), with modular locale dictionaries in [`sidecars/client/web/i18n.js`](./sidecars/client/web/i18n.js).
 
@@ -64,6 +64,17 @@ Download `AgyBot-v*.dmg` from [GitHub Releases](https://github.com/JerryXiong/ag
   ```
   *(Alternatively: **System Settings → Privacy & Security → Open Anyway**.)*
 - **Remote Pairing & Engine Settings**: Open **Settings (`⌘,`) → Pairing** on your host Mac to generate a QR code / 12-character code (`agybot://pair?...`) for another Mac over Tailscale HTTPS, and use **Settings → Models** to check Gemini ACP status or configure local/custom OpenAI-compatible endpoints.
+
+### Native iPhone Companion App (iOS 17+)
+
+Connect your iPhone to your host Mac's Agy Bot over Tailscale Serve HTTPS with full native SwiftUI ergonomics (slide-out drawer, 120Hz streaming Markdown, remote tool permission approvals, Apple Speech dictation, photo/camera/file attachments, and Keychain credentials):
+
+- **Option A — Sideload Release IPA (Recommended)**: Download `AgyBot-iOS-v*.ipa` (`-unsigned.ipa`) from [GitHub Releases](https://github.com/JerryXiong/agy-bot/releases/latest) and install via **SideStore**, **AltStore**, or **Sideloadly** — or add the AltStore/SideStore source directly:
+  ```text
+  https://raw.githubusercontent.com/JerryXiong/agy-bot/main/docs/altstore-source.json
+  ```
+- **Option B — Build Directly with Xcode**: Open `clients/apple/AgyBotIOS/AgyBotIOS.xcodeproj` in Xcode, select your personal Apple Development Team under **Signing & Capabilities**, and press **Run (`⌘R`)** on your iPhone (or run `bash scripts/build-ios-ipa.sh` to package an unsigned `.ipa`).
+- **2-Second QR Pairing**: On your host Mac, ensure Tailscale Serve is active (`tailscale serve --bg --https=8790 http://127.0.0.1:8790`), open **Settings (`⌘,`) → Pairing**, and scan the QR code from the iPhone app.
 
 ### Option 1: Git Clone Directly into Antigravity Plugins (IDE Aux Pane)
 
@@ -177,7 +188,7 @@ node scripts/package-release.mjs --repo JerryXiong/agy-bot
 
 ## Community & Roadmap
 
-- **Official Roadmap**: [ROADMAP.md](./ROADMAP.md) — milestone plan from `v0.2.x` to native macOS (`v0.3.2`) & iPhone (`v0.4`) SwiftUI clients
+- **Official Roadmap**: [ROADMAP.md](./ROADMAP.md) — milestone progress across Web/PWA (`v0.2.x`), native macOS (`v0.3.x`), native iPhone (`v0.4.0`), and `v0.5+`
 - **Contributing Guide**: [CONTRIBUTING.md](./CONTRIBUTING.md)
 - **GitHub Discussions**: [Questions, Ideas & Showcases](https://github.com/JerryXiong/agy-bot/discussions)
 - **Telegram Group**: [Join Agy-Bot Community](https://t.me/+OhK8Gws9NpgwNzU1)

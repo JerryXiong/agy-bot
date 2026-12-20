@@ -19,7 +19,7 @@
 - **真文件与剪贴板截图附件**：支持点击回形针上传文件/图片或在输入框直接 `Cmd/Ctrl+V` 粘贴截图；ACP 专员直接用 `read_file` 看图读文件，本地模型自动内联文本/代码片段。
 - **隐私对话纯本地跑**：任意专员均可一键切换至本机 OpenAI 兼容服务端点（`oMLX`、`LM Studio`、`Ollama`），闲聊与敏感信息数据不出本机。
 - **极简开箱、CEO 派活协同 & 自由拉群**：初次安装默认只有 **首席执行官（CEO）** 一个角色。支持 **首席（CEO）派活模式**——直接向首席提需求即可自动分派给对应专员执行并汇总结论，也可随时让首席新建专员或通过 `+` 手动建群（支持 `@专员名称` 精准接力发言）。
-- **桌面与手机端 PWA + 内置 ACP 上游代理设置**：配合 Tailscale Serve 一键在 Mac 与 iPhone 安装为独立 PWA 应用；首席配置抽屉内置 `自动检测 / 直连 / 自定义` **ACP 上游代理**开关，代理网络环境下开箱即用。
+- **macOS + iPhone 原生客户端 & Web/PWA 三端全齐**：支持独立原生 macOS 桌面端（`AgyBot.app`）、原生 SwiftUI iPhone 伴侣端（`AgyBotIOS`，iOS 17+，配合 Tailscale Serve HTTPS 扫码 2 秒配对）以及 Antigravity Aux Pane / Web PWA；同时内置 `自动检测 / 直连 / 自定义` **ACP 上游代理**开关。
 - **交互式权限审批 & 图片大图预览**：直接在对话流内确认或拒绝 ACP 工具调用权限；生成的本地图片支持点击缩略图并全屏 Lightbox 放大查看。
 - **中英双语即时切换**：顶部栏支持 `EN / 中文` 一键切换，词条结构模块化存放在 [`sidecars/client/web/i18n.js`](./sidecars/client/web/i18n.js)，欢迎社区补充日语、葡语等更多语言。
 
@@ -64,6 +64,17 @@
   ```
   *（也可前往 **系统设置 → 隐私与安全性** 底部点击 **仍要打开**。）*
 - **远程配对与引擎配置**：在宿主机客户端打开 **设置（`⌘,`）→ 远程配对** 一键生成二维码/12 位配对码供其他 Mac 通过 Tailscale HTTPS 接入；在 **设置 → 模型与引擎** 可查看本机 Gemini ACP 连接状态，并配置 oMLX / LM Studio / Ollama 或任意自定义 OpenAI 兼容 API。
+
+### 原生 iPhone 伴侣客户端（iOS 17+）
+
+通过 Tailscale Serve HTTPS 在 iPhone 上直连宿主机 Mac 的 Agy Bot，提供完整的原生 SwiftUI 移动体验（左侧抽屉切换 Bot/群聊/会话、120Hz 流式 Markdown、远程工具权限审批、Apple Speech 语音听写、相册/相机/文件附件与 iOS Keychain 凭据存储）：
+
+- **方式 A — 自签安装 Release IPA（推荐）**：前往 [GitHub Releases](https://github.com/JerryXiong/agy-bot/releases/latest) 下载 `AgyBot-iOS-v*.ipa`（`-unsigned.ipa`），使用 **SideStore**、**AltStore** 或 **Sideloadly** 自签安装；也可以直接添加 AltStore / SideStore 订阅源自动获取更新：
+  ```text
+  https://raw.githubusercontent.com/JerryXiong/agy-bot/main/docs/altstore-source.json
+  ```
+- **方式 B — Xcode 真机编译**：用 Xcode 打开 `clients/apple/AgyBotIOS/AgyBotIOS.xcodeproj`，在 **Signing & Capabilities** 选择自己的个人 Apple Development Team 后按 **`⌘R`** 安装到真机（也可运行 `bash scripts/build-ios-ipa.sh` 打包未签名 `.ipa`）。
+- **扫码 2 秒配对**：先在宿主机开启 `tailscale serve --bg --https=8790 http://127.0.0.1:8790`，再打开 Mac 客户端 **设置（`⌘,`）→ 远程配对**，用 iPhone 客户端扫码即可连上。
 
 ### 方式一：直接克隆到 Antigravity 插件目录（IDE 侧边栏）
 
@@ -176,7 +187,7 @@ node scripts/package-release.mjs --repo JerryXiong/agy-bot
 
 ## 路线图与社区交流
 
-- **官方路线图（Roadmap）**：[ROADMAP_ZH.md](./ROADMAP_ZH.md) — 从 `v0.2.x` 到 macOS（`v0.3.2`）与 iPhone（`v0.4`）原生 SwiftUI 客户端的分阶段交付计划
+- **官方路线图（Roadmap）**：[ROADMAP_ZH.md](./ROADMAP_ZH.md) — 从 Web/PWA（`v0.2.x`）、原生 macOS（`v0.3.x`）、原生 iPhone（`v0.4.0`）到 `v0.5+` 的演进进度
 - **贡献指南**：[CONTRIBUTING.md](./CONTRIBUTING.md)
 - **GitHub Discussions**：[问答、建议与玩法分享](https://github.com/JerryXiong/agy-bot/discussions)
 - **Telegram 交流群**：[点击加入 Agy-Bot 开源交流群](https://t.me/+OhK8Gws9NpgwNzU1)

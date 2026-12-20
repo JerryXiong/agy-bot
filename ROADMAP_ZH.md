@@ -42,9 +42,9 @@
 
 ---
 
-### v0.3.2 / v0.3.3 — macOS 原生客户端（SwiftUI）与安全/媒体增强（已发布）
+### v0.3.2 – v0.3.4 — macOS 原生客户端（SwiftUI）、常驻 ACP 会话池与安全增强（已发布）
 
-**交付目标**：`v0.3.2` 已发布 Web 插件与 Sidecar 服务端升级（`~/.agy-bot/data/` 持久化、多会话归档、群聊 ACP 隔离与持久化工具授权）；`v0.3.3` 正式发布独立原生 macOS 桌面客户端（`AgyBot-v0.3.3-arm64.dmg`，`macOS 14+ Apple Silicon`，沉淀可供 iOS 复用的 Apple Core 模块），并同步合入 `Host`/反代安全加固（#18）、跨平台媒体路径与 SVG 沙盒 CSP（#21）、按会话隔离输入草稿与附件（#22）以及重载端口瞬时重试（#17）。
+**交付目标**：`v0.3.2` 发布 Web 插件与 Sidecar 服务端升级（`~/.agy-bot/data/` 持久化、多会话归档、群聊 ACP 隔离与持久化工具授权）；`v0.3.3` 正式发布独立原生 macOS 桌面客户端（`AgyBot-v0.3.3-arm64.dmg`，`macOS 14+ Apple Silicon`，沉淀可供 iOS 复用的 Apple Core 模块），并同步合入 `Host`/反代安全加固（#18）、跨平台媒体路径与 SVG 沙盒 CSP（#21）、按会话隔离输入草稿与附件（#22）以及重载端口瞬时重试（#17）；`v0.3.4` 补齐有界 LRU/空闲 TTL 热会话池与增量 `seq` 群聊同步（#24–#26）、无标题栏极简 macOS 布局、Dev 隔离预览脚本以及本地日期/日期分隔线格式化。
 
 - [x] **原生排版与视觉质感**：CoreText 原生 SF Pro + 苹方（PingFang SC）混排、`.ultraThinMaterial` 原生毛玻璃双栏 `NavigationSplitView`、对标 Grok / Telegram 的极简深浅配色与发丝边框。
 - [x] **120Hz 增量渲染与原生 SSE**：基于 `URLSession.bytes` 的原生 SSE 长连接（摆脱浏览器连接池与 Safari 网络栈限制）、块级缓存流式 Markdown 与代码高亮、可折叠思考/工具芯片卡与原生图片大图预览。
@@ -53,21 +53,22 @@
 
 ---
 
-### v0.4 — iPhone 原生客户端（SwiftUI iOS）（规划中可交付版本）
+### v0.4.0 — iPhone 原生客户端（SwiftUI iOS）（已发布）
 
-**交付目标**：独立发行的 iPhone 原生应用（`iOS 17+`），复用 `v0.3.2` 的 SwiftUI Core（API 客户端、SSE 引擎、Markdown 渲染、本地缓存与聊天气泡组件）。
+**交付目标**：独立发行的原生 iPhone 伴侣应用（`AgyBot-iOS-v0.4.0-unsigned.ipa`，`iOS 17+`），完整集齐 **macOS + iPhone + Web/PWA** 三端体验，复用 `AgyBotCore`（API 客户端、SSE 引擎、本地缓存、双语本地化与日期格式化）。
 
-- [ ] **扫码 2 秒配对**：扫描宿主机配对二维码接入 Tailscale Serve HTTPS，凭证安全存入 iOS Keychain。
-- [ ] **原生移动端 IM 手感**：120Hz 弹性滚动、键盘与底部悬浮胶囊输入框零延迟联动、`CoreHaptics` / `sensoryFeedback` 触觉反馈，以及系统相册、文件选择器与分享扩展直传附件。
-- [ ] **灵动岛 Live Activity（探索项）**：Chief 派活给专员执行长耗时多工具任务时，在锁屏与灵动岛实时展示执行专员、工具步数与已耗时。
+- [x] **扫码 2 秒配对与 Keychain 凭据**：扫描宿主机配对二维码（`agybot://pair?...`）或输入 12 位配对码即可接入 Tailscale Serve HTTPS，凭证安全存入 iOS Keychain。
+- [x] **原生移动端 IM 体验**：Grok 风格全屏对话 + 左侧滑出抽屉（Bot、群聊与历史会话）、120Hz 弹性滚动、流式 Markdown 与代码复制、全屏图片灯箱、本地日期分隔线、远程工具权限审批、模型快速切换、Apple Speech 语音听写，以及系统相册 / 相机 / 文件附件上传。
+- [x] **未签名 IPA 与 SideStore / AltStore 源**：提供一键构建脚本（`scripts/build-ios-ipa.sh`）与 `docs/altstore-source.json` 订阅源，支持 SideStore / AltStore / Sideloadly 自签安装或直接用 Xcode 真机编译。
 
 ---
 
 ### v0.5+ — 社区共建与远期扩展（探索 / 欢迎参与）
 
+- [ ] **iOS 灵动岛 Live Activity 与推送增强**：Chief 派活给专员执行长耗时多工具任务时，在锁屏与灵动岛实时展示执行专员、工具步数与已耗时。
 - [ ] **Android 原生客户端（Jetpack Compose）**：复用同一套 `v0.3.1` REST + SSE + 配对协议（在 Apple 双端之后推进，也欢迎社区共同构建）。
 - [ ] **更多界面语言包（`i18n.js`）**：欢迎社区补充日语、韩语、西语、葡语、法语、德语等词条。
-- [ ] **语音与自动化探索**：语音输入 / 本地 TTS 播报，以及定时后台巡检任务主动向 Chief 汇报。
+- [ ] **语音与自动化探索**：本地 TTS 播报，以及定时后台巡检任务主动向 Chief 汇报。
 
 ---
 
