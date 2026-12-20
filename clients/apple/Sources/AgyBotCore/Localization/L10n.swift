@@ -435,6 +435,15 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case iosInterruptSend
     case iosPairAnotherMac
     case iosAppInfoSection
+    case avatarUploadBtn
+    case avatarResetBtn
+    case avatarUploading
+    case avatarUpdatedToast
+    case avatarResetToast
+    case avatarUploadFailed
+    case avatarInvalidType
+    case avatarTooLarge
+    case avatarColorLabel
 }
 
 public enum L10n {
@@ -756,6 +765,15 @@ public enum L10n {
         .iosInterruptSend: "Interrupt & Send Now",
         .iosPairAnotherMac: "Pair Another Mac",
         .iosAppInfoSection: "App & Host Info",
+        .avatarUploadBtn: "Change Avatar",
+        .avatarResetBtn: "Reset",
+        .avatarUploading: "Uploading...",
+        .avatarUpdatedToast: "Updated avatar for \"{name}\"",
+        .avatarResetToast: "Restored default avatar for \"{name}\"",
+        .avatarUploadFailed: "Avatar update failed: {msg}",
+        .avatarInvalidType: "Please choose a PNG, JPG, WebP, GIF, or HEIC image",
+        .avatarTooLarge: "Image is too large (max 1MB after compression)",
+        .avatarColorLabel: "Default icon color",
     ]
 
     public static let zh: [L10nKey: String] = [
@@ -1076,6 +1094,15 @@ public enum L10n {
         .iosInterruptSend: "打断并立刻发送",
         .iosPairAnotherMac: "配对另一台 Mac",
         .iosAppInfoSection: "客户端与宿主机信息",
+        .avatarUploadBtn: "更换头像",
+        .avatarResetBtn: "恢复默认",
+        .avatarUploading: "上传中...",
+        .avatarUpdatedToast: "已更新「{name}」头像",
+        .avatarResetToast: "已恢复「{name}」默认头像",
+        .avatarUploadFailed: "头像更新失败：{msg}",
+        .avatarInvalidType: "请选择 PNG、JPG、WebP、GIF 或 HEIC 图片",
+        .avatarTooLarge: "图片过大（压缩后需小于 1MB）",
+        .avatarColorLabel: "默认图标配色",
     ]
 
     public static func text(_ key: L10nKey, lang: AppLanguage, vars: [String: String] = [:]) -> String {

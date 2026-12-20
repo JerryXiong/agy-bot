@@ -436,6 +436,20 @@ public actor AgyBotAPIClient {
         return try await performJSON(req, as: BotMutationResponse.self)
     }
 
+    public func uploadBotAvatar(id: String, dataUrl: String) async throws -> BotMutationResponse {
+        struct Payload: Encodable { let dataUrl: String }
+        let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let body = try encoder.encode(Payload(dataUrl: dataUrl))
+        let req = try makeRequest(method: "POST", path: "/api/bots/\(encodedId)/avatar", body: body, contentType: "application/json", timeout: 30)
+        return try await performJSON(req, as: BotMutationResponse.self)
+    }
+
+    public func deleteBotAvatar(id: String) async throws -> BotMutationResponse {
+        let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let req = try makeRequest(method: "DELETE", path: "/api/bots/\(encodedId)/avatar")
+        return try await performJSON(req, as: BotMutationResponse.self)
+    }
+
     public func deleteBot(id: String) async throws {
         let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
         let req = try makeRequest(method: "DELETE", path: "/api/bots/\(encodedId)")

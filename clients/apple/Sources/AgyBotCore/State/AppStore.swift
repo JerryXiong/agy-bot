@@ -1543,6 +1543,46 @@ public final class AppStore {
         }
     }
 
+    @discardableResult
+    public func uploadBotAvatar(id: String, dataUrl: String) async -> Bool {
+        guard let apiClient else { return false }
+        let fallbackName = entity(for: id)?.name ?? id
+        do {
+            let res = try await apiClient.uploadBotAvatar(id: id, dataUrl: dataUrl)
+            if let updated = res.resolvedEntity {
+                upsertEntityInMemory(updated)
+                try? await cacheStore?.upsertEntity(updated)
+                showToast(t(.avatarUpdatedToast, vars: ["name": updated.name]))
+            } else {
+                showToast(t(.avatarUpdatedToast, vars: ["name": fallbackName]))
+            }
+            return true
+        } catch {
+            showToast(t(.avatarUploadFailed, vars: ["msg": error.localizedDescription]))
+            return false
+        }
+    }
+
+    @discardableResult
+    public func deleteBotAvatar(id: String) async -> Bool {
+        guard let apiClient else { return false }
+        let fallbackName = entity(for: id)?.name ?? id
+        do {
+            let res = try await apiClient.deleteBotAvatar(id: id)
+            if let updated = res.resolvedEntity {
+                upsertEntityInMemory(updated)
+                try? await cacheStore?.upsertEntity(updated)
+                showToast(t(.avatarResetToast, vars: ["name": updated.name]))
+            } else {
+                showToast(t(.avatarResetToast, vars: ["name": fallbackName]))
+            }
+            return true
+        } catch {
+            showToast(t(.avatarUploadFailed, vars: ["msg": error.localizedDescription]))
+            return false
+        }
+    }
+
     public func resetBotSession(id: String) async {
         guard let apiClient else { return }
         do {

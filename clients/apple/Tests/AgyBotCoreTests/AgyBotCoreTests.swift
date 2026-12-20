@@ -489,6 +489,16 @@ final class AgyBotCoreTests: XCTestCase {
         let downloadedMedia = try await authedClient.fetchMediaData(absPath: att.path)
         XCTAssertEqual(downloadedMedia, pngBytes)
 
+        // Upload & reset custom bot avatar via native client API
+        let avatarDataUrl = "data:image/png;base64,\(pngBytes.base64EncodedString())"
+        let avatarRes = try await authedClient.uploadBotAvatar(id: "chief", dataUrl: avatarDataUrl)
+        let updatedAvatarUrl = avatarRes.resolvedEntity?.avatarUrl ?? ""
+        XCTAssertTrue(updatedAvatarUrl.hasPrefix("/api/avatars/chief-"))
+        let downloadedAvatar = try await authedClient.fetchAvatarData(avatarPath: updatedAvatarUrl)
+        XCTAssertEqual(downloadedAvatar, pngBytes)
+        let resetAvatarRes = try await authedClient.deleteBotAvatar(id: "chief")
+        XCTAssertEqual(resetAvatarRes.resolvedEntity?.avatarUrl, "")
+
         // Open native URLSession.bytes SSE stream & send a message
         let sse = SSEClient()
         let stream = sse.stream(baseURL: baseURL, token: exchanged.token, clientId: "swift-e2e")

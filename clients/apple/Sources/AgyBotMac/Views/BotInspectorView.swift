@@ -1,11 +1,29 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 import AgyBotCore
+
+private struct AvatarColorPreset: Identifiable {
+    let color: String
+    let bg1: String
+    let bg2: String
+    var id: String { color }
+
+    static let all: [AvatarColorPreset] = [
+        .init(color: "#5EB5F7", bg1: "#1E3A5F", bg2: "#0F223A"),
+        .init(color: "#10B981", bg1: "#133A2E", bg2: "#0A211A"),
+        .init(color: "#F59E0B", bg1: "#422C10", bg2: "#271908"),
+        .init(color: "#F472B6", bg1: "#461C36", bg2: "#291020"),
+        .init(color: "#A78BFA", bg1: "#2E1F4F", bg2: "#1A112C"),
+        .init(color: "#2DD4BF", bg1: "#123A36", bg2: "#09201E"),
+    ]
+}
 
 struct BotInspectorView: View {
     @Bindable var store: AppStore
     let entity: Entity
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var name: String = ""
     @State private var role: String = ""
@@ -17,6 +35,7 @@ struct BotInspectorView: View {
     @State private var selectedMembers: Set<String> = []
     @State private var showCustomModelField = false
     @State private var isSaving = false
+    @State private var isUploadingAvatar = false
 
     private var nonGroupEntities: [Entity] {
         store.entities.filter { $0.kind != .group }
@@ -25,21 +44,122 @@ struct BotInspectorView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 12) {
-                    EntityAvatarView(
-                        entity: entity,
-                        allEntities: store.entities,
-                        client: store.currentAPIClient(),
-                        size: 46
-                    )
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(entity.name)
-                            .font(.system(size: 14.5, weight: .semibold))
-                        Text(entity.role.isEmpty ? entity.subtitle : entity.role)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .center, spacing: 12) {
+                        Button {
+                            pickAndUploadAvatar()
+                        } label: {
+                            ZStack(alignment: .bottomTrailing) {
+                                EntityAvatarView(
+                                    entity: entity,
+                                    allEntities: store.entities,
+                                    client: store.currentAPIClient(),
+                                    size: 52
+                                )
+                                Circle()
+                                    .fill(AgyTheme.accent(colorScheme))
+                                    .frame(width: 20, height: 20)
+                                    .overlay(
+                                        Image(systemName: "camera.fill")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                    )
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5)
+                                    )
+                                    .offset(x: 2, y: 2)
+                            }
+                            .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isUploadingAvatar)
+                        .help(store.t(.avatarUploadBtn))
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(entity.name)
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .lineLimit(1)
+                            Text(entity.role.isEmpty ? entity.subtitle : entity.role)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                            HStack(spacing: 6) {
+                                Button {
+                                    pickAndUploadAvatar()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        if isUploadingAvatar {
+                                            ProgressView()
+                                                .controlSize(.mini)
+                                        }
+                                        Text(isUploadingAvatar ? store.t(.avatarUploading) : store.t(.avatarUploadBtn))
+                                            .font(.system(size: 11, weight: .medium))
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(isUploadingAvatar)
+
+                                if !entity.avatarUrl.isEmpty {
+                                    Button {
+                                        Task {
+                                            isUploadingAvatar = true
+                                            defer { isUploadingAvatar = false }
+                                            await store.deleteBotAvatar(id: entity.id)
+                                        }
+                                    } label: {
+                                        Text(store.t(.avatarResetBtn))
+                                            .font(.system(size: 11, weight: .medium))
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .disabled(isUploadingAvatar)
+                                }
+                            }
+                            .padding(.top, 2)
+                        }
+                        Spacer(minLength: 0)
                     }
-                    Spacer()
+
+                    HStack(spacing: 8) {
+                        Text(store.t(.avatarColorLabel))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        HStack(spacing: 6) {
+                            ForEach(AvatarColorPreset.all) { preset in
+                                let active = entity.avatarUrl.isEmpty
+                                    && entity.color.uppercased() == preset.color.uppercased()
+                                Button {
+                                    Task {
+                                        await store.updateBot(
+                                            id: entity.id,
+                                            patch: BotUpdatePatch(
+                                                color: preset.color,
+                                                bg1: preset.bg1,
+                                                bg2: preset.bg2
+                                            )
+                                        )
+                                    }
+                                } label: {
+                                    Circle()
+                                        .fill(Color(hex: preset.color))
+                                        .frame(width: 16, height: 16)
+                                        .overlay(
+                                            Circle()
+                                                .strokeBorder(
+                                                    active ? Color.primary : Color.primary.opacity(0.18),
+                                                    lineWidth: active ? 2 : 1
+                                                )
+                                                .padding(active ? -2 : 0)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .help(store.t(.avatarColorLabel))
+                            }
+                        }
+                    }
                 }
 
                 Divider()
@@ -273,6 +393,121 @@ struct BotInspectorView: View {
                 sandbox: sandbox
             )
         )
+    }
+
+    private func pickAndUploadAvatar() {
+        guard !isUploadingAvatar else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.png, .jpeg, .webP, .gif, .heic, .tiff, .bmp]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        let targetId = entity.id
+        isUploadingAvatar = true
+        Task {
+            defer { isUploadingAvatar = false }
+            do {
+                let dataUrl = try prepareAvatarDataURL(from: url)
+                await store.uploadBotAvatar(id: targetId, dataUrl: dataUrl)
+            } catch let err as AvatarPreparationError {
+                let msg: String
+                switch err {
+                case .invalidImage:
+                    msg = store.t(.avatarInvalidType)
+                case .tooLarge:
+                    msg = store.t(.avatarTooLarge)
+                }
+                store.showToast(store.t(.avatarUploadFailed, vars: ["msg": msg]))
+            } catch {
+                store.showToast(store.t(.avatarUploadFailed, vars: ["msg": error.localizedDescription]))
+            }
+        }
+    }
+
+    private enum AvatarPreparationError: Error {
+        case invalidImage
+        case tooLarge
+    }
+
+    /// Reads an image from disk, preserves small GIFs directly, or center-crops & resizes
+    /// static images to at most 512x512 PNG/JPEG under the backend's 1MB avatar limit.
+    private func prepareAvatarDataURL(from url: URL) throws -> String {
+        let maxBytes = 1024 * 1024
+        let rawData = try Data(contentsOf: url)
+        guard !rawData.isEmpty else { throw AvatarPreparationError.invalidImage }
+
+        // Preserve animated GIFs verbatim if within the 1MB limit
+        if rawData.count <= maxBytes,
+           rawData.count >= 6,
+           (rawData.starts(with: [0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
+            || rawData.starts(with: [0x47, 0x49, 0x46, 0x38, 0x37, 0x61])) {
+            return "data:image/gif;base64,\(rawData.base64EncodedString())"
+        }
+
+        guard let sourceImage = NSImage(data: rawData) else {
+            throw AvatarPreparationError.invalidImage
+        }
+
+        let srcSize = sourceImage.size
+        guard srcSize.width > 0, srcSize.height > 0 else { throw AvatarPreparationError.invalidImage }
+
+        let cropSide = min(srcSize.width, srcSize.height)
+        let cropRect = NSRect(
+            x: (srcSize.width - cropSide) / 2.0,
+            y: (srcSize.height - cropSide) / 2.0,
+            width: cropSide,
+            height: cropSide
+        )
+        let pixelSide: Int = {
+            if let cg = sourceImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                return min(512, max(1, min(cg.width, cg.height)))
+            }
+            return min(512, max(1, Int(cropSide.rounded())))
+        }()
+
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelSide,
+            pixelsHigh: pixelSide,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            throw AvatarPreparationError.invalidImage
+        }
+        bitmap.size = NSSize(width: pixelSide, height: pixelSide)
+
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: bitmap) {
+            NSGraphicsContext.current = ctx
+            ctx.imageInterpolation = .high
+            sourceImage.draw(
+                in: NSRect(x: 0, y: 0, width: pixelSide, height: pixelSide),
+                from: cropRect,
+                operation: .copy,
+                fraction: 1.0
+            )
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        if let pngData = bitmap.representation(using: .png, properties: [:]),
+           pngData.count <= maxBytes {
+            return "data:image/png;base64,\(pngData.base64EncodedString())"
+        }
+
+        for quality in [0.88, 0.76, 0.62, 0.45] {
+            if let jpegData = bitmap.representation(using: .jpeg, properties: [.compressionFactor: quality]),
+               jpegData.count <= maxBytes {
+                return "data:image/jpeg;base64,\(jpegData.base64EncodedString())"
+            }
+        }
+        throw AvatarPreparationError.tooLarge
     }
 }
 

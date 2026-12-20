@@ -19,7 +19,9 @@ struct EntityAvatarView: View {
     @State private var pulse = false
 
     var body: some View {
-        let displayImage = loadedImage ?? AuthenticatedImageCache.shared.cachedAvatar(path: entity.avatarUrl)
+        let displayImage = entity.avatarUrl.isEmpty
+            ? nil
+            : (loadedImage ?? AuthenticatedImageCache.shared.cachedAvatar(path: entity.avatarUrl))
         ZStack {
             if entity.kind == .group && entity.avatarUrl.isEmpty {
                 groupCollage
