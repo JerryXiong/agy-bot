@@ -2,13 +2,13 @@
 
 [English](./README.md) | **简体中文** | [客户端协议](./docs/API_ZH.md) | [官方路线图](./ROADMAP_ZH.md) | [贡献指南](./CONTRIBUTING.md)
 
-专为 **Antigravity** 打造的 Telegram 风格多智能体 IM 工作台插件。云端直接走官方 **ACP 协议（`agy acp --stdio`）**，本地可按角色混搭任意 **OpenAI 兼容本地模型**（`oMLX`、`LM Studio`、`Ollama` 或自定义端点）。
+专为 **Google AI / Antigravity 订阅用户** 打造的 **macOS + iPhone + Web 三端原生 AI 聊天客户端**——兼具 Grok 风格极简交互与 Gemini 旗舰模型，**100% 合规调用官方 ACP 协议（`agy acp --stdio`）**，支持按专员混搭本机 **OpenAI 兼容本地模型**（`oMLX`、`LM Studio`、`Ollama`），并提供 Gemini Agent 缺失的 **CEO 领衔多 Bot 管家团**。
 
-纯原生 Node.js ESM（内置 `node:sqlite` WAL 持久化），**零第三方 npm 依赖**，通过 Antigravity 原生 Aux Pane Sidecar（`sidecars/client/sidecar.json`）挂载运行。
+纯原生 Node.js ESM（内置 `node:sqlite` WAL 本地持久化，零云端训练、**零第三方 npm 依赖**），提供独立原生 SwiftUI macOS / iPhone 客户端，同时也支持 Antigravity Aux Pane Sidecar（`sidecars/client/sidecar.json`）。
 
-![Agy Bot 原生 macOS 客户端浅色模式：群聊派活调度卡片与专员实时推理](./docs/images/macos-light-delegation.png)
+![Agy Bot v0.4.0 原生 macOS 客户端浅色模式：专员深度研究、工具调用与实时上下文环](./docs/images/macos-v04-light.png)
 
-> *原生 SwiftUI macOS 客户端（`AgyBot.app` 浅色模式）：多专员群聊中的 **首席派活模式**——首席自动将任务派发给多个专员并生成实时调度状态卡（`Dispatched to ...`），追踪专员推理与工具执行进度。默认初次安装仅包含 **首席执行官（CEO）** 一个角色，专员、头像与群聊均按需创建。*
+> *原生 SwiftUI macOS 客户端（`AgyBot.app`，`v0.4.0` 浅色模式）：经 Tailscale 远程连接的专员对话，展示可折叠 **推理与工具调用**（`3 tools · 49.3s`）、实时上下文窗口环（`14%`）、Apple Speech 语音听写与自定义头像。默认初次安装仅包含 **首席执行官（CEO）** 一个角色，专员、头像与群聊均按需创建。*
 
 ## 核心特性
 
@@ -23,22 +23,30 @@
 - **交互式权限审批 & 图片大图预览**：直接在对话流内确认或拒绝 ACP 工具调用权限；生成的本地图片支持点击缩略图并全屏 Lightbox 放大查看。
 - **中英双语即时切换**：顶部栏支持 `EN / 中文` 一键切换，词条结构模块化存放在 [`sidecars/client/web/i18n.js`](./sidecars/client/web/i18n.js)，欢迎社区补充日语、葡语等更多语言。
 
-### 官方 ACP 云端模型与会话绑定
+### 官方 ACP 云端模型热切换（`Gemini 4 Neon` & `Gemini Helium`）
 
-![原生 macOS 检查器：官方 Antigravity ACP 模型选择器与 Apple Speech 语音听写](./docs/images/macos-acp-models.png)
+![原生 macOS 深色模式：官方 Antigravity ACP 顶部模型选择器，一等支持 Gemini 4 Neon / Gemini Helium / Hydrogen](./docs/images/macos-v04-dark-models.png)
 
-> *原生 macOS 客户端（`AgyBot.app`）右侧档案检查器：支持在线切换 **官方 Antigravity ACP** 模型（`Gemini 4 Neon / Helium / Hydrogen / Carbon`、`Orchestrator`）、自定义头像与人设规则，并内置 **Apple Speech** 实时语音听写。*
+> *原生 SwiftUI macOS 客户端（`v0.4.0` 深色模式）顶部快捷模型选择器：一等分组支持最新 **Gemini 4 Neon**、**Gemini Helium**、**Gemini 4 Hydrogen**、**Orchestrator** 与 **Claude**，同引擎切换模型自动复用热 ACP 会话。*
 
-### 深色模式与多专员群聊实拍（macOS 原生客户端）
+### 原生 iPhone 伴侣客户端实拍（`v0.4.0`，SwiftUI iOS 17+）
 
-![Agy Bot 原生 macOS 客户端深色模式：群聊多工具执行与 Markdown 表格](./docs/images/macos-dark-group.png)
+| 群聊首席派单与专员执行（浅色） | Grok 风格专员深度对话（深色） | 左侧滑出管家团抽屉（深色） |
+| :---: | :---: | :---: |
+| <img src="./docs/images/ios-light-delegation.png" width="250" alt="Agy Bot iPhone 浅色模式：群聊首席派单与技术官工具调用" /> | <img src="./docs/images/ios-dark-chat.png" width="250" alt="Agy Bot iPhone 深色模式：专员深度分析与语音输入" /> | <img src="./docs/images/ios-drawer-dark.png" width="250" alt="Agy Bot iPhone 深色模式：左侧抽屉与专员群组列表" /> |
 
-> *原生 SwiftUI macOS 客户端深色模式（Dark Mode）实拍，展现多专员群聊中的可折叠 **推理与工具调用** 卡片、Markdown 对比表格及 `@专员` 精准调度。*
+> *真机原生 SwiftUI iPhone 端实拍（`AgyBotIOS`，经 Tailscale Serve HTTPS 直连宿主机 Mac）：支持 `Chief -> 专员` 派单追踪卡、原生明暗主题、Apple Speech 语音听写、以及左侧滑出抽屉秒切 Bot / 群聊 / 历史会话。*
 
 <details>
-<summary>多 Bot 群聊与本地生图工作流实拍</summary>
+<summary>更多实拍：iPhone 浅色抽屉、Tailscale 配对设置 & macOS 多专员群聊派活</summary>
 
-![Agy Bot 浅色模式实拍：多 Bot 群聊、自定义头像与本地生图工作流](./docs/images/ui-showcase-zh.png)
+| iPhone 浅色抽屉 | iPhone 设置与 Tailscale 宿主机配对 |
+| :---: | :---: |
+| <img src="./docs/images/ios-drawer-light.png" width="260" alt="Agy Bot iPhone 浅色抽屉" /> | <img src="./docs/images/ios-settings-pair.png" width="260" alt="Agy Bot iPhone 设置与 Tailscale 宿主机配对" /> |
+
+![Agy Bot 原生 macOS 客户端浅色模式：群聊派活调度卡片与专员实时推理](./docs/images/macos-light-delegation.png)
+
+![Agy Bot 原生 macOS 客户端深色模式：群聊多工具执行与 Markdown 表格](./docs/images/macos-dark-group.png)
 
 </details>
 
@@ -146,24 +154,18 @@ agy plugin validate ~/.gemini/config/plugins/agy-bot --strict
 
 也支持环境变量覆盖：`LOCAL_LLM_URL`、`LOCAL_LLM_API_KEY`、`AGY_BOT_ACP_BIN`、`AGY_BOT_STANDALONE_PORT`、`AGY_BOT_ALLOWED_HOSTS`、`AGY_BOT_MEDIA_ROOTS`、`AGY_BOT_UPSTREAM_PROXY`。其中 `AGY_BOT_MEDIA_ROOTS`（Windows 用 `;`、macOS/Linux 用 `:` 分隔）可用于为 `/api/media` 额外放行主目录、系统临时目录与 `dataDir` 之外的跨盘项目截图目录。
 
-## 进阶：局域网 & 外出从 iPhone / 笔记本访问（Tailscale + PWA）
+## 进阶：局域网 & 外出从 iPhone / 笔记本访问（Tailscale 原生客户端 & PWA）
 
-实测 Antigravity 自带 Remote Control 暂不支持加载第三方 Aux Pane 插件。若你在家里台式机/Mac Studio 长开 Antigravity，想在**同局域网的笔记本**或**外出时的 iPhone / 笔记本**上用**同一个私有 HTTPS 地址**流畅操作（支持独立 PWA 应用窗口、剪贴板粘贴截图，且绝不监听 `0.0.0.0`）：
-
-| iPhone PWA — 侧边栏与专员列表 | iPhone PWA — CEO 派活回传与结论汇总 |
-| :---: | :---: |
-| <img src="./docs/images/agy-bot-iphone1.png" width="300" alt="Agy Bot iPhone PWA 侧边栏与多专员列表" /> | <img src="./docs/images/agy-bot-iphone2.png" width="300" alt="Agy Bot iPhone PWA 首席派活回传与结论汇总" /> |
-
-> *iPhone 独立 PWA 真实使用截图（经由 Tailscale Serve HTTPS 访问）：无地址栏全屏适配、刘海与底部安全区留白、移动端抽屉以及 `Chief -> 技术官 -> 结论汇总` 完整派活闭环。*
+实测 Antigravity 自带 Remote Control 暂不支持加载第三方 Aux Pane 插件。若你在家里台式机/Mac Studio 长开 Agy Bot，想在**同局域网的笔记本**或**外出时的 iPhone / 笔记本**上用**同一个私有 HTTPS 地址**流畅操作（且绝不监听 `0.0.0.0`）：
 
 1. **在宿主 Mac 上开启独立 `8790` HTTPS 反代**（显式指定 `--https=8790` 可避免覆盖 443 端口上已有的其他服务）：
    ```bash
    tailscale serve --bg --https=8790 http://127.0.0.1:8790
    ```
    执行 `tailscale serve status` 查看你的私有地址：`https://<your-mac>.<tailnet>.ts.net:8790/`。
-2. **安装为独立 PWA 应用**：
-   - **iPhone（Safari）**：连接 Tailnet 后打开 `https://<your-mac>.<tailnet>.ts.net:8790/`，点底部**分享 -> 添加到主屏幕**（已适配刘海屏/底部安全区与防自动放大）。
-   - **笔记本（Chrome / Edge / Safari）**：打开同一地址，点击地址栏**安装 Agy Bot**（或**添加到程序坞**）。同局域网下 Tailscale 会自动走 P2P 内网直连，出门自动无缝切回远程穿透。
+2. **原生客户端（推荐）或免安装 PWA 接入**：
+   - **原生 iPhone / Mac 客户端**：在宿主机 Mac 打开 **设置（`⌘,`）→ 远程配对**，用 `AgyBotIOS` 或另一台 Mac 的 `AgyBot.app` 扫码 / 输入 12 位配对码即可 2 秒连上。
+   - **免安装 PWA（Safari / Chrome）**：连接 Tailnet 后直接访问 `https://<your-mac>.<tailnet>.ts.net:8790/`，点**分享 -> 添加到主屏幕**（或**安装 Agy Bot**）。同局域网下 Tailscale 会自动走 P2P 内网直连，出门自动无缝切回远程穿透。
 3. **自定义反代域名（可选）**：后端默认对本机回环转发过来的 `*.ts.net` 自动放行并启用同源 CSRF 校验；若改用 Cloudflare Tunnel（务必套一层 Access 鉴权）或自建域名，可通过环境变量 `AGY_BOT_ALLOWED_HOSTS=bot.example.com` 放行。
 
 ## 参与多语言贡献（`i18n.js`）

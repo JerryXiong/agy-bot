@@ -2,13 +2,13 @@
 
 **English** | [简体中文](./README_ZH.md) | [API Protocol](./docs/API.md) | [Roadmap](./ROADMAP.md) | [Contributing](./CONTRIBUTING.md)
 
-A Telegram-style multi-agent IM workbench inside **Antigravity**, powered by **Official Antigravity ACP (`agy acp --stdio`)** and **local OpenAI-compatible LLMs** (`oMLX`, `LM Studio`, `Ollama`, or custom endpoints).
+A **Grok-style native macOS, iPhone & Web AI messenger** built for **Google AI & Antigravity subscribers** — powered by **100% ToS-compliant Official Antigravity ACP (`agy acp --stdio`)** and **local OpenAI-compatible LLMs** (`oMLX`, `LM Studio`, `Ollama`, or custom endpoints), delivering the **CEO-led multi-agent bot squad** that Gemini Agent lacks.
 
-Zero external npm dependencies. Built with pure Node.js ESM (`node:sqlite` WAL persistence) and native Antigravity Aux Pane Sidecar integration (`sidecars/client/sidecar.json`).
+Zero external npm dependencies. Built with pure Node.js ESM (`node:sqlite` WAL persistence — 100% local data, zero cloud training), standalone native SwiftUI apps for macOS & iPhone, and optional Antigravity Aux Pane Sidecar integration (`sidecars/client/sidecar.json`).
 
-![Agy Bot Native macOS App Light Mode — Chief Group Delegation & Live Specialist Execution](./docs/images/macos-light-delegation.png)
+![Agy Bot v0.4.0 Native macOS App Light Mode — Specialist Research, Tool Calls & Live Context Ring](./docs/images/macos-v04-light.png)
 
-> *Native SwiftUI macOS App (`AgyBot.app`, Light Mode): **Chief Delegation Mode** inside a multi-agent group — Chief dispatches tasks to multiple specialists with live routing status cards (`Dispatched to ...`) and real-time reasoning/tool execution. Fresh installations start cleanly with only **Chief (CEO)** while specialists, avatars, and groups are created on demand.*
+> *Native SwiftUI macOS App (`AgyBot.app`, `v0.4.0`, Light Mode): Remote Tailscale-connected specialist chat with collapsible **Reasoning & Tool Calls** (`3 tools · 49.3s`), live context window ring (`14%`), Apple Speech dictation, and custom bot avatars. Fresh installations start cleanly with only **Chief (CEO)** while specialists, avatars, and groups are created on demand.*
 
 ## Why Agy Bot
 
@@ -23,22 +23,30 @@ Zero external npm dependencies. Built with pure Node.js ESM (`node:sqlite` WAL p
 - **Interactive Tool Approval & Image Preview**: Approve or reject ACP tool calls inline in the chat pane, and preview generated local images full-screen via `/api/media` Lightbox.
 - **Bilingual UI (EN / 中文) & Extensible i18n**: Switch live between English and Chinese in the header (`EN / 中文`), with modular locale dictionaries in [`sidecars/client/web/i18n.js`](./sidecars/client/web/i18n.js).
 
-### Official ACP Cloud Model & Session Binding
+### Official ACP Cloud Model Picker (`Gemini 4 Neon` & `Gemini Helium`)
 
-![Native macOS Inspector — Official Antigravity ACP Model Picker & Apple Speech Dictation](./docs/images/macos-acp-models.png)
+![Native macOS Dark Mode — Official Antigravity ACP Live Model Switcher with Gemini 4 Neon, Gemini Helium & Hydrogen](./docs/images/macos-v04-dark-models.png)
 
-> *Native macOS client (`AgyBot.app`) showing the Inspector panel with live **Official Antigravity ACP** model selection (`Gemini 4 Neon / Helium / Hydrogen / Carbon`, `Orchestrator`), custom avatar & persona guidelines, and built-in **Apple Speech** voice dictation.*
+> *Native SwiftUI macOS App (`v0.4.0`, Dark Mode) showing the live **Official Antigravity ACP** model switcher with first-class **Gemini 4 Neon**, **Gemini Helium**, **Gemini 4 Hydrogen**, **Orchestrator**, and **Claude** tiers — preserving warm ACP sessions across same-engine model switches.*
 
-### Dark Mode & Multi-Tool Group Chat (macOS App)
+### Native iPhone Companion App (`v0.4.0`, SwiftUI iOS 17+)
 
-![Agy Bot Native macOS App Dark Mode — Group Chat, 5-Tool Execution & Markdown Tables](./docs/images/macos-dark-group.png)
+| Chief Delegation & Group Routing (Light) | Grok-Style Specialist Chat (Dark) | Slide-Out Team Drawer (Dark) |
+| :---: | :---: | :---: |
+| <img src="./docs/images/ios-light-delegation.png" width="250" alt="Agy Bot iPhone Light Mode — Chief Group Delegation & Specialist Execution" /> | <img src="./docs/images/ios-dark-chat.png" width="250" alt="Agy Bot iPhone Dark Mode — Grok-Style Specialist Chat" /> | <img src="./docs/images/ios-drawer-dark.png" width="250" alt="Agy Bot iPhone Dark Mode — Slide-Out Roster Drawer" /> |
 
-> *Native SwiftUI macOS App Dark Mode displaying a multi-agent group thread with collapsible **Reasoning & Tool Calls**, crisp Markdown tables, and `@mention` routing.*
+> *Real-device native SwiftUI iPhone app (`AgyBotIOS`, connected over Tailscale Serve HTTPS): **Chief -> Specialist** group dispatch cards with live tool tracking, crisp Light & Dark themes, Apple Speech dictation, and instant slide-out drawer for bots, groups, and sessions.*
 
 <details>
-<summary>Multi-Bot Group Chat & Local Image Generation Showcase</summary>
+<summary>More Screenshots: iPhone Light Drawer, Tailscale Pairing Settings & macOS Multi-Agent Group Delegation</summary>
 
-![Agy Bot Light Mode Showcase — Multi-Agent Group Chat, Custom Avatars & Local Tool Workflow](./docs/images/ui-showcase-en.png)
+| iPhone Light Drawer | iPhone Settings & Tailscale Host Pairing |
+| :---: | :---: |
+| <img src="./docs/images/ios-drawer-light.png" width="260" alt="Agy Bot iPhone Light Mode Drawer" /> | <img src="./docs/images/ios-settings-pair.png" width="260" alt="Agy Bot iPhone Settings & Tailscale Host Pairing" /> |
+
+![Agy Bot Native macOS App Light Mode — Chief Group Delegation & Live Specialist Execution](./docs/images/macos-light-delegation.png)
+
+![Agy Bot Native macOS App Dark Mode — Group Chat, 5-Tool Execution & Markdown Tables](./docs/images/macos-dark-group.png)
 
 </details>
 
@@ -146,25 +154,19 @@ Starting in **`v0.3.2`**, persistent user data (`agy-bot.db`, `avatars/`, `uploa
 
 You can also override defaults via environment variables (`LOCAL_LLM_URL`, `LOCAL_LLM_API_KEY`, `AGY_BOT_ACP_BIN`, `AGY_BOT_STANDALONE_PORT`, `AGY_BOT_ALLOWED_HOSTS`, `AGY_BOT_MEDIA_ROOTS`, `AGY_BOT_UPSTREAM_PROXY`). Use `AGY_BOT_MEDIA_ROOTS` (separated by `;` on Windows or `:` on macOS/Linux) to allow `/api/media` image previews from additional project drives or directories beyond your home folder, temp directory, and `dataDir`.
 
-## Remote & LAN PWA Access (iPhone & Laptop via Tailscale)
+## Remote & LAN Access (Native iPhone App & PWA via Tailscale)
 
-Antigravity's built-in Remote Control does not load third-party Aux Pane plugins. To use the host machine's Agy Bot cleanly from another laptop on your LAN or from your iPhone/laptop while away — using **one private HTTPS URL**, full PWA support, and zero `0.0.0.0` exposure:
+Antigravity's built-in Remote Control does not load third-party Aux Pane plugins. To use the host Mac's Agy Bot cleanly from your **iPhone** or another **Mac / laptop** over **one private HTTPS URL** with zero `0.0.0.0` exposure:
 
-| iPhone PWA — Team Roster & Mobile Drawer | iPhone PWA — Chief Delegation & Synthesis |
-| :---: | :---: |
-| <img src="./docs/images/agy-bot-iphone1.png" width="300" alt="Agy Bot iPhone PWA — Mobile Sidebar & Team Roster" /> | <img src="./docs/images/agy-bot-iphone2.png" width="300" alt="Agy Bot iPhone PWA — Chief Delegation & Synthesized Report" /> |
-
-> *Real-world iPhone standalone PWA usage over Tailscale Serve HTTPS: edge-to-edge full screen with safe-area inset support, mobile sidebar drawer, and a completed `Chief -> Specialist -> Synthesis` report.*
-
-1. **Enable Tailscale Serve on port `8790`** on the host machine running Antigravity (using `--https=8790` avoids overwriting anything already served on port `443`):
+1. **Enable Tailscale Serve on port `8790`** on the host Mac running Agy Bot (using `--https=8790` avoids overwriting anything already served on port `443`):
    ```bash
    tailscale serve --bg --https=8790 http://127.0.0.1:8790
    ```
    Check the active HTTPS URL with `tailscale serve status`:
    `https://<your-mac>.<tailnet>.ts.net:8790/`
-2. **Install as a standalone PWA**:
-   - **iPhone (Safari)**: Open `https://<your-mac>.<tailnet>.ts.net:8790/` while connected to your Tailnet, tap **Share -> Add to Home Screen**.
-   - **Laptop (Chrome / Edge / Safari)**: Open the same URL and click **Install Agy Bot** (or **Add to Dock**). On the same Wi-Fi, Tailscale automatically uses direct LAN peer-to-peer traffic over valid HTTPS.
+2. **Connect with Native Apps (Recommended) or Standalone PWA**:
+   - **Native iPhone / Mac App**: Open **Settings (`⌘,`) → Pairing** on your host Mac and scan the QR code (or enter the 12-character code) inside `AgyBotIOS` / `AgyBot.app`.
+   - **iPhone / Laptop Zero-Install PWA**: Open `https://<your-mac>.<tailnet>.ts.net:8790/` in Safari / Chrome and choose **Share → Add to Home Screen** (or **Install Agy Bot**). On the same Wi-Fi, Tailscale automatically uses direct LAN peer-to-peer traffic over valid HTTPS.
 3. **Custom Reverse Proxies (Optional)**: Agy Bot automatically allows loopback-proxied `*.ts.net` `Host` headers with strict same-origin CSRF checks. If you use Cloudflare Tunnel (with Cloudflare Access) or a custom domain, pass comma-separated hosts via `AGY_BOT_ALLOWED_HOSTS` (e.g. `agy-bot.example.com`).
 
 ## Contributing Translations (`i18n.js`)

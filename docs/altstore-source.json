@@ -15,7 +15,11 @@
       "iconURL": "https://raw.githubusercontent.com/JerryXiong/agy-bot/main/assets/icon-512.png",
       "tintColor": "#2563EB",
       "category": "productivity",
-      "screenshots": [],
+      "screenshots": [
+        "https://raw.githubusercontent.com/JerryXiong/agy-bot/main/docs/images/ios-light-delegation.png",
+        "https://raw.githubusercontent.com/JerryXiong/agy-bot/main/docs/images/ios-dark-chat.png",
+        "https://raw.githubusercontent.com/JerryXiong/agy-bot/main/docs/images/ios-drawer-dark.png"
+      ],
       "appPermissions": {
         "entitlements": [],
         "privacy": {
