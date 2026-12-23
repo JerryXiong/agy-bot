@@ -86,7 +86,7 @@ struct QuickSwitcherSheet: View {
                         }
 
                         if !store.localModels.isEmpty {
-                            Section(store.t(.localOpenAIModels)) {
+                            Section {
                                 ForEach(store.localModels) { model in
                                     let selected = entity.engine == .local && entity.model == model.id
                                     Button {
@@ -112,6 +112,11 @@ struct QuickSwitcherSheet: View {
                                         }
                                     }
                                 }
+                            } header: {
+                                Text(store.t(.localOpenAIModels))
+                            } footer: {
+                                Text(store.t(.localModelLimitShort))
+                                    .font(.system(size: 11.5))
                             }
                         }
 

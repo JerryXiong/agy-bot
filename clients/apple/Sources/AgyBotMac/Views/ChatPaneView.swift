@@ -434,6 +434,16 @@ struct ChatPaneView: View {
                             .foregroundStyle(.tertiary)
                             .padding(.horizontal, 8)
                     } else {
+                        HStack(spacing: 5) {
+                            Text(store.t(.localOpenAIModels))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            LocalModelWarningBadge(text: store.t(.localModelLimitShort))
+                            Spacer()
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 2)
+
                         ForEach(groups, id: \.providerId) { group in
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(group.providerName)

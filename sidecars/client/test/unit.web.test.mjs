@@ -623,3 +623,20 @@ test('web/app.js timestamp helpers format local dates, day dividers, weekdays, c
   assert.equal(sandbox.formatMessageTime('invalid', '22:13'), '22:13');
   assert.equal(sandbox.getLocalDayKey(''), null);
 });
+
+test('web UI wires local model limitation hints in switcher, inspector, and new-bot modal', async () => {
+  const [appJs, indexHtml, stylesCss] = await Promise.all([
+    fs.readFile(path.join(WEB_DIR, 'app.js'), 'utf8'),
+    fs.readFile(path.join(WEB_DIR, 'index.html'), 'utf8'),
+    fs.readFile(path.join(WEB_DIR, 'styles.css'), 'utf8'),
+  ]);
+
+  assert.match(indexHtml, /id="new-bot-local-limit-hint"/);
+  assert.match(stylesCss, /\.local-limit-badge\s*\{/);
+  assert.match(stylesCss, /\.local-limit-popover\s*\{/);
+  assert.match(appJs, /renderLocalLimitBadgeHtml\(t\('localModelLimitShort'\)\)/);
+  assert.match(appJs, /id="inspector-local-limit-hint"[\s\S]*renderLocalLimitBadgeHtml\(t\('localModelLimitHint'\)\)/);
+  assert.match(appJs, /newBotLocalLimitHint\.querySelector\('\.local-limit-popover'\)/);
+  assert.match(appJs, /newBotLocalLimitHint\.classList\.toggle\('hidden',\s*!isLocal\)/);
+  assert.match(appJs, /localLimitHintEl\.classList\.toggle\('hidden',\s*!isLocal\)/);
+});

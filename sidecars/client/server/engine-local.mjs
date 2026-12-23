@@ -1,8 +1,107 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { promisify } from 'node:util';
+import {
+  canonicalizeToolCallKey,
+  executeLocalTool,
+  formatLocalToolSummary,
+  getLocalToolDefinitions,
+} from './local-tools.mjs';
 
 const execFileAsync = promisify(execFile);
+
+const MAX_TOOL_CAPABILITY_CACHE = 128;
+const modelsWithoutTools = new Set();
+
+export function clearLocalToolCapabilityCache() {
+  modelsWithoutTools.clear();
+}
+
+export function getModelsWithoutTools() {
+  return Array.from(modelsWithoutTools);
+}
+
+function markModelWithoutTools(cacheKey) {
+  if (!cacheKey) return;
+  if (modelsWithoutTools.size >= MAX_TOOL_CAPABILITY_CACHE) {
+    const oldest = modelsWithoutTools.values().next().value;
+    if (oldest !== undefined) modelsWithoutTools.delete(oldest);
+  }
+  modelsWithoutTools.add(cacheKey);
+}
+
+/**
+ * Lightweight streaming repetition detector for reasoning / content loops.
+ * Catches both consecutive periodic suffix loops and alternating multi-paragraph loops.
+ */
+export function detectStreamingRepetition(rawText, { isThinking = false } = {}) {
+  const text = String(rawText || '');
+  if (text.length < 480) {
+    return { detected: false, kind: null };
+  }
+
+  // Rule A: Consecutive periodic suffix repetition
+  const tail = text.slice(-2400);
+  const maxPeriod = Math.min(400, Math.floor(tail.length / 5));
+  for (let period = 16; period <= maxPeriod; period += 1) {
+    const unit = tail.slice(-period);
+    if (unit.replace(/[\s\-=_*#`~.]/g, '').length < 6) {
+      continue;
+    }
+    let count = 1;
+    let cursor = tail.length - period;
+    while (cursor - period >= 0 && tail.slice(cursor - period, cursor) === unit) {
+      count += 1;
+      cursor -= period;
+    }
+    if (count >= 5 && period * count >= 240) {
+      return {
+        detected: true,
+        kind: 'consecutive',
+        sample: unit.trim().slice(0, 120),
+      };
+    }
+  }
+
+  // Rule B: Multi-paragraph or alternating sentence block repetition
+  if (text.length >= 900) {
+    const win = text.slice(-4800);
+    let blocks = win.split(/\n+/).map((b) => b.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    if (blocks.length < 6) {
+      blocks = win.split(/(?<=[。！？.!?])\s*/).map((b) => b.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    }
+
+    const counts = new Map();
+    for (const block of blocks) {
+      if (block.length < 35) continue;
+      counts.set(block, (counts.get(block) || 0) + 1);
+    }
+
+    const minCount = isThinking ? 4 : 5;
+    const minRepeatedChars = isThinking ? 600 : 900;
+    let maxCount = 0;
+    let repeatedChars = 0;
+    let sample = '';
+    for (const [block, count] of counts.entries()) {
+      if (count > maxCount) {
+        maxCount = count;
+        sample = block.slice(0, 120);
+      }
+      if (count >= 3) {
+        repeatedChars += (count - 1) * block.length;
+      }
+    }
+    if (maxCount >= minCount && repeatedChars >= minRepeatedChars) {
+      return {
+        detected: true,
+        kind: 'block',
+        sample,
+      };
+    }
+  }
+
+  return { detected: false, kind: null };
+}
 
 export const LOCAL_LLM_PRESETS = {
   omlx: { id: 'omlx', label: 'oMLX', defaultUrl: 'http://127.0.0.1:8000' },
@@ -370,71 +469,6 @@ export function isLocalWebSearchAvailable() {
   return Boolean(resolveWebSearchScript());
 }
 
-const WEB_SEARCH_TOOLS = [
-  {
-    type: 'function',
-    function: {
-      name: 'web_search',
-      description: 'Search the live web for recent news, documentation, or verifiable facts.',
-      parameters: {
-        type: 'object',
-        properties: {
-          query: { type: 'string', description: 'Search query keywords' },
-          freshness: {
-            type: 'string',
-            enum: ['pd', 'pw', 'pm'],
-            description: 'Optional freshness filter: pd (past day), pw (past week), pm (past month)',
-          },
-          count: {
-            type: 'integer',
-            description: 'Number of search results (1-10, default 6)',
-          },
-        },
-        required: ['query'],
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'web_fetch_detail',
-      description: 'Fetch extracted full-page plain text for a specific HTTP/HTTPS URL.',
-      parameters: {
-        type: 'object',
-        properties: {
-          url: { type: 'string', description: 'Target HTTP/HTTPS URL to fetch' },
-          max_chars: { type: 'integer', description: 'Max characters to return (default 4000)' },
-        },
-        required: ['url'],
-      },
-    },
-  },
-];
-
-function trimToolResultText(rawText, maxLen = 4500) {
-  const clean = String(rawText || '').trim();
-  if (clean.length <= maxLen) return clean;
-  return `${clean.slice(0, maxLen)}\n...[truncated]`;
-}
-
-function formatLocalToolSummary(name, parsedArgs) {
-  if (name === 'web_search') {
-    const q = String(parsedArgs?.query || '').trim();
-    return q ? `web_search "${q.slice(0, 48)}"` : 'web_search';
-  }
-  if (name === 'web_fetch_detail') {
-    const url = String(parsedArgs?.url || '').trim();
-    if (!url) return 'web_fetch_detail';
-    try {
-      const host = new URL(url).hostname;
-      return `web_fetch_detail ${host}`;
-    } catch {
-      return `web_fetch_detail ${url.slice(0, 48)}`;
-    }
-  }
-  return name || 'tool';
-}
-
 async function runPythonWebScript(args, signal, execTimeoutMs = 20000) {
   const scriptPath = resolveWebSearchScript();
   if (!scriptPath) {
@@ -448,49 +482,6 @@ async function runPythonWebScript(args, signal, execTimeoutMs = 20000) {
     env: process.env,
   });
   return String(stdout || stderr || '').trim();
-}
-
-async function executeLocalWebTool(name, rawArgs, signal) {
-  let argsObj = {};
-  try {
-    argsObj = typeof rawArgs === 'string' && rawArgs.trim() ? JSON.parse(rawArgs) : rawArgs || {};
-  } catch {
-    return JSON.stringify({ ok: false, error: 'Invalid JSON tool arguments' });
-  }
-
-  try {
-    if (name === 'web_search') {
-      const query = String(argsObj.query || '').trim();
-      if (!query) {
-        return JSON.stringify({ ok: false, error: 'query is required' });
-      }
-      const cliArgs = [query];
-      const count = Math.max(1, Math.min(10, Number(argsObj.count || 6)));
-      cliArgs.push('--count', String(count));
-      if (['pd', 'pw', 'pm'].includes(String(argsObj.freshness || ''))) {
-        cliArgs.push('--freshness', String(argsObj.freshness));
-      }
-      const out = await runPythonWebScript(cliArgs, signal, 20000);
-      return trimToolResultText(out, 5000);
-    }
-
-    if (name === 'web_fetch_detail') {
-      const url = String(argsObj.url || '').trim();
-      if (!url || !/^https?:\/\//i.test(url)) {
-        return JSON.stringify({ ok: false, error: 'Valid http/https url is required' });
-      }
-      const maxChars = Math.max(500, Math.min(12000, Number(argsObj.max_chars || 4000)));
-      const out = await runPythonWebScript([url, '--detail', '--max-chars', String(maxChars)], signal, 15000);
-      return trimToolResultText(out, maxChars + 500);
-    }
-
-    return JSON.stringify({ ok: false, error: `Unsupported local tool: ${name}` });
-  } catch (err) {
-    if (err?.name === 'AbortError' || signal?.aborted) {
-      throw err;
-    }
-    return JSON.stringify({ ok: false, error: err?.message || String(err) });
-  }
 }
 
 async function streamOneLocalRound({
@@ -512,163 +503,216 @@ async function streamOneLocalRound({
     ...(Array.isArray(tools) && tools.length > 0 ? { tools, tool_choice: 'auto' } : {}),
   };
 
-  let res = await fetch(`${baseUrl}/v1/chat/completions`, {
-    method: 'POST',
-    headers: buildLocalHeaders(config, {
-      'Content-Type': 'application/json',
-    }),
-    body: JSON.stringify(body),
-    signal,
-  });
-
-  onActivity?.();
-
-  if (res.status === 400) {
-    const errBody = await res.text().catch(() => '');
-    if (/stream_options/i.test(errBody)) {
-      const fallbackBody = { ...body };
-      delete fallbackBody.stream_options;
-      res = await fetch(`${baseUrl}/v1/chat/completions`, {
-        method: 'POST',
-        headers: buildLocalHeaders(config, {
-          'Content-Type': 'application/json',
-        }),
-        body: JSON.stringify(fallbackBody),
-        signal,
-      });
-      onActivity?.();
-    } else {
-      throw new Error(`Local LLM HTTP ${res.status}: ${errBody.slice(0, 240) || res.statusText}`);
+  const roundController = new AbortController();
+  const onParentAbort = () => roundController.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) {
+      throw signal.reason || makeAbortError();
     }
+    signal.addEventListener('abort', onParentAbort, { once: true });
   }
 
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => '');
-    throw new Error(`Local LLM HTTP ${res.status}: ${errBody.slice(0, 240) || res.statusText}`);
-  }
-  if (!res.body) {
-    throw new Error('Local LLM response has no readable body stream');
-  }
-
+  let toolsUnsupported = false;
+  let repetitionAborted = false;
+  let finishReason = null;
   let partialText = '';
   let partialThinking = '';
   let actualModel = model;
   let roundUsage = null;
   const toolCallMap = new Map();
+  let reader = null;
 
-  const mergeToolCallDeltas = (deltas) => {
-    if (!Array.isArray(deltas)) return;
-    for (const tc of deltas) {
-      const idx = Number.isInteger(tc?.index) ? tc.index : 0;
-      const existing = toolCallMap.get(idx) || {
-        id: '',
-        type: 'function',
-        function: { name: '', arguments: '' },
-      };
-      if (tc?.id) existing.id = String(tc.id);
-      if (tc?.type) existing.type = String(tc.type);
-      if (tc?.function?.name) {
-        existing.function.name += String(tc.function.name);
-      }
-      if (tc?.function?.arguments) {
-        existing.function.arguments += String(tc.function.arguments);
-      }
-      toolCallMap.set(idx, existing);
-    }
-  };
-
-  const handleSseLine = (rawLine) => {
-    const line = rawLine.trim();
-    if (!line || !line.startsWith('data:')) return;
-    const data = line.slice(5).trim();
-    if (!data || data === '[DONE]') return;
-
-    onActivity?.();
-
-    let chunk;
-    try {
-      chunk = JSON.parse(data);
-    } catch {
-      return;
-    }
-
-    if (chunk?.model) {
-      actualModel = String(chunk.model);
-    }
-
-    if (chunk?.usage && typeof chunk.usage === 'object') {
-      const inputTokens = Math.max(0, Number(chunk.usage.prompt_tokens ?? chunk.usage.input_tokens ?? 0));
-      const outputTokens = Math.max(0, Number(chunk.usage.completion_tokens ?? chunk.usage.output_tokens ?? 0));
-      const cacheReadTokens = Math.max(
-        0,
-        Number(
-          chunk.usage.prompt_tokens_details?.cached_tokens
-            ?? chunk.usage.cached_tokens
-            ?? chunk.usage.cache_read_tokens
-            ?? 0
-        )
-      );
-      const totalTokens = Math.max(
-        inputTokens + outputTokens,
-        Number(chunk.usage.total_tokens ?? 0)
-      );
-      if (inputTokens > 0 || outputTokens > 0 || totalTokens > 0) {
-        roundUsage = {
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          totalTokens,
-        };
-      }
-    }
-
-    const choice = chunk?.choices?.[0];
-    if (!choice) return;
-
-    const delta = choice.delta || {};
-    const reasoningDelta =
-      delta.reasoning_content ?? delta.reasoning ?? choice.reasoning_content ?? '';
-    const contentDelta = delta.content ?? '';
-
-    if (reasoningDelta) {
-      partialThinking += String(reasoningDelta);
-    }
-    if (contentDelta) {
-      partialText += String(contentDelta);
-    }
-    if (delta.tool_calls) {
-      mergeToolCallDeltas(delta.tool_calls);
-    }
-
-    if (reasoningDelta || contentDelta) {
-      const { displayThinking, displayText } = splitInlineThinkTags(partialText, partialThinking);
-      onChunkProgress?.({
-        text: displayText,
-        thinking: displayThinking,
-        model: actualModel,
+  try {
+    let res = null;
+    for (let attempt = 0; attempt <= 2; attempt += 1) {
+      res = await fetch(`${baseUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: buildLocalHeaders(config, {
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify(body),
+        signal: roundController.signal,
       });
+      onActivity?.();
+
+      if (res.status !== 400 || attempt === 2) {
+        break;
+      }
+      const errBody = await res.text().catch(() => '');
+      if (body.stream_options && /stream_options/i.test(errBody)) {
+        delete body.stream_options;
+        continue;
+      }
+      if (body.tools && /\btools?\b|tool_choice|function.?call/i.test(errBody)) {
+        delete body.tools;
+        delete body.tool_choice;
+        toolsUnsupported = true;
+        continue;
+      }
+      throw new Error(`Local LLM HTTP ${res.status}: ${errBody.slice(0, 240) || res.statusText}`);
     }
-  };
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    onActivity?.();
-    buffer += decoder.decode(value, { stream: true });
-    let newlineIdx;
-    while ((newlineIdx = buffer.indexOf('\n')) !== -1) {
-      const line = buffer.slice(0, newlineIdx);
-      buffer = buffer.slice(newlineIdx + 1);
-      handleSseLine(line);
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => '');
+      throw new Error(`Local LLM HTTP ${res.status}: ${errBody.slice(0, 240) || res.statusText}`);
     }
-  }
+    if (!res.body) {
+      throw new Error('Local LLM response has no readable body stream');
+    }
 
-  if (buffer.trim()) {
-    handleSseLine(buffer);
+    let lastCheckedThinkLen = 0;
+    let lastCheckedTextLen = 0;
+
+    const mergeToolCallDeltas = (deltas) => {
+      if (!Array.isArray(deltas)) return;
+      for (const tc of deltas) {
+        const idx = Number.isInteger(tc?.index) ? tc.index : 0;
+        const existing = toolCallMap.get(idx) || {
+          id: '',
+          type: 'function',
+          function: { name: '', arguments: '' },
+        };
+        if (tc?.id) existing.id = String(tc.id);
+        if (tc?.type) existing.type = String(tc.type);
+        if (tc?.function?.name) {
+          existing.function.name += String(tc.function.name);
+        }
+        if (tc?.function?.arguments) {
+          existing.function.arguments += String(tc.function.arguments);
+        }
+        toolCallMap.set(idx, existing);
+      }
+    };
+
+    const handleSseLine = (rawLine) => {
+      const line = rawLine.trim();
+      if (!line || !line.startsWith('data:')) return;
+      const data = line.slice(5).trim();
+      if (!data || data === '[DONE]') return;
+
+      onActivity?.();
+
+      let chunk;
+      try {
+        chunk = JSON.parse(data);
+      } catch {
+        return;
+      }
+
+      if (chunk?.model) {
+        actualModel = String(chunk.model);
+      }
+
+      if (chunk?.usage && typeof chunk.usage === 'object') {
+        const inputTokens = Math.max(0, Number(chunk.usage.prompt_tokens ?? chunk.usage.input_tokens ?? 0));
+        const outputTokens = Math.max(0, Number(chunk.usage.completion_tokens ?? chunk.usage.output_tokens ?? 0));
+        const cacheReadTokens = Math.max(
+          0,
+          Number(
+            chunk.usage.prompt_tokens_details?.cached_tokens
+              ?? chunk.usage.cached_tokens
+              ?? chunk.usage.cache_read_tokens
+              ?? 0
+          )
+        );
+        const totalTokens = Math.max(
+          inputTokens + outputTokens,
+          Number(chunk.usage.total_tokens ?? 0)
+        );
+        if (inputTokens > 0 || outputTokens > 0 || totalTokens > 0) {
+          roundUsage = {
+            inputTokens,
+            outputTokens,
+            cacheReadTokens,
+            totalTokens,
+          };
+        }
+      }
+
+      const choice = chunk?.choices?.[0];
+      if (!choice) return;
+
+      if (typeof choice.finish_reason === 'string' && choice.finish_reason) {
+        finishReason = choice.finish_reason;
+      }
+
+      const delta = choice.delta || {};
+      const reasoningDelta =
+        delta.reasoning_content ?? delta.reasoning ?? choice.reasoning_content ?? '';
+      const contentDelta = delta.content ?? '';
+
+      if (reasoningDelta) {
+        partialThinking += String(reasoningDelta);
+      }
+      if (contentDelta) {
+        partialText += String(contentDelta);
+      }
+      if (delta.tool_calls) {
+        mergeToolCallDeltas(delta.tool_calls);
+      }
+
+      if (reasoningDelta || contentDelta) {
+        const { displayThinking, displayText } = splitInlineThinkTags(partialText, partialThinking);
+        onChunkProgress?.({
+          text: displayText,
+          thinking: displayThinking,
+          model: actualModel,
+        });
+
+        if (displayThinking.length - lastCheckedThinkLen >= 160) {
+          lastCheckedThinkLen = displayThinking.length;
+          if (detectStreamingRepetition(displayThinking, { isThinking: true }).detected) {
+            repetitionAborted = true;
+            finishReason = 'repetition_loop';
+          }
+        }
+        if (!repetitionAborted && displayText.length - lastCheckedTextLen >= 160) {
+          lastCheckedTextLen = displayText.length;
+          if (detectStreamingRepetition(displayText, { isThinking: false }).detected) {
+            repetitionAborted = true;
+            finishReason = 'repetition_loop';
+          }
+        }
+      }
+    };
+
+    reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (!repetitionAborted) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      onActivity?.();
+      buffer += decoder.decode(value, { stream: true });
+      let newlineIdx;
+      while ((newlineIdx = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, newlineIdx);
+        buffer = buffer.slice(newlineIdx + 1);
+        handleSseLine(line);
+        if (repetitionAborted) break;
+      }
+      if (repetitionAborted) break;
+    }
+
+    if (repetitionAborted) {
+      roundController.abort(new Error('Streaming repetition loop detected'));
+      await reader.cancel().catch(() => {});
+    } else if (buffer.trim()) {
+      handleSseLine(buffer);
+      if (repetitionAborted) {
+        roundController.abort(new Error('Streaming repetition loop detected'));
+        await reader.cancel().catch(() => {});
+      }
+    }
+  } catch (err) {
+    if (repetitionAborted) {
+      // Cleanly stopped by repetition fuse; fall through to return partial output
+    } else {
+      throw err;
+    }
+  } finally {
+    signal?.removeEventListener('abort', onParentAbort);
   }
 
   const { displayThinking: finalThinking, displayText: finalText } = splitInlineThinkTags(
@@ -687,6 +731,9 @@ async function streamOneLocalRound({
     toolCalls,
     model: actualModel,
     usage: roundUsage,
+    finishReason,
+    abortedReason: repetitionAborted ? 'repetition_loop' : null,
+    toolsUnsupported,
   };
 }
 
@@ -713,10 +760,14 @@ export async function runLocalTurn({
   userPrompt,
   config = null,
   onProgress,
+  onPermissionRequest = null,
+  cwd = process.cwd(),
+  enableTools = true,
+  routerMode = false,
   signal,
   timeoutMs = 900000,
   idleTimeoutMs = 90000,
-  maxToolRounds = 3,
+  maxToolRounds = 6,
 }) {
   const resolvedConfig = resolveLocalConfig(config);
   const effectiveTimeoutMs = parseLocalDurationMs(timeoutMs, 900000, { allowZero: true, min: 1 });
@@ -773,12 +824,22 @@ export async function runLocalTurn({
 
   try {
     const requestedModel = await resolveLocalModel(bot?.model, resolvedConfig, combinedSignal);
-    const webSearchEnabled = isLocalWebSearchAvailable();
+    const capabilityKey = `${resolvedConfig.baseUrl}::${requestedModel}`;
+    const sandbox = bot?.sandbox === undefined ? true : Boolean(bot.sandbox);
+    const webSearchAvailable = isLocalWebSearchAvailable();
+    const allowMutations = !sandbox && typeof onPermissionRequest === 'function';
+    const toolsAllowed = enableTools && !routerMode && !modelsWithoutTools.has(capabilityKey);
+    const availableTools = toolsAllowed
+      ? getLocalToolDefinitions({ sandbox, webSearchAvailable, allowMutations })
+      : [];
     const todayYYYYMMDD = new Date().toISOString().slice(0, 10);
-    const webSearchHint = `Current local date: ${todayYYYYMMDD}. Live web search tools (web_search / web_fetch_detail) are enabled. Use web_search for time-sensitive facts or news in 1-2 rounds and include source links; skip tools for casual chat.`;
+    const toolNamesList = availableTools.map((t) => t.function.name).join(', ');
+    const toolHint = availableTools.length > 0
+      ? `Current local date: ${todayYYYYMMDD}. Tools available (${toolNamesList}). Use tools only when needed, skip them for casual chat, and do not repeat identical failing tool calls.`
+      : '';
 
-    const effectiveSystemPrompt = webSearchEnabled
-      ? [String(systemPrompt || '').trim(), webSearchHint].filter(Boolean).join('\n\n')
+    const effectiveSystemPrompt = toolHint
+      ? [String(systemPrompt || '').trim(), toolHint].filter(Boolean).join('\n\n')
       : systemPrompt;
 
     const messages = [];
@@ -788,15 +849,22 @@ export async function runLocalTurn({
     messages.push(...normalizeHistory(history));
     messages.push({ role: 'user', content: String(userPrompt || '') });
 
-    const effectiveMaxToolRounds = webSearchEnabled
-      ? Math.max(1, Math.min(5, Number(maxToolRounds) || 3))
+    let effectiveMaxToolRounds = availableTools.length > 0
+      ? Math.max(1, Math.min(8, Number(maxToolRounds) || 6))
       : 0;
     const allSteps = [];
     const allToolCalls = [];
     const allThinkingParts = [];
+    const seenToolCalls = new Map();
+    let consecutiveDupRounds = 0;
+    let toolsDisabledRuntime = false;
     let completedToolCount = 0;
     let actualModel = requestedModel;
     let latestUsage = null;
+    let lastFinishReason = null;
+    let lastAbortedReason = null;
+
+    const runWebSearchFn = webSearchAvailable ? runPythonWebScript : null;
 
     const makeChunkProgressHandler = (stepNum) => ({ text, thinking, model }) => {
       actualModel = model || actualModel;
@@ -819,15 +887,23 @@ export async function runLocalTurn({
     };
 
     for (let round = 0; round <= effectiveMaxToolRounds; round += 1) {
-      if (webSearchEnabled && round === effectiveMaxToolRounds && allToolCalls.length > 0) {
+      const hasToolsThisRound =
+        !toolsDisabledRuntime &&
+        availableTools.length > 0 &&
+        round < effectiveMaxToolRounds &&
+        consecutiveDupRounds < 2;
+
+      if (!hasToolsThisRound && allToolCalls.length > 0 && (round === effectiveMaxToolRounds || consecutiveDupRounds >= 2)) {
         messages.push({
           role: 'user',
           content:
-            'Tool limit reached. Stop calling tools and immediately summarize your final answer with source links based on the results already retrieved.',
+            consecutiveDupRounds >= 2
+              ? 'Repeated identical tool calls were blocked. Stop calling tools and summarize your final answer based on the results already retrieved.'
+              : 'Tool limit reached. Stop calling tools and immediately summarize your final answer based on the results already retrieved.',
         });
       }
 
-      const roundTools = webSearchEnabled && round < effectiveMaxToolRounds ? WEB_SEARCH_TOOLS : null;
+      const roundTools = hasToolsThisRound ? availableTools : null;
       resetIdleWatchdog();
       const roundRes = await streamOneLocalRound({
         config: resolvedConfig,
@@ -840,14 +916,48 @@ export async function runLocalTurn({
       });
 
       actualModel = roundRes.model || actualModel;
+      if (roundRes.toolsUnsupported) {
+        toolsDisabledRuntime = true;
+        effectiveMaxToolRounds = 0;
+        markModelWithoutTools(capabilityKey);
+      }
       if (roundRes.usage) {
         latestUsage = roundRes.usage;
       }
       if (roundRes.thinking) {
         allThinkingParts.push(roundRes.thinking);
       }
+      lastFinishReason = roundRes.finishReason || lastFinishReason;
+      lastAbortedReason = roundRes.abortedReason || lastAbortedReason;
 
-      if (!webSearchEnabled || round === effectiveMaxToolRounds || roundRes.toolCalls.length === 0) {
+      // Immediate stop on repetition loop or length truncation with no content and no tool calls
+      if (
+        roundRes.finishReason === 'repetition_loop' ||
+        roundRes.abortedReason === 'repetition_loop' ||
+        (roundRes.finishReason === 'length' && !roundRes.text && roundRes.toolCalls.length === 0)
+      ) {
+        if (roundRes.thinking || roundRes.text) {
+          allSteps.push({
+            stepIndex: round + 1,
+            thinking: roundRes.thinking,
+            toolCalls: [],
+            hasContent: Boolean(roundRes.text),
+          });
+        }
+        return {
+          text: String(roundRes.text || '').trim(),
+          thinking: allThinkingParts.join('\n\n'),
+          steps: allSteps,
+          toolCalls: allToolCalls,
+          completedToolCount,
+          model: actualModel,
+          usage: latestUsage,
+          finishReason: roundRes.finishReason || null,
+          abortedReason: roundRes.abortedReason || null,
+        };
+      }
+
+      if (!hasToolsThisRound || roundRes.toolCalls.length === 0) {
         if (roundRes.thinking || roundRes.text) {
           allSteps.push({
             stepIndex: round + 1,
@@ -862,7 +972,7 @@ export async function runLocalTurn({
           messages.push({
             role: 'user',
             content:
-              'Do not return an empty reply and do not call additional tools. Summarize the retrieved web results clearly now.',
+              'Do not return an empty reply and do not call additional tools. Summarize the retrieved tool results clearly now.',
           });
           resetIdleWatchdog();
           const retryRes = await streamOneLocalRound({
@@ -881,6 +991,8 @@ export async function runLocalTurn({
           if (retryRes.thinking) {
             allThinkingParts.push(retryRes.thinking);
           }
+          lastFinishReason = retryRes.finishReason || lastFinishReason;
+          lastAbortedReason = retryRes.abortedReason || lastAbortedReason;
           if (retryRes.thinking || retryRes.text) {
             allSteps.push({
               stepIndex: round + 2,
@@ -890,9 +1002,14 @@ export async function runLocalTurn({
             });
           }
           finalText = String(retryRes.text || '').trim();
-          if (!finalText) {
+          if (
+            !finalText &&
+            lastFinishReason !== 'length' &&
+            lastFinishReason !== 'repetition_loop' &&
+            lastAbortedReason !== 'repetition_loop'
+          ) {
             const summaries = allToolCalls.map((t) => t.summary || t.name).join(', ');
-            finalText = `Completed ${completedToolCount} web lookups (${summaries}), but the model returned no summary. Ask to summarize or retry.`;
+            finalText = `Completed ${completedToolCount} tool calls (${summaries}), but the model returned no summary. Ask to summarize or retry.`;
           }
         }
 
@@ -904,12 +1021,14 @@ export async function runLocalTurn({
           completedToolCount,
           model: actualModel,
           usage: latestUsage,
+          finishReason: lastFinishReason,
+          abortedReason: lastAbortedReason,
         };
       }
 
-      const callsToRun = roundRes.toolCalls.slice(0, 3);
+      const callsToRun = roundRes.toolCalls.slice(0, 4);
       const normalizedCalls = callsToRun.map((tc, idx) => {
-        const name = String(tc?.function?.name || 'web_search').trim();
+        const name = String(tc?.function?.name || 'read_file').trim();
         const rawArgs = typeof tc?.function?.arguments === 'string' ? tc.function.arguments : '{}';
         let parsedArgs = {};
         try {
@@ -917,6 +1036,10 @@ export async function runLocalTurn({
         } catch {
           parsedArgs = {};
         }
+        const callKey = canonicalizeToolCallKey(name, rawArgs);
+        const prevCount = seenToolCalls.get(callKey) || 0;
+        seenToolCalls.set(callKey, prevCount + 1);
+        const duplicateBlocked = prevCount >= 2;
         return {
           id: tc?.id ? String(tc.id) : `call_${round}_${idx}`,
           type: 'function',
@@ -926,8 +1049,16 @@ export async function runLocalTurn({
           },
           _parsedArgs: parsedArgs,
           _summary: formatLocalToolSummary(name, parsedArgs),
+          _duplicateBlocked: duplicateBlocked,
         };
       });
+
+      const allBlocked = normalizedCalls.length > 0 && normalizedCalls.every((c) => c._duplicateBlocked);
+      if (allBlocked) {
+        consecutiveDupRounds += 1;
+      } else {
+        consecutiveDupRounds = 0;
+      }
 
       messages.push({
         role: 'assistant',
@@ -966,11 +1097,26 @@ export async function runLocalTurn({
       pauseIdleWatchdog();
       const toolOutputs = await Promise.all(
         normalizedCalls.map(async (call) => {
-          const toolOutput = await executeLocalWebTool(
-            call.function.name,
-            call.function.arguments,
-            combinedSignal
-          );
+          let toolOutput;
+          if (call._duplicateBlocked) {
+            toolOutput = JSON.stringify({
+              ok: false,
+              duplicate_blocked: true,
+              error: 'Duplicate tool call blocked; use previous result or conclude your answer.',
+            });
+          } else {
+            toolOutput = await executeLocalTool({
+              name: call.function.name,
+              rawArgs: call.function.arguments,
+              cwd,
+              sandbox,
+              signal: combinedSignal,
+              onPermissionRequest,
+              onBeforeExternalWait: pauseIdleWatchdog,
+              onAfterExternalWait: resetIdleWatchdog,
+              runWebSearchScript: runWebSearchFn,
+            });
+          }
           completedToolCount += 1;
           onProgress?.({
             status: 'tool_use',
@@ -994,6 +1140,10 @@ export async function runLocalTurn({
           content: toolOutput,
         });
       }
+
+      if (consecutiveDupRounds >= 2) {
+        effectiveMaxToolRounds = Math.min(effectiveMaxToolRounds, round + 1);
+      }
     }
 
     return {
@@ -1003,6 +1153,9 @@ export async function runLocalTurn({
       toolCalls: allToolCalls,
       completedToolCount,
       model: actualModel,
+      usage: latestUsage,
+      finishReason: lastFinishReason,
+      abortedReason: lastAbortedReason,
     };
   } catch (err) {
     if (timedOut) {

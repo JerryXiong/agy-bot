@@ -47,7 +47,9 @@ import {
   listProviderModels,
   listAllProvidersModels,
   isLocalWebSearchAvailable,
+  getModelsWithoutTools,
 } from './server/engine-local.mjs';
+import { describeLocalToolsCatalog } from './server/local-tools.mjs';
 import { createSseHub } from './server/sse-hub.mjs';
 import { createOrchestrator, nowHHMM } from './server/orchestrator.mjs';
 import { renderQrSvg } from './server/qr.mjs';
@@ -1682,6 +1684,10 @@ export async function startServer(opts = {}) {
           acpProxy,
           acpConnection: acpEngine.getConnectionState(),
           localWebSearchAvailable: isLocalWebSearchAvailable(),
+          localToolsCatalog: {
+            ...describeLocalToolsCatalog({ webSearchAvailable: isLocalWebSearchAvailable() }),
+            unsupportedModelKeys: getModelsWithoutTools(),
+          },
           localSettings: serializeLocalSettings(localCfg),
           modelProviders: modelProviders.map(serializeProvider),
           localLlm,

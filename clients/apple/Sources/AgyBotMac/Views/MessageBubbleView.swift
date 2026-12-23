@@ -467,12 +467,13 @@ struct RemoteThumbnailView: View {
 /// Bounded wrapping layout for tool chips and inline image cards (never returns infinite width).
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6
+    var fallbackWidth: CGFloat = 220
 
     private func resolvedMaxWidth(_ proposal: ProposedViewSize) -> CGFloat {
         if let w = proposal.width, w.isFinite, w > 1 {
             return w
         }
-        return 640
+        return fallbackWidth
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -502,7 +503,7 @@ struct FlowLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let maxWidth = bounds.width.isFinite && bounds.width > 1 ? bounds.width : 640
+        let maxWidth = bounds.width.isFinite && bounds.width > 1 ? bounds.width : fallbackWidth
         let childProposal = ProposedViewSize(width: maxWidth, height: nil)
         var x = bounds.minX
         var y = bounds.minY

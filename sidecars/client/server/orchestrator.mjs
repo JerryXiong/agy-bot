@@ -378,6 +378,22 @@ function capText(text, maxLen) {
   return `${raw.slice(0, maxLen)}\n...[truncated, total ${raw.length} chars]`;
 }
 
+function formatEmptyReplyFallback(res, { isZh, defaultText }) {
+  const finishReason = res?.finishReason || null;
+  const abortedReason = res?.abortedReason || null;
+  if (finishReason === 'repetition_loop' || abortedReason === 'repetition_loop') {
+    return isZh
+      ? '检测到模型陷入重复思考或复读循环，已自动中止生成（未输出正文）。建议切换到其他模型、开启新会话，或在本地端点适当提高 repetition_penalty 后重试。'
+      : 'Detected a repetitive generation loop and stopped automatically before a final reply was produced. Try switching models, starting a new session, or raising repetition_penalty on your local endpoint.';
+  }
+  if (finishReason === 'length') {
+    return isZh
+      ? '模型输出已达到 max_tokens 上限，未能在上限内生成最终正文（可展开上方思考过程查看）。建议提高本地端点 max_tokens、降低推理深度或切换模型重试。'
+      : 'Generation reached the max_tokens limit before producing a final reply (expand Reasoning above to inspect). Try raising max_tokens, lowering reasoning effort, or switching models.';
+  }
+  return defaultText;
+}
+
 function buildReasoningMeta(res, startedAt) {
   const thinking = capText(res?.thinking || '', 24000);
   const rawSteps = Array.isArray(res?.steps) ? res.steps : [];
@@ -393,7 +409,8 @@ function buildReasoningMeta(res, startedAt) {
     ? res.toolCalls.map((t) => ({ name: t.name, summary: t.summary || t.name }))
     : [];
 
-  if (!thinking && steps.length === 0 && toolCalls.length === 0) {
+  const finishReason = res?.finishReason || null;
+  if (!thinking && steps.length === 0 && toolCalls.length === 0 && !finishReason) {
     return null;
   }
 
@@ -404,6 +421,7 @@ function buildReasoningMeta(res, startedAt) {
     usage: res?.usage || null,
     model: res?.model || null,
     durationMs: Math.max(0, Date.now() - (startedAt || Date.now())),
+    ...(finishReason && finishReason !== 'stop' ? { finishReason } : {}),
   };
 }
 
@@ -988,6 +1006,22 @@ export function createOrchestrator({
     return `${baseText}\n\n${header}\n${lines.join('\n')}`;
   }
 
+  function createPermissionHandler({ run, bot, signal }) {
+    return ({ toolCall, options, signal: permSignal }) => {
+      const autoDecision = tryAutoGrantPermission({ run, bot, toolCall, options });
+      if (autoDecision) {
+        return autoDecision;
+      }
+      return requestInteractivePermission({
+        run,
+        bot,
+        toolCall,
+        options,
+        signal: permSignal || signal,
+      });
+    };
+  }
+
   async function invokeLiveEngine({
     run = null,
     bot,
@@ -1006,6 +1040,8 @@ export function createOrchestrator({
         ? await buildPromptWithAttachments(userPrompt, run.attachments, { engine, lang, routerMode })
         : userPrompt;
 
+    const permissionHandler = createPermissionHandler({ run, bot, signal });
+
     if (engine === 'local') {
       let localConfig;
       let effectiveBot = bot;
@@ -1022,6 +1058,9 @@ export function createOrchestrator({
         history,
         userPrompt: effectiveUserPrompt,
         config: localConfig,
+        cwd: process.cwd(),
+        routerMode,
+        onPermissionRequest: permissionHandler,
         onProgress,
         signal,
       });
@@ -1034,6 +1073,8 @@ export function createOrchestrator({
         usage: res?.usage || null,
         conversationId: null,
         model: res?.model || bot.model,
+        finishReason: res?.finishReason || null,
+        abortedReason: res?.abortedReason || null,
       };
     }
 
@@ -1055,19 +1096,7 @@ export function createOrchestrator({
         userPrompt: effectiveUserPrompt,
         cwd: process.cwd(),
         onProgress,
-        onPermissionRequest: ({ toolCall, options, signal: permSignal }) => {
-          const autoDecision = tryAutoGrantPermission({ run, bot, toolCall, options });
-          if (autoDecision) {
-            return autoDecision;
-          }
-          return requestInteractivePermission({
-            run,
-            bot,
-            toolCall,
-            options,
-            signal: permSignal || signal,
-          });
-        },
+        onPermissionRequest: permissionHandler,
         signal,
       });
     } catch (err) {
@@ -1086,6 +1115,8 @@ export function createOrchestrator({
       usage: res?.usage || null,
       conversationId: res?.conversationId || bot.agyConversationId || null,
       model: res?.model || bot.model,
+      finishReason: null,
+      abortedReason: null,
     };
   }
 
@@ -1350,7 +1381,12 @@ export function createOrchestrator({
                 });
               },
             });
-            replyText = res.text || (isZh ? `${bot.name} 已完成处理。` : `${bot.name} completed the task.`);
+            replyText =
+              res.text ||
+              formatEmptyReplyFallback(res, {
+                isZh,
+                defaultText: isZh ? `${bot.name} 已完成处理。` : `${bot.name} completed the task.`,
+              });
             taskReasoning = buildReasoningMeta(res, taskStartedAt);
           } catch (err) {
             if (isAbortError(err)) throw err;
@@ -1650,7 +1686,12 @@ export function createOrchestrator({
         role: 'bot',
         senderId: 'chief',
         type: 'text',
-        text: visibleText || (isZh ? '收到。' : 'Done.'),
+        text:
+          visibleText ||
+          formatEmptyReplyFallback(chiefRes, {
+            isZh,
+            defaultText: isZh ? '收到。' : 'Done.',
+          }),
         meta: reasoningMeta ? { reasoning: reasoningMeta } : {},
       },
       { incrementUnread: true, updatePreview: true }
@@ -1718,7 +1759,12 @@ export function createOrchestrator({
 
     if (signal.aborted) return;
 
-    const finalText = parseActionBlocks(res.text).visibleText || (isZh ? '已完成处理。' : 'Completed.');
+    const finalText =
+      parseActionBlocks(res.text).visibleText ||
+      formatEmptyReplyFallback(res, {
+        isZh,
+        defaultText: isZh ? '已完成处理。' : 'Completed.',
+      });
     const reasoningMeta = buildReasoningMeta(res, run.startedAt);
     const time = nowHHMM();
 
@@ -1859,7 +1905,10 @@ export function createOrchestrator({
         prevSyncedSeqForAdvance = syncedConvId && syncedConvId === groupConvId ? lastSyncedSeq : 0;
         replyText =
           parseActionBlocks(res.text).visibleText ||
-          (isZh ? `${responder.name} 已收到。` : `${responder.name} noted.`);
+          formatEmptyReplyFallback(res, {
+            isZh,
+            defaultText: isZh ? `${responder.name} 已收到。` : `${responder.name} noted.`,
+          });
         responderReasoning = buildReasoningMeta(res, turnStartedAt);
       } catch (err) {
         if (isAbortError(err)) throw err;
@@ -2164,7 +2213,12 @@ export function createOrchestrator({
       }
 
       // Chief chose to answer directly (no specialist matched or executive decision)
-      const chiefReply = visibleText || (isZh ? `${chief.name} 已收到。` : `${chief.name} noted.`);
+      const chiefReply =
+        visibleText ||
+        formatEmptyReplyFallback(chiefRes, {
+          isZh,
+          defaultText: isZh ? `${chief.name} 已收到。` : `${chief.name} noted.`,
+        });
       const chiefReasoning = chiefRes ? buildReasoningMeta(chiefRes, turnStartedAt) : null;
       const { message: emittedChiefReply } = emitMessage(
         {

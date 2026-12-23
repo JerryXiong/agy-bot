@@ -58,7 +58,7 @@ struct BotInspectorView: View {
 
     var body: some View {
         let current = liveEntity
-        ScrollView {
+        ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .center, spacing: 12) {
                     Button {
@@ -180,7 +180,9 @@ struct BotInspectorView: View {
                 }
             }
             .padding(14)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         }
+        .clipped()
         .onAppear {
             syncFromEntity()
             Task { await store.refreshLocalModels() }
@@ -236,7 +238,15 @@ struct BotInspectorView: View {
                 }
             }
 
-            labeledField(store.t(.fieldModel)) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    Text(store.t(.fieldModel))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    if entity.kind != .chief && engine == .local {
+                        LocalModelWarningBadge(text: store.t(.localModelLimitHint))
+                    }
+                }
                 ModelSelectionPickerView(
                     store: store,
                     engine: entity.kind == .chief ? .acp : engine,
@@ -256,6 +266,13 @@ struct BotInspectorView: View {
 
             NativeCheckboxToggle(title: store.t(.fieldSandbox), isOn: $sandbox)
                 .frame(height: 22)
+
+            ActiveToolsPreviewCard(
+                store: store,
+                engine: entity.kind == .chief ? .acp : engine,
+                model: model,
+                sandbox: sandbox
+            )
 
             Button {
                 Task { await saveBot() }
@@ -538,6 +555,288 @@ private struct NativeCheckboxToggle: NSViewRepresentable {
 }
 
 /// Reusable grouped model picker for both Bot Inspector and Create Bot Sheet.
+struct LocalModelWarningBadge: View {
+    let text: String
+
+    var body: some View {
+        WarningBadgeRepresentable(text: text)
+            .frame(width: 18, height: 18)
+    }
+}
+
+/// AppKit-backed warning badge for reliable hover/click popover hit-testing inside macOS `.inspector` ScrollViews.
+private struct WarningBadgeRepresentable: NSViewRepresentable {
+    let text: String
+
+    func makeNSView(context: Context) -> WarningBadgeNSButton {
+        let btn = WarningBadgeNSButton(message: text)
+        return btn
+    }
+
+    func updateNSView(_ nsView: WarningBadgeNSButton, context: Context) {
+        nsView.updateMessage(text)
+    }
+}
+
+@MainActor
+private final class WarningBadgeNSButton: NSButton, NSPopoverDelegate {
+    private var message: String
+    private var trackingAreaRef: NSTrackingArea?
+    private let popover = NSPopover()
+    private var isPinnedByClick = false
+
+    init(message: String) {
+        self.message = message
+        super.init(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
+        isBordered = false
+        bezelStyle = .inline
+        imagePosition = .imageOnly
+        title = ""
+        focusRingType = .none
+        let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        if let sym = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: message)?
+            .withSymbolConfiguration(cfg) {
+            image = sym
+        }
+        contentTintColor = .systemOrange
+        target = self
+        action = #selector(handleClick)
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+        popover.behavior = .transient
+        popover.animates = true
+        popover.delegate = self
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: 18, height: 18)
+    }
+
+    func updateMessage(_ next: String) {
+        guard next != message else { return }
+        message = next
+        if popover.isShown {
+            popover.contentViewController = makeContentViewController()
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    private func makeContentViewController() -> NSViewController {
+        let vc = NSViewController()
+        let padding: CGFloat = 10
+        let maxTextWidth: CGFloat = 240
+        let label = NSTextField(wrappingLabelWithString: message)
+        label.font = .systemFont(ofSize: 11.5)
+        label.textColor = .labelColor
+        label.preferredMaxLayoutWidth = maxTextWidth
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        let container = NSView()
+        container.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: container.topAnchor, constant: padding),
+            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -padding),
+            label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: padding),
+            label.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -padding),
+            label.widthAnchor.constraint(lessThanOrEqualToConstant: maxTextWidth),
+        ])
+        let fitting = container.fittingSize
+        container.frame = NSRect(origin: .zero, size: NSSize(width: max(120, fitting.width), height: max(28, fitting.height)))
+        vc.view = container
+        vc.preferredContentSize = container.frame.size
+        return vc
+    }
+
+    private func presentPopover() {
+        guard window != nil else { return }
+        popover.contentViewController = makeContentViewController()
+        popover.show(relativeTo: bounds, of: self, preferredEdge: .maxY)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        if !popover.isShown {
+            presentPopover()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if !isPinnedByClick && popover.isShown {
+            popover.performClose(self)
+        }
+    }
+
+    @objc private func handleClick() {
+        if isPinnedByClick && popover.isShown {
+            isPinnedByClick = false
+            popover.performClose(self)
+        } else {
+            isPinnedByClick = true
+            if !popover.isShown {
+                presentPopover()
+            }
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        isPinnedByClick = false
+    }
+}
+
+struct ActiveToolsPreviewCard: View {
+    @Bindable var store: AppStore
+    let engine: EngineKind
+    let model: String
+    let sandbox: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let catalog = store.effectiveLocalToolsCatalog
+        let isLocal = engine == .local
+        let unsupported = isLocal && store.isLocalModelToolsUnsupported(storedModel: model)
+        let activeCount = catalog.readOnly.count + (sandbox ? 0 : catalog.engineering.count)
+
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Image(systemName: "wrench.and.screwdriver")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                Text(store.t(.inspectorActiveTools))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                badgePill(
+                    text: !isLocal
+                        ? store.t(.toolsAcpBadge)
+                        : unsupported
+                            ? store.t(.toolsChatOnlyBadge)
+                            : store.t(.toolsCountBadge, vars: ["n": "\(activeCount)"]),
+                    tint: !isLocal
+                        ? AgyTheme.accent(colorScheme)
+                        : unsupported
+                            ? .orange
+                            : .secondary
+                )
+            }
+
+            if !isLocal {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "cloud")
+                        .font(.system(size: 11))
+                        .foregroundStyle(AgyTheme.accent(colorScheme))
+                        .padding(.top, 1)
+                    Text(store.t(.toolsAcpManaged))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if unsupported {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                        .padding(.top, 1)
+                    Text(store.t(.toolsModelUnsupportedWarn))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                FlowLayout(spacing: 5, fallbackWidth: 220) {
+                    ForEach(catalog.readOnly) { tool in
+                        toolChip(name: tool.name, icon: iconName(for: tool.name), isApprovalRequired: false)
+                    }
+                    if !sandbox {
+                        ForEach(catalog.engineering) { tool in
+                            toolChip(name: tool.name, icon: "lock.shield", isApprovalRequired: true)
+                        }
+                    }
+                }
+
+                Text(sandbox ? store.t(.toolsSandboxLockedHint) : store.t(.toolsApprovalCaption))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(sandbox ? Color.secondary : Color.orange.opacity(0.9))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(9)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.primary.opacity(0.035))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    private func badgePill(text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(tint.opacity(0.14)))
+    }
+
+    private func toolChip(name: String, icon: String, isApprovalRequired: Bool) -> some View {
+        HStack(spacing: 3.5) {
+            Image(systemName: icon)
+                .font(.system(size: 9))
+                .foregroundStyle(isApprovalRequired ? .orange : .secondary)
+            Text(name)
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(isApprovalRequired ? .orange : .primary.opacity(0.86))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(
+            RoundedRectangle(cornerRadius: 5)
+                .fill(isApprovalRequired ? Color.orange.opacity(0.12) : Color.primary.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(
+                    isApprovalRequired ? Color.orange.opacity(0.30) : Color.primary.opacity(0.10),
+                    lineWidth: 0.75
+                )
+        )
+    }
+
+    private func iconName(for toolName: String) -> String {
+        switch toolName {
+        case "read_file": return "doc.text"
+        case "list_dir": return "folder"
+        case "find_by_name", "grep_search": return "magnifyingglass"
+        case "web_search", "web_fetch_detail": return "globe"
+        default: return "wrench"
+        }
+    }
+}
+
 struct ModelSelectionPickerView: View {
     @Bindable var store: AppStore
     let engine: EngineKind

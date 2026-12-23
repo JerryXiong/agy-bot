@@ -844,6 +844,54 @@ public struct LocalLlmPayload: Codable, Sendable, Equatable {
     public var error: String?
 }
 
+public struct LocalToolDescriptor: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var id: String { name }
+    public var name: String
+    public var kind: String
+    public var requiresApproval: Bool
+
+    public init(name: String, kind: String, requiresApproval: Bool = false) {
+        self.name = name
+        self.kind = kind
+        self.requiresApproval = requiresApproval
+    }
+}
+
+public struct LocalToolsCatalog: Codable, Sendable, Equatable {
+    public var readOnly: [LocalToolDescriptor]
+    public var engineering: [LocalToolDescriptor]
+    public var unsupportedModelKeys: [String]
+
+    public init(
+        readOnly: [LocalToolDescriptor] = [],
+        engineering: [LocalToolDescriptor] = [],
+        unsupportedModelKeys: [String] = []
+    ) {
+        self.readOnly = readOnly
+        self.engineering = engineering
+        self.unsupportedModelKeys = unsupportedModelKeys
+    }
+
+    public static func defaultFallback(webSearchAvailable: Bool) -> LocalToolsCatalog {
+        var ro: [LocalToolDescriptor] = [
+            LocalToolDescriptor(name: "read_file", kind: "read", requiresApproval: false),
+            LocalToolDescriptor(name: "list_dir", kind: "read", requiresApproval: false),
+            LocalToolDescriptor(name: "find_by_name", kind: "read", requiresApproval: false),
+            LocalToolDescriptor(name: "grep_search", kind: "read", requiresApproval: false),
+            LocalToolDescriptor(name: "web_fetch_detail", kind: "read", requiresApproval: false),
+        ]
+        if webSearchAvailable {
+            ro.append(LocalToolDescriptor(name: "web_search", kind: "read", requiresApproval: false))
+        }
+        let eng: [LocalToolDescriptor] = [
+            LocalToolDescriptor(name: "write_file", kind: "write", requiresApproval: true),
+            LocalToolDescriptor(name: "edit_file", kind: "edit", requiresApproval: true),
+            LocalToolDescriptor(name: "run_command", kind: "execute", requiresApproval: true),
+        ]
+        return LocalToolsCatalog(readOnly: ro, engineering: eng, unsupportedModelKeys: [])
+    }
+}
+
 public struct BootstrapResponse: Codable, Sendable, Equatable {
     public var version: String?
     public var protocolVersion: Int?
@@ -857,6 +905,8 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
     public var acpAvailable: Bool?
     public var acpModels: [AcpModelInfo]?
     public var acpProxy: AcpProxyState?
+    public var localWebSearchAvailable: Bool?
+    public var localToolsCatalog: LocalToolsCatalog?
     public var localSettings: LocalLlmSettingsPayload?
     public var modelProviders: [ModelProviderConfig]?
     public var localLlm: LocalLlmPayload?
@@ -904,7 +954,7 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case version, protocolVersion, serverInstanceId, syncCursor
         case entities, messagesByThread, threadMeta, auth
-        case cloudEngine, acpAvailable, acpModels, acpProxy, localSettings, modelProviders, localLlm, mockEngine
+        case cloudEngine, acpAvailable, acpModels, acpProxy, localWebSearchAvailable, localToolsCatalog, localSettings, modelProviders, localLlm, mockEngine
         case activeRuns, pendingPermissions, permissionGrants
     }
 
@@ -922,6 +972,8 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
         acpAvailable = try? c.decodeIfPresent(Bool.self, forKey: .acpAvailable)
         acpModels = try? c.decodeIfPresent([AcpModelInfo].self, forKey: .acpModels)
         acpProxy = try? c.decodeIfPresent(AcpProxyState.self, forKey: .acpProxy)
+        localWebSearchAvailable = try? c.decodeIfPresent(Bool.self, forKey: .localWebSearchAvailable)
+        localToolsCatalog = try? c.decodeIfPresent(LocalToolsCatalog.self, forKey: .localToolsCatalog)
         localSettings = try? c.decodeIfPresent(LocalLlmSettingsPayload.self, forKey: .localSettings)
         modelProviders = try? c.decodeIfPresent([ModelProviderConfig].self, forKey: .modelProviders)
         localLlm = try? c.decodeIfPresent(LocalLlmPayload.self, forKey: .localLlm)

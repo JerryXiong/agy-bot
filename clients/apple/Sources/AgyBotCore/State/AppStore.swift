@@ -87,6 +87,8 @@ public final class AppStore {
     public var localModels: [LocalModelItem] = []
     public var localLlmAvailable: Bool = false
     public var localLlmError: String?
+    public var localWebSearchAvailable: Bool = false
+    public var localToolsCatalog: LocalToolsCatalog? = nil
     public var isRefreshingEngineSettings: Bool = false
     public var isSavingLocalSettings: Bool = false
     public var isMutatingProvider: Bool = false
@@ -686,6 +688,8 @@ public final class AppStore {
         if let provs = boot.modelProviders {
             modelProviders = provs
         }
+        localWebSearchAvailable = boot.localWebSearchAvailable ?? false
+        localToolsCatalog = boot.localToolsCatalog
         applyLocalLlmPayload(boot.localLlm)
 
         entities = Entity.sortRoster(boot.entities)
@@ -1623,6 +1627,28 @@ public final class AppStore {
         } catch {
             showToast(error.localizedDescription)
         }
+    }
+
+    public var effectiveLocalToolsCatalog: LocalToolsCatalog {
+        localToolsCatalog ?? LocalToolsCatalog.defaultFallback(webSearchAvailable: localWebSearchAvailable)
+    }
+
+    public func isLocalModelToolsUnsupported(storedModel: String) -> Bool {
+        guard let keys = localToolsCatalog?.unsupportedModelKeys, !keys.isEmpty else { return false }
+        let trimmed = storedModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let parts = trimmed.components(separatedBy: "::")
+        let provId = parts.count >= 2 ? parts[0] : nil
+        let rawModel = parts.count >= 2 ? parts.dropFirst().joined(separator: "::") : trimmed
+        let matchedProv = provId.flatMap { id in modelProviders.first(where: { $0.id == id }) }
+            ?? modelProviders.first(where: { $0.id == "default" && $0.enabled })
+            ?? modelProviders.first(where: { $0.enabled })
+            ?? modelProviders.first
+        let baseUrl = (matchedProv?.baseUrl ?? localSettings?.baseUrl ?? "http://127.0.0.1:8000")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        let fullKey = "\(baseUrl)::\(rawModel)"
+        return keys.contains(fullKey) || keys.contains(where: { $0.hasSuffix("::\(rawModel)") })
     }
 
     public func groupedLocalModels() -> [(providerId: String, providerName: String, models: [LocalModelItem])] {

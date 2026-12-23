@@ -182,6 +182,16 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case fieldMembers
     case engineAcp
     case engineLocal
+    case localModelLimitShort
+    case localModelLimitHint
+    case inspectorActiveTools
+    case toolsAcpManaged
+    case toolsCountBadge
+    case toolsChatOnlyBadge
+    case toolsAcpBadge
+    case toolsApprovalCaption
+    case toolsSandboxLockedHint
+    case toolsModelUnsupportedWarn
     case createBotBtn
     case createGroupBtn
     case inspectorProfile
@@ -511,6 +521,16 @@ public enum L10n {
         .fieldMembers: "Members",
         .engineAcp: "Official ACP (Cloud)",
         .engineLocal: "Local OpenAI API",
+        .localModelLimitShort: "Local models vary in reasoning & tool-calling stability and may loop or truncate on complex tasks. Workspace tools follow Sandbox & approval rules.",
+        .localModelLimitHint: "Local Model Note: Reasoning depth, context size, and tool-calling reliability depend on the local model and endpoint settings. Complex multi-step tasks may loop or hit token limits; ACP cloud models are recommended for heavy engineering work.",
+        .inspectorActiveTools: "Available Tools",
+        .toolsAcpManaged: "Managed by Official ACP (Workspace, Terminal, Skills, MCP)",
+        .toolsCountBadge: "{n} active",
+        .toolsChatOnlyBadge: "Chat only",
+        .toolsAcpBadge: "ACP",
+        .toolsApprovalCaption: "Orange tools require approval before modifying files or running commands.",
+        .toolsSandboxLockedHint: "Sandbox ON: write_file, edit_file, and run_command are disabled.",
+        .toolsModelUnsupportedWarn: "This model rejected tool schemas (HTTP 400) and automatically fell back to chat-only mode.",
         .createBotBtn: "Create Specialist",
         .createGroupBtn: "Create Group",
         .inspectorProfile: "Profile & Routing",
@@ -839,6 +859,16 @@ public enum L10n {
         .fieldMembers: "选择成员",
         .engineAcp: "官方 ACP（云端）",
         .engineLocal: "本机 OpenAI API",
+        .localModelLimitShort: "本地模型在推理与工具调用稳定性上因模型而异，复杂任务可能出现循环或截断；工作区工具受沙箱与审批保护。",
+        .localModelLimitHint: "本地模型提示：推理深度、上下文长度与工具调用稳定性取决于所选模型及端点配置，复杂多步任务可能出现复读或达到输出上限；重度工程任务建议使用官方 ACP 云端模型。",
+        .inspectorActiveTools: "可用工具",
+        .toolsAcpManaged: "由官方 ACP 托管完整工具链（工作区 / 终端 / Skills / MCP）",
+        .toolsCountBadge: "已激活 {n} 项",
+        .toolsChatOnlyBadge: "仅对话",
+        .toolsAcpBadge: "ACP",
+        .toolsApprovalCaption: "橙色工具在写入文件或执行命令前会弹窗请求确认。",
+        .toolsSandboxLockedHint: "沙箱已开启：write_file、edit_file、run_command 已禁用。",
+        .toolsModelUnsupportedWarn: "该本地模型不支持工具调用（HTTP 400），已自动降级为纯对话模式。",
         .createBotBtn: "创建专员",
         .createGroupBtn: "创建群组",
         .inspectorProfile: "档案与模型",

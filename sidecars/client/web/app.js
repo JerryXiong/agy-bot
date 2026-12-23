@@ -283,6 +283,7 @@
   const newBotLocalSelect = document.getElementById('new-bot-local-select');
   const newBotModelCustomWrap = document.getElementById('new-bot-model-custom-wrap');
   const newBotLocalHint = document.getElementById('new-bot-local-hint');
+  const newBotLocalLimitHint = document.getElementById('new-bot-local-limit-hint');
   const newBotModelSelect = document.getElementById('new-bot-model-select');
   const newBotModelCustom = document.getElementById('new-bot-model-custom');
   const newBotAcpCustomWrap = document.getElementById('new-bot-acp-custom-wrap');
@@ -1818,6 +1819,12 @@
     setText('lbl-new-bot-local-model', 'newBotLocalModelLabel');
     setText('lbl-new-bot-local-custom', 'inspectorCustomLocalModel');
     setText('new-bot-local-hint', 'newBotLocalCustomHint');
+    if (newBotLocalLimitHint) {
+      const limitText = t('localModelLimitHint');
+      newBotLocalLimitHint.setAttribute('aria-label', limitText);
+      const pop = newBotLocalLimitHint.querySelector('.local-limit-popover');
+      if (pop) pop.textContent = limitText;
+    }
     setText('lbl-new-bot-acp-custom', 'inspectorCustomCloudModel');
     setText('lbl-new-bot-keywords', 'newBotKeywordsLabel');
     setPlaceholder('new-bot-keywords', 'newBotKeywordsPlaceholder');
@@ -3185,6 +3192,11 @@
     }
   }
 
+  function renderLocalLimitBadgeHtml(text, extraClass = '') {
+    const safe = escapeHtml(text);
+    return `<span class="local-limit-badge-wrap${extraClass ? ` ${extraClass}` : ''}"><button type="button" class="local-limit-badge" aria-label="${safe}"><svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M8.982 1.566a1.13 1.13 0 0 0-1.96 0L.165 13.233c-.457.778.091 1.767.98 1.767h13.713c.889 0 1.438-.99.98-1.767L8.982 1.566zM8 5c.535 0 .954.462.9.995l-.35 3.507a.552.552 0 0 1-1.1 0L7.1 5.995A.905.905 0 0 1 8 5zm.002 6a1 1 0 1 1 0 2 1 1 0 0 1 0-2z"/></svg><span class="local-limit-popover" role="tooltip">${safe}</span></button></span>`;
+  }
+
   function openModelSwitcher(entity) {
     if (!modelSwitcherPopoverEl || !entity || entity.kind === 'group') return;
     const currentEngine = normalizeEngine(entity.engine);
@@ -3209,7 +3221,7 @@
     const presetLabel = getLocalPresetLabel();
     let html = '';
     if (entity.kind !== 'chief' && localList.length > 0) {
-      html += `<div class="model-switch-group-label">${escapeHtml(t('modelSwitchLocalGroup', { preset: presetLabel }))}</div>`;
+      html += `<div class="model-switch-group-label"><span>${escapeHtml(t('modelSwitchLocalGroup', { preset: presetLabel }))}</span>${renderLocalLimitBadgeHtml(t('localModelLimitShort'))}</div>`;
       html += localList
         .map((m) => {
           const active = currentEngine === 'local' && currentModel === m.id;
@@ -5122,7 +5134,7 @@
             </label>
 
             <label class="drawer-field ${engine === 'local' ? '' : 'hidden'}" id="inspector-local-select-wrap">
-              <span>${escapeHtml(t('inspectorLocalModel', { status: localStatusLabel }))}</span>
+              <span>${escapeHtml(t('inspectorLocalModel', { status: localStatusLabel }))}<span id="inspector-local-limit-hint" class="${engine === 'local' ? '' : 'hidden'}">${renderLocalLimitBadgeHtml(t('localModelLimitHint'))}</span></span>
               <select id="inspector-local-select" name="localSelect">
                 ${buildLocalModelOptionsHtml(engine === 'local' ? normalizedModel : '')}
               </select>
@@ -5478,6 +5490,7 @@
       const localSelectWrap = document.getElementById('inspector-local-select-wrap');
       const customWrap = document.getElementById('inspector-model-custom-wrap');
       const localEndpointSection = document.getElementById('inspector-local-endpoint-section');
+      const localLimitHintEl = document.getElementById('inspector-local-limit-hint');
       const modelSelectEl = document.getElementById('inspector-model-select');
       const acpCustomEl = document.getElementById('inspector-acp-custom');
       const localSelectEl = document.getElementById('inspector-local-select');
@@ -5501,6 +5514,9 @@
         }
         if (localEndpointSection) {
           localEndpointSection.classList.toggle('hidden', !isLocal);
+        }
+        if (localLimitHintEl) {
+          localLimitHintEl.classList.toggle('hidden', !isLocal);
         }
       };
 
@@ -5648,6 +5664,9 @@
     newBotModelCustomWrap.classList.toggle('hidden', !showLocalCustom);
     if (newBotLocalHint) {
       newBotLocalHint.classList.toggle('hidden', !showLocalCustom);
+    }
+    if (newBotLocalLimitHint) {
+      newBotLocalLimitHint.classList.toggle('hidden', !isLocal);
     }
     if (newBotAcpCustomWrap) {
       newBotAcpCustomWrap.classList.toggle('hidden', isLocal || newBotModelSelect.value !== '__custom__');

@@ -100,21 +100,32 @@ struct CreateEntitySheet: View {
                 }
             }
 
-            ModelSelectionPickerView(
-                store: store,
-                engine: botEngine,
-                selectedModel: $botModel,
-                showCustomInput: $showCustomModelInput,
-                onConfigureGroups: {
-                    dismiss()
-                    store.settingsTab = .models
-                    NSApp.activate(ignoringOtherApps: true)
-                    openSettings()
+            HStack(spacing: 6) {
+                ModelSelectionPickerView(
+                    store: store,
+                    engine: botEngine,
+                    selectedModel: $botModel,
+                    showCustomInput: $showCustomModelInput,
+                    onConfigureGroups: {
+                        dismiss()
+                        store.settingsTab = .models
+                        NSApp.activate(ignoringOtherApps: true)
+                        openSettings()
+                    }
+                )
+                if botEngine == .local {
+                    LocalModelWarningBadge(text: store.t(.localModelLimitHint))
                 }
-            )
+            }
 
             TextField(store.t(.fieldKeywords), text: $botKeywords).textFieldStyle(.roundedBorder)
             Toggle(store.t(.fieldSandbox), isOn: $botSandbox)
+            ActiveToolsPreviewCard(
+                store: store,
+                engine: botEngine,
+                model: botModel,
+                sandbox: botSandbox
+            )
         }
     }
 
