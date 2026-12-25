@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Agy Bot</string>
+    <string name="status_live">Live</string>
+    <string name="status_connecting">Connecting…</string>
+    <string name="status_reconnecting">Reconnecting…</string>
+    <string name="status_offline">Offline</string>
+    <string name="status_auth_required">Pairing Needed</string>
+
+    <string name="close">Close</string>
+    <string name="cancel">Cancel</string>
+    <string name="save">Save</string>
+    <string name="delete">Delete</string>
+    <string name="confirm">Confirm</string>
+    <string name="copy">Copy</string>
+    <string name="copied">Copied</string>
+    <string name="stop">Stop</string>
+    <string name="retry">Retry</string>
+
+    <string name="search_placeholder">Search Chief, bots, groups…</string>
+    <string name="section_chief">Chief Orchestrator</string>
+    <string name="section_specialists">Specialist Bots</string>
+    <string name="section_groups">Group Chats</string>
+    <string name="section_sessions">Sessions</string>
+    <string name="new_session">New Session</string>
+    <string name="delete_session_confirm">Delete this archived session from the Mac host?</string>
+
+    <string name="no_host_title">Connect Your Mac</string>
+    <string name="no_host_subtitle">Scan the pairing QR code from Agy Bot on your Mac (via Tailscale HTTPS) to start chatting anywhere.</string>
+    <string name="scan_qr_title">Scan Mac QR Code</string>
+    <string name="scan_qr_hint">Open Agy Bot on your Mac → Settings → Pairing, then point the camera at the QR code.</string>
+    <string name="scan_qr_camera_denied">Camera permission is required to scan the pairing QR code.</string>
+    <string name="manual_connect_toggle">Or enter pairing details manually</string>
+    <string name="pairing_url_label">Host URL</string>
+    <string name="pairing_url_placeholder">https://my-mac.tail1234.ts.net:8790</string>
+    <string name="pairing_code_label">Pairing Code (optional for local host)</string>
+    <string name="pairing_code_placeholder">XXXX-XXXX-XXXX</string>
+    <string name="pairing_device_label">Device Name</string>
+    <string name="confirm_pair_btn">Confirm &amp; Pair Host</string>
+    <string name="pair_another_mac">Pair Another Host</string>
+    <string name="reconnect_now">Reconnect</string>
+
+    <string name="empty_greeting">How can %1$s help today?</string>
+    <string name="starter_chip_1">Summarize recent updates</string>
+    <string name="starter_chip_2">Review my current task</string>
+    <string name="starter_chip_3">Draft a quick plan</string>
+    <string name="composer_placeholder">Message %1$s…</string>
+    <string name="jump_to_bottom">Scroll to bottom</string>
+    <string name="interrupt_send">Interrupt &amp; Send</string>
+    <string name="load_older">Load older messages</string>
+
+    <string name="attach_camera">Take Photo</string>
+    <string name="attach_photos">Photo Library</string>
+    <string name="attach_files">Choose File</string>
+    <string name="voice_listening">Listening…</string>
+    <string name="voice_tap_to_stop">Tap mic to stop</string>
+    <string name="voice_no_mic">Speech recognition is unavailable on this device.</string>
+
+    <string name="perm_title">Tool Permission Required</string>
+    <string name="perm_allow_once">Allow Once</string>
+    <string name="perm_always_allow">Always Allow</string>
+    <string name="perm_reject">Reject</string>
+    <string name="thinking_live">Thinking &amp; Executing…</string>
+    <string name="thinking_done">Reasoning &amp; Tool Steps</string>
+    <string name="routing_done">Delegation completed</string>
+    <string name="routing_running">Chief coordinating specialists…</string>
+
+    <string name="quick_switch_model">Switch Model</string>
+    <string name="read_only_context">Context Window (Read-Only)</string>
+    <string name="acp_cloud_models">Official ACP Cloud Models</string>
+    <string name="local_openai_models">OpenAI-Compatible Local Models</string>
+    <string name="active_tools_section">Active Local Tools</string>
+    <string name="active_tools_sandbox_hint">Sandbox enabled: read-only local tools only.</string>
+    <string name="active_tools_workspace_hint">Workspace mode: read &amp; write tools available (approval required for destructive actions).</string>
+    <string name="manage_on_mac_hint">Create bots, edit prompts &amp; configure engines on Mac</string>
+    <string name="models_empty_hint">No models reported by Mac host yet.</string>
+
+    <string name="settings_title">Settings</string>
+    <string name="appearance_section">Appearance</string>
+    <string name="appearance_system">System</string>
+    <string name="appearance_dark">Dark</string>
+    <string name="appearance_light">Light</string>
+    <string name="language_section">Language</string>
+    <string name="language_auto">Auto</string>
+    <string name="language_en">English</string>
+    <string name="language_zh">简体中文</string>
+    <string name="servers_section">Connected Hosts</string>
+    <string name="app_info_section">App &amp; Host Info</string>
+    <string name="bg_service_section">Background Run Guard</string>
+    <string name="bg_service_desc">Automatically keeps SSE alive with a temporary notification only while a bot is actively running or awaiting tool approval in the background.</string>
+
+    <string name="day_today">Today</string>
+    <string name="day_yesterday">Yesterday</string>
+    <string name="copied_toast">Copied to clipboard</string>
+
+    <string name="notif_channel_active_run">Active Bot Runs</string>
+    <string name="notif_channel_active_run_desc">Temporary progress indicator while a bot is streaming in the background.</string>
+    <string name="notif_channel_approval">Tool Permission Alerts</string>
+    <string name="notif_channel_approval_desc">High-priority alert when a bot requires remote tool approval.</string>
+    <string name="notif_running_title">%1$s is working…</string>
+    <string name="notif_running_body">Tap to return to Agy Bot and view live progress.</string>
+    <string name="notif_approval_title">Tool approval needed</string>
+    <string name="notif_approval_body">%1$s is waiting for your confirmation.</string>
+</resources>
