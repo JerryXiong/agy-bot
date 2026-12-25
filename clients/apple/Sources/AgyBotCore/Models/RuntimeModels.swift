@@ -1042,10 +1042,207 @@ public struct MessagesPageResponse: Codable, Sendable, Equatable {
 public enum SettingsTab: String, CaseIterable, Sendable, Hashable {
     case appearance
     case models
+    case importBots
     case pairing
     case servers
     case general
     case about
+}
+
+public struct GrokImportPromptResponse: Codable, Sendable, Equatable {
+    public var ok: Bool?
+    public var version: Int?
+    public var lang: String
+    public var prompt: String
+    public var formatHint: String
+
+    public init(ok: Bool? = true, version: Int? = 1, lang: String = "en", prompt: String = "", formatHint: String = "") {
+        self.ok = ok
+        self.version = version
+        self.lang = lang
+        self.prompt = prompt
+        self.formatHint = formatHint
+    }
+}
+
+public struct GrokImportConflict: Codable, Sendable, Equatable, Hashable {
+    public var exists: Bool
+    public var existingId: String?
+    public var existingName: String?
+    public var canOverwrite: Bool
+    public var isChiefName: Bool
+    public var suggestedName: String?
+
+    public init(
+        exists: Bool = false,
+        existingId: String? = nil,
+        existingName: String? = nil,
+        canOverwrite: Bool = false,
+        isChiefName: Bool = false,
+        suggestedName: String? = nil
+    ) {
+        self.exists = exists
+        self.existingId = existingId
+        self.existingName = existingName
+        self.canOverwrite = canOverwrite
+        self.isChiefName = isChiefName
+        self.suggestedName = suggestedName
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case exists, existingId, existingName, canOverwrite, isChiefName, suggestedName
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        exists = (try? c.decode(Bool.self, forKey: .exists)) ?? false
+        existingId = try? c.decodeIfPresent(String.self, forKey: .existingId)
+        existingName = try? c.decodeIfPresent(String.self, forKey: .existingName)
+        canOverwrite = (try? c.decode(Bool.self, forKey: .canOverwrite)) ?? false
+        isChiefName = (try? c.decode(Bool.self, forKey: .isChiefName)) ?? false
+        suggestedName = try? c.decodeIfPresent(String.self, forKey: .suggestedName)
+    }
+}
+
+public struct GrokImportItem: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String { tempId }
+    public var tempId: String
+    public var selected: Bool
+    public var name: String
+    public var role: String
+    public var tone: String
+    public var instructions: String
+    public var memory: String
+    public var skills: [String]
+    public var keywords: String
+    public var pausedRoutines: [PausedRoutineNote]
+    public var engine: EngineKind
+    public var model: String
+    public var sandbox: Bool
+    public var redactedCount: Int
+    public var redactedLabels: [String]
+    public var conflict: GrokImportConflict
+    public var conflictAction: String
+    public var overwriteId: String?
+
+    public init(
+        tempId: String,
+        selected: Bool = true,
+        name: String,
+        role: String = "",
+        tone: String = "",
+        instructions: String = "",
+        memory: String = "",
+        skills: [String] = [],
+        keywords: String = "",
+        pausedRoutines: [PausedRoutineNote] = [],
+        engine: EngineKind = .acp,
+        model: String = "gemini-4-hydrogen-medium",
+        sandbox: Bool = true,
+        redactedCount: Int = 0,
+        redactedLabels: [String] = [],
+        conflict: GrokImportConflict = GrokImportConflict(),
+        conflictAction: String = "create_copy",
+        overwriteId: String? = nil
+    ) {
+        self.tempId = tempId
+        self.selected = selected
+        self.name = name
+        self.role = role
+        self.tone = tone
+        self.instructions = instructions
+        self.memory = memory
+        self.skills = skills
+        self.keywords = keywords
+        self.pausedRoutines = pausedRoutines
+        self.engine = engine
+        self.model = model
+        self.sandbox = sandbox
+        self.redactedCount = redactedCount
+        self.redactedLabels = redactedLabels
+        self.conflict = conflict
+        self.conflictAction = conflictAction
+        self.overwriteId = overwriteId
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case tempId, selected, name, role, tone, instructions, memory, skills, keywords
+        case pausedRoutines, engine, model, sandbox, redactedCount, redactedLabels
+        case conflict, conflictAction, overwriteId
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tempId = (try? c.decode(String.self, forKey: .tempId)) ?? UUID().uuidString
+        selected = (try? c.decode(Bool.self, forKey: .selected)) ?? true
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        role = (try? c.decode(String.self, forKey: .role)) ?? ""
+        tone = (try? c.decode(String.self, forKey: .tone)) ?? ""
+        instructions = (try? c.decode(String.self, forKey: .instructions)) ?? ""
+        memory = (try? c.decode(String.self, forKey: .memory)) ?? ""
+        skills = (try? c.decode([String].self, forKey: .skills)) ?? []
+        keywords = (try? c.decode(String.self, forKey: .keywords)) ?? ""
+        pausedRoutines = (try? c.decode([PausedRoutineNote].self, forKey: .pausedRoutines)) ?? []
+        let engRaw = ((try? c.decode(String.self, forKey: .engine)) ?? "acp").lowercased()
+        engine = engRaw == "local" ? .local : .acp
+        model = (try? c.decode(String.self, forKey: .model)) ?? "gemini-4-hydrogen-medium"
+        sandbox = (try? c.decode(Bool.self, forKey: .sandbox)) ?? true
+        redactedCount = (try? c.decode(Int.self, forKey: .redactedCount)) ?? 0
+        redactedLabels = (try? c.decode([String].self, forKey: .redactedLabels)) ?? []
+        conflict = (try? c.decode(GrokImportConflict.self, forKey: .conflict)) ?? GrokImportConflict()
+        conflictAction = (try? c.decode(String.self, forKey: .conflictAction)) ?? "create_copy"
+        overwriteId = try? c.decodeIfPresent(String.self, forKey: .overwriteId)
+    }
+}
+
+public struct GrokImportPreviewResponse: Codable, Sendable, Equatable {
+    public var ok: Bool?
+    public var format: String
+    public var warnings: [String]
+    public var totalRedactions: Int
+    public var totalPausedRoutines: Int
+    public var items: [GrokImportItem]
+
+    enum CodingKeys: String, CodingKey {
+        case ok, format, warnings, totalRedactions, totalPausedRoutines, items
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try? c.decodeIfPresent(Bool.self, forKey: .ok)
+        format = (try? c.decode(String.self, forKey: .format)) ?? "json"
+        warnings = (try? c.decode([String].self, forKey: .warnings)) ?? []
+        totalRedactions = (try? c.decode(Int.self, forKey: .totalRedactions)) ?? 0
+        totalPausedRoutines = (try? c.decode(Int.self, forKey: .totalPausedRoutines)) ?? 0
+        items = (try? c.decode([GrokImportItem].self, forKey: .items)) ?? []
+    }
+}
+
+public struct GrokImportSkippedItem: Codable, Sendable, Equatable {
+    public var tempId: String?
+    public var name: String?
+    public var reason: String?
+}
+
+public struct GrokImportCommitResponse: Codable, Sendable, Equatable {
+    public var ok: Bool?
+    public var created: [Entity]
+    public var updated: [Entity]
+    public var skipped: [GrokImportSkippedItem]
+    public var totalRedactions: Int
+
+    enum CodingKeys: String, CodingKey {
+        case ok, created, updated, skipped, totalRedactions
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try? c.decodeIfPresent(Bool.self, forKey: .ok)
+        created = (try? c.decode([Entity].self, forKey: .created)) ?? []
+        updated = (try? c.decode([Entity].self, forKey: .updated)) ?? []
+        skipped = (try? c.decode([GrokImportSkippedItem].self, forKey: .skipped)) ?? []
+        totalRedactions = (try? c.decode(Int.self, forKey: .totalRedactions)) ?? 0
+    }
 }
 
 public struct PairingCandidate: Codable, Sendable, Equatable, Identifiable, Hashable {

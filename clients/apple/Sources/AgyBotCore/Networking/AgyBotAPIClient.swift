@@ -72,6 +72,9 @@ public struct BotUpdatePatch: Encodable, Sendable {
     public var name: String?
     public var role: String?
     public var tone: String?
+    public var instructions: String?
+    public var memory: String?
+    public var pausedRoutines: [PausedRoutineNote]?
     public var engine: String?
     public var model: String?
     public var keywords: String?
@@ -87,6 +90,9 @@ public struct BotUpdatePatch: Encodable, Sendable {
         name: String? = nil,
         role: String? = nil,
         tone: String? = nil,
+        instructions: String? = nil,
+        memory: String? = nil,
+        pausedRoutines: [PausedRoutineNote]? = nil,
         engine: EngineKind? = nil,
         model: String? = nil,
         keywords: String? = nil,
@@ -101,6 +107,9 @@ public struct BotUpdatePatch: Encodable, Sendable {
         self.name = name
         self.role = role
         self.tone = tone
+        self.instructions = instructions
+        self.memory = memory
+        self.pausedRoutines = pausedRoutines
         self.engine = engine?.rawValue
         self.model = model
         self.keywords = keywords
@@ -726,5 +735,49 @@ public actor AgyBotAPIClient {
         let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
         let req = try makeRequest(method: "DELETE", path: "/api/settings/providers/\(encodedId)", timeout: 12)
         return try await performJSON(req, as: ModelProviderMutationResponse.self)
+    }
+
+    // MARK: - Grok Bot Guided Import
+
+    public func fetchGrokImportPrompt(lang: String) async throws -> GrokImportPromptResponse {
+        let query = [URLQueryItem(name: "lang", value: lang == "zh" ? "zh" : "en")]
+        let req = try makeRequest(method: "GET", path: "/api/import/grok/prompt", queryItems: query, timeout: 12)
+        return try await performJSON(req, as: GrokImportPromptResponse.self)
+    }
+
+    public func previewGrokImport(
+        rawText: String,
+        filename: String? = nil,
+        lang: String
+    ) async throws -> GrokImportPreviewResponse {
+        struct Payload: Encodable {
+            let rawText: String
+            let filename: String?
+            let lang: String
+        }
+        let body = try encoder.encode(Payload(rawText: rawText, filename: filename, lang: lang))
+        let req = try makeRequest(
+            method: "POST",
+            path: "/api/import/grok/preview",
+            body: body,
+            contentType: "application/json",
+            timeout: 20
+        )
+        return try await performJSON(req, as: GrokImportPreviewResponse.self)
+    }
+
+    public func commitGrokImport(items: [GrokImportItem]) async throws -> GrokImportCommitResponse {
+        struct Payload: Encodable {
+            let items: [GrokImportItem]
+        }
+        let body = try encoder.encode(Payload(items: items))
+        let req = try makeRequest(
+            method: "POST",
+            path: "/api/import/grok/commit",
+            body: body,
+            contentType: "application/json",
+            timeout: 25
+        )
+        return try await performJSON(req, as: GrokImportCommitResponse.self)
     }
 }

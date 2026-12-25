@@ -28,6 +28,12 @@ import {
 } from './server/runtime-config.mjs';
 import { writeBotPromptFile } from './server/prompts.mjs';
 import {
+  getGrokImportPrompt,
+  parseGrokBotExport,
+  redactSecrets,
+  MAX_GROK_IMPORT_BYTES,
+} from './server/grok-import.mjs';
+import {
   createAcpClient,
   isAcpAvailable,
   resolveAcpBinary,
@@ -1785,6 +1791,264 @@ export async function startServer(opts = {}) {
         return;
       }
 
+      // GET /api/import/grok/prompt
+      if (method === 'GET' && pathname === '/api/import/grok/prompt') {
+        const defaultLang = db.getSetting('ui_lang', 'en') === 'zh' ? 'zh' : 'en';
+        const reqLang = parsedUrl.searchParams.get('lang');
+        const lang = reqLang === 'zh' || reqLang === 'en' ? reqLang : defaultLang;
+        sendJson(res, 200, { ok: true, ...getGrokImportPrompt(lang) });
+        return;
+      }
+
+      // POST /api/import/grok/preview
+      if (method === 'POST' && pathname === '/api/import/grok/preview') {
+        const body = await readJsonBody(req, MAX_GROK_IMPORT_BYTES);
+        const defaultLang = db.getSetting('ui_lang', 'en') === 'zh' ? 'zh' : 'en';
+        const lang = body.lang === 'zh' || body.lang === 'en' ? body.lang : defaultLang;
+        const preview = parseGrokBotExport(body.rawText ?? body.text ?? '', {
+          filename: body.filename ? String(body.filename) : '',
+          existingEntities: db.listEntities(),
+          defaultEngine: body.defaultEngine || 'acp',
+          defaultModel: body.defaultModel || 'gemini-4-hydrogen-medium',
+          lang,
+        });
+        sendJson(res, 200, { ok: true, ...preview });
+        return;
+      }
+
+      // POST /api/import/grok/commit
+      if (method === 'POST' && pathname === '/api/import/grok/commit') {
+        const body = await readJsonBody(req, MAX_GROK_IMPORT_BYTES);
+        const rawItems = Array.isArray(body.items) ? body.items : [];
+        if (rawItems.length === 0) {
+          sendJson(res, 400, { error: 'At least one bot item is required' });
+          return;
+        }
+        if (rawItems.length > 30) {
+          sendJson(res, 400, { error: 'Cannot import more than 30 bots in a single request' });
+          return;
+        }
+
+        const lang = db.getSetting('ui_lang', 'en') === 'zh' ? 'zh' : 'en';
+        const isZh = lang === 'zh';
+        const created = [];
+        const updated = [];
+        const skipped = [];
+        let totalRedactions = 0;
+
+        const scrub = (value, maxLen = 32000) => {
+          const resScrub = redactSecrets(String(value ?? '').trim());
+          totalRedactions += resScrub.count;
+          return resScrub.text.slice(0, maxLen);
+        };
+
+        const usedNamesLower = new Set(
+          db
+            .listEntities()
+            .filter((e) => e && e.kind !== 'group')
+            .map((e) => String(e.name || '').trim().toLowerCase())
+        );
+
+        const makeUniqueName = (baseName) => {
+          if (!usedNamesLower.has(baseName.toLowerCase())) {
+            usedNamesLower.add(baseName.toLowerCase());
+            return baseName;
+          }
+          const suffix = isZh ? '（导入）' : ' (Imported)';
+          let candidate = `${baseName}${suffix}`;
+          let counter = 2;
+          while (usedNamesLower.has(candidate.toLowerCase())) {
+            candidate = `${baseName}${suffix} ${counter}`;
+            counter += 1;
+          }
+          usedNamesLower.add(candidate.toLowerCase());
+          return candidate;
+        };
+
+        for (const item of rawItems) {
+          if (!item || item.selected === false || item.conflictAction === 'skip') {
+            skipped.push({
+              tempId: item?.tempId || null,
+              name: String(item?.name || '').trim(),
+              reason: item?.conflictAction === 'skip' ? 'conflict_skip' : 'unselected',
+            });
+            continue;
+          }
+
+          const rawName = scrub(item.name || '', 80);
+          if (!rawName) {
+            skipped.push({
+              tempId: item?.tempId || null,
+              name: '',
+              reason: 'missing_name',
+            });
+            continue;
+          }
+
+          const role = scrub(
+            item.role || (isZh ? '导入自 Grok Bot 的专员' : 'Imported Grok Bot Specialist'),
+            240
+          );
+          const tone = scrub(
+            item.tone || (isZh ? '清晰自然，聚焦事实与实用建议。' : 'Clear, natural, factual, and helpful.'),
+            1000
+          );
+          const instructions = scrub(item.instructions || '', 64000);
+          const memory = scrub(item.memory || '', 64000);
+          const skills = Array.isArray(item.skills)
+            ? item.skills.map((s) => scrub(s, 80)).filter(Boolean).slice(0, 40)
+            : [];
+          const keywords = scrub(item.keywords || skills.slice(0, 5).join(', ') || rawName, 400);
+          const pausedRoutines = Array.isArray(item.pausedRoutines)
+            ? item.pausedRoutines
+                .map((r) => ({
+                  title: scrub(r?.title || r?.name || '', 120),
+                  schedule: scrub(r?.schedule || '', 120),
+                  description: scrub(r?.description || '', 1000),
+                  status: 'paused',
+                }))
+                .filter((r) => r.title || r.description || r.schedule)
+                .slice(0, 30)
+            : [];
+          const engine = normalizeEngineKind(item.engine || 'acp');
+          const model = String(
+            item.model || (engine === 'local' ? '' : 'gemini-4-hydrogen-medium')
+          ).trim();
+          const sandbox = item.sandbox === undefined ? 1 : item.sandbox ? 1 : 0;
+
+          const conflictAction = item.conflictAction === 'overwrite' ? 'overwrite' : 'create_copy';
+          let overwriteTarget = null;
+          if (conflictAction === 'overwrite') {
+            const candidateId = String(item.overwriteId || item.conflict?.existingId || '').trim();
+            if (candidateId) {
+              const found = db.getEntity(candidateId);
+              if (found && found.kind === 'bot' && found.id !== 'chief') {
+                overwriteTarget = found;
+              }
+            }
+            if (!overwriteTarget) {
+              overwriteTarget = db
+                .listEntities()
+                .find(
+                  (e) =>
+                    e &&
+                    e.kind === 'bot' &&
+                    e.id !== 'chief' &&
+                    String(e.name || '').trim().toLowerCase() === rawName.toLowerCase()
+                ) || null;
+            }
+          }
+
+          if (overwriteTarget) {
+            const patch = {
+              name: rawName,
+              short: rawName.slice(0, 2),
+              role,
+              subtitle: `${isZh ? '在线' : 'Online'} · ${role}`,
+              tone,
+              instructions,
+              memory,
+              pausedRoutines,
+              skills,
+              keywords,
+              engine,
+              model,
+              sandbox,
+            };
+            let nextBot = db.updateBot(overwriteTarget.id, patch) || db.getEntity(overwriteTarget.id);
+            if (overwriteTarget.agyConversationId) {
+              nextBot = db.resetBotConversation(overwriteTarget.id) || nextBot;
+            }
+            await Promise.resolve(writeBotPromptFile(dataDir, nextBot, lang));
+            const enriched = enrichEntity(nextBot);
+            sseHub.broadcast('entity_updated', { entity: enriched });
+            updated.push(enriched);
+            continue;
+          }
+
+          const finalName = makeUniqueName(rawName);
+          const existingCount = db.listEntities().length;
+          const palette = BOT_PALETTES[existingCount % BOT_PALETTES.length];
+          const id = `custom_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
+          const time = nowHHMM();
+          const previewCopy = isZh ? `已从 Grok Bot 导入：${finalName}` : `Imported from Grok Bot: ${finalName}`;
+
+          const createdBot = db.createBot({
+            id,
+            kind: 'bot',
+            name: finalName,
+            role,
+            subtitle: `${isZh ? '在线' : 'Online'} · ${role}`,
+            color: palette.color,
+            bg1: palette.bg1,
+            bg2: palette.bg2,
+            pinned: 0,
+            unread: 0,
+            lastTime: time,
+            lastPreview: previewCopy,
+            engine,
+            model,
+            tone,
+            instructions,
+            memory,
+            pausedRoutines,
+            sandbox,
+            skills,
+            keywords,
+            members: [],
+            custom: 1,
+          });
+
+          await Promise.resolve(writeBotPromptFile(dataDir, createdBot, lang));
+
+          const routinesNote =
+            pausedRoutines.length > 0
+              ? isZh
+                ? `\n\n另外已为你保留 ${pausedRoutines.length} 条原 Grok 例程备注（默认暂停，不会自动执行）。`
+                : `\n\nSaved ${pausedRoutines.length} imported routine note(s) in a paused state (they will not auto-run).`
+              : '';
+          const welcomeText = isZh
+            ? `已从 Grok Bot 成功导入专员「${finalName}」，职责为：${role}。人设规则与长期记忆已自动载入系统提示词，可在右侧 Inspector 随时编辑。${routinesNote}`
+            : `Imported "${finalName}" (${role}) from Grok Bot. Custom persona instructions and memory notes are active and editable in the Inspector.${routinesNote}`;
+
+          const welcomeMsg = db.addMessage({
+            threadId: createdBot.id,
+            role: 'bot',
+            senderId: createdBot.id,
+            type: 'text',
+            text: welcomeText,
+            time,
+            updatePreview: false,
+            incrementUnread: false,
+          });
+
+          db.updateBot(createdBot.id, {
+            unread: 1,
+            lastTime: time,
+            lastPreview: previewCopy,
+          });
+
+          const freshBot = enrichEntity(db.getEntity(createdBot.id) || createdBot);
+          sseHub.broadcast('bot_created', { bot: freshBot, entity: freshBot });
+          sseHub.broadcast('message_added', { threadId: freshBot.id, message: welcomeMsg });
+          created.push(freshBot);
+        }
+
+        const updatedBoard = db.getEntity('grp_board');
+        if (updatedBoard && created.length > 0) {
+          sseHub.broadcast('entity_updated', { entity: enrichEntity(updatedBoard) });
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          created,
+          updated,
+          skipped,
+          totalRedactions,
+        });
+        return;
+      }
+
       // POST /api/bots
       if (method === 'POST' && pathname === '/api/bots') {
         const body = await readJsonBody(req);
@@ -1849,6 +2113,9 @@ export async function startServer(opts = {}) {
           engine,
           model,
           tone,
+          instructions: body.instructions !== undefined ? String(body.instructions) : '',
+          memory: body.memory !== undefined ? String(body.memory) : '',
+          pausedRoutines: Array.isArray(body.pausedRoutines) ? body.pausedRoutines : [],
           sandbox,
           skills: Array.isArray(body.skills) ? body.skills : [],
           keywords,
@@ -2089,6 +2356,9 @@ export async function startServer(opts = {}) {
             'name',
             'role',
             'tone',
+            'instructions',
+            'memory',
+            'pausedRoutines',
             'engine',
             'model',
             'keywords',
@@ -2150,6 +2420,8 @@ export async function startServer(opts = {}) {
                 (modelChanged && !sameAcpEngine) ||
                 (patch.role !== undefined && patch.role !== existing.role) ||
                 (patch.tone !== undefined && patch.tone !== existing.tone) ||
+                (patch.instructions !== undefined && patch.instructions !== existing.instructions) ||
+                (patch.memory !== undefined && patch.memory !== existing.memory) ||
                 (patch.sandbox !== undefined && Boolean(patch.sandbox) !== Boolean(existing.sandbox)))
           );
 

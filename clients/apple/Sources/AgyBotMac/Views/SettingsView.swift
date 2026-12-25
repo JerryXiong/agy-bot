@@ -40,6 +40,10 @@ struct SettingsView: View {
                 .tabItem { Label(store.t(.settingsModels), systemImage: "cpu") }
                 .tag(SettingsTab.models)
 
+            GrokImportView(store: store)
+                .tabItem { Label(store.t(.settingsImport), systemImage: "square.and.arrow.down") }
+                .tag(SettingsTab.importBots)
+
             pairingTab
                 .tabItem { Label(store.t(.settingsPairing), systemImage: "qrcode") }
                 .tag(SettingsTab.pairing)

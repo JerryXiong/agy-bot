@@ -380,6 +380,16 @@ data: {"threadId":"chief","message":{"id":"msg_...","seq":108,"updatedSeq":108,"
 | `auth_settings_updated` | `{ mode }` | Remote auth enforcement mode switched. |
 | `auth_tokens_updated` | `{ reason, deviceId }` | Device paired, created, or revoked. |
 
+### Grok Bot Guided Import (`v0.4.1+`)
+
+| Endpoint | Method | Purpose |
+| --- | --- | --- |
+| `/api/import/grok/prompt?lang=en\|zh` | `GET` | Fetch the bilingual guided export prompt users send to Grok Bot. |
+| `/api/import/grok/preview` | `POST` | Parse raw JSON or Markdown Grok Bot output (`{ rawText, filename?, lang? }`), redact secrets, detect name conflicts, and return reviewable bot items (`sandbox: true` by default). |
+| `/api/import/grok/commit` | `POST` | Commit selected preview items (`{ items: [...] }`), creating copies or overwriting existing specialists while persisting `instructions`, `memory`, and reference-only `pausedRoutines`. |
+
+Bot entities also support optional `instructions` (string), `memory` (string), and `pausedRoutines` (`Array<{ title, schedule, description, status: "paused" }>`) fields on `POST /api/bots` and `PATCH /api/bots/:id`.
+
 ---
 
 ## 7. Quick Example: Native Binary Upload & Send

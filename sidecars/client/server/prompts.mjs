@@ -48,6 +48,8 @@ export function buildChiefSystemPrompt(bots = [], lang = 'en', chiefBot = null) 
   const specialists = (bots || []).filter((b) => b && b.kind === 'bot');
   const chief = chiefBot || (bots || []).find((b) => b && (b.kind === 'chief' || b.id === 'chief')) || null;
   const chiefTone = String(chief?.tone || '').trim();
+  const chiefInstructions = String(chief?.instructions || '').trim();
+  const chiefMemory = String(chief?.memory || '').trim();
   const isZh = lang === 'zh';
 
   const rosterLines = specialists.length
@@ -75,6 +77,8 @@ export function buildChiefSystemPrompt(bots = [], lang = 'en', chiefBot = null) 
       '2. 严禁输出任何 Emoji 或装饰性图标符号。',
       '3. 当你收到的是专员汇总请求或已经给出各专员结论时，直接输出清晰的总控摘要，不要再次发起派单。',
       ...(chiefTone ? ['', '个人规则与风格补充：', chiefTone] : []),
+      ...(chiefInstructions ? ['', '详细人设与行为规则：', chiefInstructions] : []),
+      ...(chiefMemory ? ['', '长期记忆与用户偏好：', chiefMemory] : []),
       '',
       '当前可调度的垂直专员清单：',
       rosterLines,
@@ -95,6 +99,8 @@ export function buildChiefSystemPrompt(bots = [], lang = 'en', chiefBot = null) 
     '2. Never output Emoji or decorative icon symbols.',
     '3. When summarizing completed specialist outputs, deliver a clear synthesis without re-delegating.',
     ...(chiefTone ? ['', 'Custom guidelines & tone:', chiefTone] : []),
+    ...(chiefInstructions ? ['', 'Custom persona & instructions:', chiefInstructions] : []),
+    ...(chiefMemory ? ['', 'Persistent memory & user preferences:', chiefMemory] : []),
     '',
     'Available specialist bots:',
     rosterLines,
@@ -113,6 +119,8 @@ export function buildSpecialistSystemPrompt(bot, lang = 'en') {
   const name = bot?.name || (isZh ? '垂直专员' : 'Specialist');
   const role = bot?.role || (isZh ? '专项分析与执行' : 'Domain Specialist');
   const tone = bot?.tone || (isZh ? '清晰自然，聚焦事实与实用建议。' : 'Clear, natural, factual, and helpful.');
+  const instructions = String(bot?.instructions || '').trim();
+  const memory = String(bot?.memory || '').trim();
   const keywords = bot?.keywords || '';
   const skills = Array.isArray(bot?.skills) && bot.skills.length
     ? bot.skills.join(', ')
@@ -128,6 +136,8 @@ export function buildSpecialistSystemPrompt(bot, lang = 'en') {
       `表达风格：${tone}`,
       `擅长方向：${keywords || role}`,
       `常用能力：${skills}`,
+      ...(instructions ? ['', '详细人设与行为规则：', instructions] : []),
+      ...(memory ? ['', '长期记忆与用户偏好：', memory] : []),
       '',
       '工作规范：',
       '1. 默认使用自然、清晰的中文直接回答（跟随用户语言），按内容逻辑自然展开，给出可验证的事实或可执行步骤。',
@@ -146,6 +156,8 @@ export function buildSpecialistSystemPrompt(bot, lang = 'en') {
     `Tone: ${tone}`,
     `Focus areas: ${keywords || role}`,
     `Skills: ${skills}`,
+    ...(instructions ? ['', 'Custom persona & instructions:', instructions] : []),
+    ...(memory ? ['', 'Persistent memory & user preferences:', memory] : []),
     '',
     'Guidelines:',
     '1. Reply clearly and naturally in the user language, letting the content dictate structure, with concrete facts or actionable steps.',
@@ -203,6 +215,8 @@ export function buildGroupSystemPrompt(group, responderBot, recentMessages = [],
   const botName = responderBot?.name || (isZh ? '专员' : 'Bot');
   const botRole = responderBot?.role || (isZh ? '专项分析' : 'Specialist');
   const botTone = responderBot?.tone || (isZh ? '简明扼要、直击重点。' : 'Concise and direct.');
+  const botInstructions = String(responderBot?.instructions || '').trim();
+  const botMemory = String(responderBot?.memory || '').trim();
   const sandbox = responderBot?.sandbox === undefined ? true : Boolean(responderBot.sandbox);
   const mode = opts?.mode === 'chief_router' ? 'chief_router' : 'responder';
   const members = Array.isArray(opts?.members) ? opts.members : [];
@@ -268,6 +282,8 @@ export function buildGroupSystemPrompt(group, responderBot, recentMessages = [],
     return [
       `你正在 Agy Bot 的群聊「${groupName}」（${groupRole}${groupSubtitle ? `；${groupSubtitle}` : ''}）中发言。`,
       `你当前的身份是「${botName}」（${botRole}），风格要求：${botTone}`,
+      ...(botInstructions ? ['', '个人人设与行为规则：', botInstructions] : []),
+      ...(botMemory ? ['', '长期记忆与偏好：', botMemory] : []),
       ...(peerLines ? ['', '群内其他成员：', peerLines] : []),
       ...(dispatchBrief ? ['', `首席派单焦点：${dispatchBrief}`] : []),
       '',
@@ -286,6 +302,8 @@ export function buildGroupSystemPrompt(group, responderBot, recentMessages = [],
   return [
     `You are speaking in the Agy Bot group chat "${groupName}" (${groupRole}${groupSubtitle ? `; ${groupSubtitle}` : ''}).`,
     `Your identity is "${botName}" (${botRole}). Tone: ${botTone}`,
+    ...(botInstructions ? ['', 'Custom persona & instructions:', botInstructions] : []),
+    ...(botMemory ? ['', 'Persistent memory & preferences:', botMemory] : []),
     ...(peerLines ? ['', 'Other group members:', peerLines] : []),
     ...(dispatchBrief ? ['', `Dispatched focus from Chief: ${dispatchBrief}`] : []),
     '',
@@ -396,6 +414,13 @@ export function writeBotPromptFile(dataDir, bot, lang = 'en') {
       : buildSpecialistSystemPrompt(bot, lang);
 
   const skillsText = Array.isArray(bot.skills) ? bot.skills.join(', ') : '';
+  const pausedRoutines = Array.isArray(bot.pausedRoutines) ? bot.pausedRoutines : [];
+  const routineLines = pausedRoutines.map((r) => {
+    const title = String(r?.title || 'Routine').trim();
+    const sched = String(r?.schedule || '').trim();
+    const desc = String(r?.description || '').trim();
+    return `- [PAUSED] ${title}${sched ? ` (${sched})` : ''}${desc && desc !== title ? `: ${desc}` : ''}`;
+  });
   const content = [
     `# ${bot.name || bot.id}`,
     '',
@@ -408,6 +433,9 @@ export function writeBotPromptFile(dataDir, bot, lang = 'en') {
     `- Keywords: ${bot.keywords || ''}`,
     `- Skills: ${skillsText}`,
     `- Tone: ${bot.tone || ''}`,
+    ...(bot.instructions ? ['', '## Custom Instructions', '', String(bot.instructions).trim()] : []),
+    ...(bot.memory ? ['', '## Persistent Memory', '', String(bot.memory).trim()] : []),
+    ...(routineLines.length ? ['', '## Paused Routines (Reference Only)', '', ...routineLines] : []),
     '',
     '## System Prompt',
     '',

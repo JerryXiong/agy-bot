@@ -163,6 +163,34 @@ function makeShortLabel(name, explicitShort = '') {
   return cleanName.slice(0, 2);
 }
 
+function normalizePausedRoutines(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      const clean = item.trim();
+      if (clean) {
+        out.push({ title: clean.slice(0, 120), schedule: '', description: clean, status: 'paused' });
+      }
+      continue;
+    }
+    if (item && typeof item === 'object') {
+      const title = String(item.title || item.name || '').trim();
+      const schedule = String(item.schedule || item.cadence || item.cron || '').trim();
+      const description = String(item.description || item.prompt || item.instructions || '').trim();
+      if (title || description || schedule) {
+        out.push({
+          title: title || description.slice(0, 80) || schedule || 'Routine',
+          schedule,
+          description,
+          status: 'paused',
+        });
+      }
+    }
+  }
+  return out.slice(0, 50);
+}
+
 function rowToEntity(row) {
   if (!row) return null;
   return {
@@ -184,6 +212,9 @@ function rowToEntity(row) {
     engine: normalizeEngineKind(row.engine),
     model: row.model || 'gemini-4-hydrogen-medium',
     tone: row.tone || '',
+    instructions: row.instructions || '',
+    memory: row.memory || '',
+    pausedRoutines: normalizePausedRoutines(safeParseJson(row.paused_routines_json, [])),
     sandbox: Boolean(row.sandbox),
     skills: safeParseJson(row.skills_json, []),
     keywords: row.keywords || '',
@@ -271,6 +302,9 @@ export function createDatabase(dataDir = resolveDataDir()) {
       engine TEXT NOT NULL DEFAULT 'acp',
       model TEXT NOT NULL DEFAULT 'gemini-4-hydrogen-medium',
       tone TEXT NOT NULL DEFAULT '',
+      instructions TEXT NOT NULL DEFAULT '',
+      memory TEXT NOT NULL DEFAULT '',
+      paused_routines_json TEXT NOT NULL DEFAULT '[]',
       sandbox INTEGER NOT NULL DEFAULT 1,
       skills_json TEXT NOT NULL DEFAULT '[]',
       keywords TEXT NOT NULL DEFAULT '',
@@ -405,6 +439,15 @@ export function createDatabase(dataDir = resolveDataDir()) {
   if (!botCols.some((c) => c.name === 'cleared_seq')) {
     db.exec('ALTER TABLE bots ADD COLUMN cleared_seq INTEGER NOT NULL DEFAULT 0');
   }
+  if (!botCols.some((c) => c.name === 'instructions')) {
+    db.exec("ALTER TABLE bots ADD COLUMN instructions TEXT NOT NULL DEFAULT ''");
+  }
+  if (!botCols.some((c) => c.name === 'memory')) {
+    db.exec("ALTER TABLE bots ADD COLUMN memory TEXT NOT NULL DEFAULT ''");
+  }
+  if (!botCols.some((c) => c.name === 'paused_routines_json')) {
+    db.exec("ALTER TABLE bots ADD COLUMN paused_routines_json TEXT NOT NULL DEFAULT '[]'");
+  }
 
   const gbsCols = db.prepare('PRAGMA table_info(group_bot_sessions)').all();
   if (!gbsCols.some((c) => c.name === 'last_synced_seq')) {
@@ -499,11 +542,13 @@ export function createDatabase(dataDir = resolveDataDir()) {
     INSERT INTO bots (
       id, kind, name, short, role, subtitle, color, bg1, bg2, avatar_url,
       pinned, unread, last_time, last_preview, last_message_at, engine, model, tone,
+      instructions, memory, paused_routines_json,
       sandbox, skills_json, keywords, members_json, agy_conversation_id,
       custom, sort_order, created_at
     ) VALUES (
       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?,
       ?, ?, ?, ?, ?,
       ?, ?, ?
     )
@@ -621,6 +666,9 @@ export function createDatabase(dataDir = resolveDataDir()) {
           normalizeEngineKind(bot.engine),
           bot.model || 'gemini-4-neon-medium',
           bot.tone || '',
+          String(bot.instructions || '').trim(),
+          String(bot.memory || '').trim(),
+          JSON.stringify(normalizePausedRoutines(bot.pausedRoutines)),
           toIntBool(bot.sandbox, 1),
           JSON.stringify(Array.isArray(bot.skills) ? bot.skills : []),
           bot.keywords || '',
@@ -927,6 +975,9 @@ export function createDatabase(dataDir = resolveDataDir()) {
       cleanEngine,
       cleanModel,
       String(input.tone || '').trim(),
+      String(input.instructions || '').trim(),
+      String(input.memory || '').trim(),
+      JSON.stringify(normalizePausedRoutines(input.pausedRoutines)),
       toIntBool(input.sandbox, 1),
       JSON.stringify(Array.isArray(input.skills) ? input.skills : []),
       String(input.keywords ?? cleanName).trim(),
@@ -982,6 +1033,8 @@ export function createDatabase(dataDir = resolveDataDir()) {
       ['lastMessageAt', 'last_message_at'],
       ['model', 'model'],
       ['tone', 'tone'],
+      ['instructions', 'instructions'],
+      ['memory', 'memory'],
       ['keywords', 'keywords'],
     ];
 
@@ -1021,6 +1074,10 @@ export function createDatabase(dataDir = resolveDataDir()) {
     if (Object.prototype.hasOwnProperty.call(patch, 'skills') && patch.skills !== undefined) {
       sets.push('skills_json = ?');
       values.push(JSON.stringify(Array.isArray(patch.skills) ? patch.skills : []));
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'pausedRoutines') && patch.pausedRoutines !== undefined) {
+      sets.push('paused_routines_json = ?');
+      values.push(JSON.stringify(normalizePausedRoutines(patch.pausedRoutines)));
     }
     if (Object.prototype.hasOwnProperty.call(patch, 'members') && patch.members !== undefined) {
       const cleanMembers = existing.kind === 'group' ? sanitizeGroupMembers(patch.members) : [];

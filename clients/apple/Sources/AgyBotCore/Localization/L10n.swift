@@ -453,6 +453,46 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case avatarUploadFailed
     case avatarInvalidType
     case avatarTooLarge
+    case settingsImport
+    case fieldInstructions
+    case fieldMemory
+    case inspectorPausedRoutines
+    case inspectorPausedRoutinesHint
+    case inspectorPausedBadge
+    case grokImportTitle
+    case grokImportSubtitle
+    case grokImportStep1
+    case grokImportStep2
+    case grokImportPromptHeading
+    case grokImportPromptHint
+    case grokImportCopyPrompt
+    case grokImportPromptCopied
+    case grokImportPromptLangZh
+    case grokImportPromptLangEn
+    case grokImportInputLabel
+    case grokImportInputPlaceholder
+    case grokImportChooseFile
+    case grokImportFileLoaded
+    case grokImportParsePreview
+    case grokImportParsing
+    case grokImportBack
+    case grokImportCommit
+    case grokImportCommitting
+    case grokImportFormatBadge
+    case grokImportRedactedBadge
+    case grokImportRoutinesBadge
+    case grokImportConflictExists
+    case grokImportConflictChief
+    case grokImportConflictCopy
+    case grokImportConflictOverwrite
+    case grokImportConflictSkip
+    case grokImportSandboxLabel
+    case grokImportDetailsToggle
+    case grokImportEmptyInputError
+    case grokImportNoSelectionError
+    case grokImportSuccessToast
+    case grokImportOfflineHint
+    case grokImportHostUpgradeHint
 }
 
 public enum L10n {
@@ -792,6 +832,46 @@ public enum L10n {
         .avatarUploadFailed: "Avatar update failed: {msg}",
         .avatarInvalidType: "Please choose a PNG, JPG, WebP, GIF, or HEIC image",
         .avatarTooLarge: "Image is too large (max 1MB after compression)",
+        .settingsImport: "Import",
+        .fieldInstructions: "Custom Instructions / Persona",
+        .fieldMemory: "Persistent Memory",
+        .inspectorPausedRoutines: "Imported Routines (Paused)",
+        .inspectorPausedRoutinesHint: "Saved for reference only. Imported routines never auto-run.",
+        .inspectorPausedBadge: "Paused",
+        .grokImportTitle: "Import from Grok Bot",
+        .grokImportSubtitle: "Migrate your Grok Bot persona, instructions, memory, and skills via a guided export prompt.",
+        .grokImportStep1: "1. Copy Prompt & Paste",
+        .grokImportStep2: "2. Review & Import",
+        .grokImportPromptHeading: "Step 1 — Send this export prompt to your Grok Bot",
+        .grokImportPromptHint: "Copy and send to your Grok Bot, then paste its reply or choose a saved .json / .md file below.",
+        .grokImportCopyPrompt: "Copy Export Prompt",
+        .grokImportPromptCopied: "Copied!",
+        .grokImportPromptLangZh: "中文 Prompt",
+        .grokImportPromptLangEn: "EN Prompt",
+        .grokImportInputLabel: "Grok Bot Reply (JSON or Markdown)",
+        .grokImportInputPlaceholder: "Paste the JSON or Markdown output from your Grok Bot here…",
+        .grokImportChooseFile: "Choose .json / .md File…",
+        .grokImportFileLoaded: "Loaded: {name}",
+        .grokImportParsePreview: "Parse & Preview",
+        .grokImportParsing: "Parsing...",
+        .grokImportBack: "Back",
+        .grokImportCommit: "Import Selected ({count})",
+        .grokImportCommitting: "Importing...",
+        .grokImportFormatBadge: "Format: {format}",
+        .grokImportRedactedBadge: "{count} secret(s) redacted",
+        .grokImportRoutinesBadge: "{count} paused routine(s)",
+        .grokImportConflictExists: "Matches existing bot \"{name}\"",
+        .grokImportConflictChief: "Matches Chief — will import as a new specialist copy",
+        .grokImportConflictCopy: "Create Copy",
+        .grokImportConflictOverwrite: "Overwrite Existing",
+        .grokImportConflictSkip: "Skip",
+        .grokImportSandboxLabel: "Sandbox Isolation (Recommended)",
+        .grokImportDetailsToggle: "Preview Instructions & Memory",
+        .grokImportEmptyInputError: "Paste Grok Bot output or choose a .json / .md file first.",
+        .grokImportNoSelectionError: "Select at least one bot to import.",
+        .grokImportSuccessToast: "Imported {created} new, updated {updated} bot(s)",
+        .grokImportOfflineHint: "Connect to a local or remote Agy Bot server first to import bots.",
+        .grokImportHostUpgradeHint: "Connected host Sidecar does not support Grok Bot import yet. Rebuild/restart the host Agy Bot Sidecar (or connect to a dev Sidecar) to enable parsing & importing.",
     ]
 
     public static let zh: [L10nKey: String] = [
@@ -1130,6 +1210,46 @@ public enum L10n {
         .avatarUploadFailed: "头像更新失败：{msg}",
         .avatarInvalidType: "请选择 PNG、JPG、WebP、GIF 或 HEIC 图片",
         .avatarTooLarge: "图片过大（压缩后需小于 1MB）",
+        .settingsImport: "数据导入",
+        .fieldInstructions: "详细人设与行为规则",
+        .fieldMemory: "长期记忆与偏好",
+        .inspectorPausedRoutines: "已导入例程（默认暂停）",
+        .inspectorPausedRoutinesHint: "仅作为参考备注留存，导入的例程不会自动触发执行。",
+        .inspectorPausedBadge: "已暂停",
+        .grokImportTitle: "从 Grok Bot 导入",
+        .grokImportSubtitle: "通过引导式迁移 Prompt，把你的 Grok Bot 人设、规则、记忆与技能导入为 Agy Bot 专员。",
+        .grokImportStep1: "1. 复制提示词并粘贴",
+        .grokImportStep2: "2. 预览与确认导入",
+        .grokImportPromptHeading: "第一步 — 将此导出提示词发送给你的 Grok Bot",
+        .grokImportPromptHint: "复制发送给 Grok Bot 后，把它的回复直接粘贴到下方，或选择保存的 .json / .md 文件。",
+        .grokImportCopyPrompt: "一键复制迁移 Prompt",
+        .grokImportPromptCopied: "已复制",
+        .grokImportPromptLangZh: "中文提示词",
+        .grokImportPromptLangEn: "英文提示词",
+        .grokImportInputLabel: "Grok Bot 回复内容（支持 JSON 或 Markdown）",
+        .grokImportInputPlaceholder: "将 Grok Bot 返回的 JSON 或 Markdown 文本粘贴到这里…",
+        .grokImportChooseFile: "选择 .json / .md 文件…",
+        .grokImportFileLoaded: "已载入：{name}",
+        .grokImportParsePreview: "解析并预览",
+        .grokImportParsing: "正在解析...",
+        .grokImportBack: "上一步",
+        .grokImportCommit: "确认导入（{count} 个）",
+        .grokImportCommitting: "正在导入...",
+        .grokImportFormatBadge: "识别格式：{format}",
+        .grokImportRedactedBadge: "已脱敏 {count} 处凭证",
+        .grokImportRoutinesBadge: "{count} 条暂停例程",
+        .grokImportConflictExists: "与现有专员「{name}」重名",
+        .grokImportConflictChief: "与首席重名，将自动作为新专员副本导入",
+        .grokImportConflictCopy: "新建副本",
+        .grokImportConflictOverwrite: "覆盖已有专员",
+        .grokImportConflictSkip: "跳过此项",
+        .grokImportSandboxLabel: "开启沙箱隔离（推荐）",
+        .grokImportDetailsToggle: "展开查看人设与记忆摘要",
+        .grokImportEmptyInputError: "请先粘贴 Grok Bot 输出内容，或选择 .json / .md 文件。",
+        .grokImportNoSelectionError: "请至少勾选一个要导入的 Bot。",
+        .grokImportSuccessToast: "导入完成：新建 {created} 个，覆盖更新 {updated} 个",
+        .grokImportOfflineHint: "请先连接到本地或远程 Agy Bot 宿主机再导入数据。",
+        .grokImportHostUpgradeHint: "当前连接的宿主机 Sidecar 尚未包含 Grok Bot 导入接口。请重启/更新宿主机 Agy Bot（或在 Servers 切换到新版测试端口）以启用解析与导入。",
     ]
 
     public static func text(_ key: L10nKey, lang: AppLanguage, vars: [String: String] = [:]) -> String {

@@ -169,6 +169,16 @@
       tokens: [],
       createdTokenOnce: null,
     },
+    grokImport: {
+      step: 1,
+      promptLang: null,
+      promptsByLang: Object.create(null),
+      filename: '',
+      preview: null,
+      items: [],
+      parsing: false,
+      committing: false,
+    },
     threadPagination: Object.create(null),
     scrollStateByThread: new Map(),
     renderedFeedThreadId: null,
@@ -310,6 +320,28 @@
   const qrLightboxUrlEl = document.getElementById('qr-lightbox-url');
   const qrLightboxCopyCodeBtn = document.getElementById('qr-lightbox-copy-code');
   const qrLightboxCopyUriBtn = document.getElementById('qr-lightbox-copy-uri');
+
+  const grokImportModalEl = document.getElementById('grok-import-modal');
+  const grokImportCloseBtn = document.getElementById('grok-import-close');
+  const grokImportStep1Pill = document.getElementById('grok-import-step1-pill');
+  const grokImportStep2Pill = document.getElementById('grok-import-step2-pill');
+  const grokImportErrorEl = document.getElementById('grok-import-error');
+  const grokImportStep1El = document.getElementById('grok-import-step1');
+  const grokImportStep2El = document.getElementById('grok-import-step2');
+  const grokImportLangZhBtn = document.getElementById('grok-import-lang-zh');
+  const grokImportLangEnBtn = document.getElementById('grok-import-lang-en');
+  const grokImportPromptPreEl = document.getElementById('grok-import-prompt-pre');
+  const grokImportCopyPromptBtn = document.getElementById('grok-import-copy-prompt');
+  const grokImportRawInputEl = document.getElementById('grok-import-raw-input');
+  const grokImportUploadBtn = document.getElementById('grok-import-upload-btn');
+  const grokImportFileInputEl = document.getElementById('grok-import-file-input');
+  const grokImportFileBadgeEl = document.getElementById('grok-import-file-badge');
+  const grokImportCancelBtn = document.getElementById('grok-import-cancel-btn');
+  const grokImportPreviewBtn = document.getElementById('grok-import-preview-btn');
+  const grokImportWarningsEl = document.getElementById('grok-import-warnings');
+  const grokImportPreviewListEl = document.getElementById('grok-import-preview-list');
+  const grokImportBackBtn = document.getElementById('grok-import-back-btn');
+  const grokImportCommitBtn = document.getElementById('grok-import-commit-btn');
 
   const authGateOverlayEl = document.getElementById('auth-gate-overlay');
   const authGateTitleEl = document.getElementById('auth-gate-title');
@@ -1326,6 +1358,341 @@
     });
   }
 
+  // --- Grok Bot Guided Import 2-Step Wizard ---
+  function setGrokImportError(msg) {
+    if (!grokImportErrorEl) return;
+    if (!msg) {
+      grokImportErrorEl.textContent = '';
+      grokImportErrorEl.classList.add('hidden');
+      return;
+    }
+    grokImportErrorEl.textContent = String(msg);
+    grokImportErrorEl.classList.remove('hidden');
+  }
+
+  function setGrokImportStep(stepNum) {
+    state.grokImport.step = stepNum === 2 ? 2 : 1;
+    if (grokImportStep1El) grokImportStep1El.classList.toggle('hidden', state.grokImport.step !== 1);
+    if (grokImportStep2El) grokImportStep2El.classList.toggle('hidden', state.grokImport.step !== 2);
+    if (grokImportStep1Pill) grokImportStep1Pill.classList.toggle('active', state.grokImport.step === 1);
+    if (grokImportStep2Pill) grokImportStep2Pill.classList.toggle('active', state.grokImport.step === 2);
+    setGrokImportError('');
+  }
+
+  async function loadGrokImportPrompt(langOverride = null) {
+    const targetLang = langOverride || state.grokImport.promptLang || (state.lang === 'zh' ? 'zh' : 'en');
+    state.grokImport.promptLang = targetLang;
+    if (grokImportLangZhBtn) grokImportLangZhBtn.classList.toggle('active', targetLang === 'zh');
+    if (grokImportLangEnBtn) grokImportLangEnBtn.classList.toggle('active', targetLang === 'en');
+
+    const cached = state.grokImport.promptsByLang[targetLang];
+    if (cached && grokImportPromptPreEl) {
+      grokImportPromptPreEl.textContent = cached;
+      return;
+    }
+    try {
+      const res = await apiFetch(`/api/import/grok/prompt?lang=${encodeURIComponent(targetLang)}`);
+      const promptText = res?.prompt || '';
+      state.grokImport.promptsByLang[targetLang] = promptText;
+      if (grokImportPromptPreEl && state.grokImport.promptLang === targetLang) {
+        grokImportPromptPreEl.textContent = promptText;
+      }
+    } catch (err) {
+      setGrokImportError(err.message);
+    }
+  }
+
+  function updateGrokImportCommitButton() {
+    if (!grokImportCommitBtn) return;
+    const selectedCount = state.grokImport.items.filter(
+      (it) => it && it.selected !== false && it.conflictAction !== 'skip'
+    ).length;
+    grokImportCommitBtn.disabled = state.grokImport.committing || selectedCount === 0;
+    grokImportCommitBtn.textContent = state.grokImport.committing
+      ? t('grokImportCommitting')
+      : t('grokImportCommitBtn', { count: selectedCount });
+  }
+
+  function renderGrokImportPreviewList() {
+    if (!grokImportPreviewListEl) return;
+    const preview = state.grokImport.preview;
+    const items = state.grokImport.items;
+
+    if (grokImportWarningsEl) {
+      const warns = Array.isArray(preview?.warnings) ? preview.warnings : [];
+      if (warns.length > 0) {
+        grokImportWarningsEl.innerHTML = warns.map((w) => `<div>${escapeHtml(w)}</div>`).join('');
+        grokImportWarningsEl.classList.remove('hidden');
+      } else {
+        grokImportWarningsEl.innerHTML = '';
+        grokImportWarningsEl.classList.add('hidden');
+      }
+    }
+
+    const formatBadge = preview?.format
+      ? `<span class="grok-badge-muted">${escapeHtml(t('grokImportFormatBadge', { format: String(preview.format).toUpperCase() }))}</span>`
+      : '';
+
+    grokImportPreviewListEl.innerHTML = items
+      .map((item, idx) => {
+        const engine = normalizeEngine(item.engine);
+        const modelOptionsHtml =
+          engine === 'local'
+            ? buildLocalModelOptionsHtml(item.model || '')
+            : buildAcpModelOptionsHtml(normalizeAcpModel(item.model || 'gemini-4-hydrogen-medium'));
+        const redactionBadge =
+          Number(item.redactedCount || 0) > 0
+            ? `<span class="grok-badge-warn">${escapeHtml(t('grokImportRedactedBadge', { count: item.redactedCount }))}</span>`
+            : '';
+        const routinesBadge =
+          Array.isArray(item.pausedRoutines) && item.pausedRoutines.length > 0
+            ? `<span class="grok-badge-muted">${escapeHtml(t('grokImportRoutinesBadge', { count: item.pausedRoutines.length }))}</span>`
+            : '';
+        const conflict = item.conflict || {};
+        const conflictHtml = conflict.exists
+          ? `
+            <div class="grok-conflict-row">
+              <span>${escapeHtml(conflict.isChiefName ? t('grokImportConflictChief') : t('grokImportConflictExists', { name: conflict.existingName || item.name }))}</span>
+              <select data-grok-idx="${idx}" data-grok-field="conflictAction">
+                <option value="create_copy" ${item.conflictAction === 'create_copy' ? 'selected' : ''}>${escapeHtml(t('grokImportConflictCopy'))}</option>
+                ${conflict.canOverwrite ? `<option value="overwrite" ${item.conflictAction === 'overwrite' ? 'selected' : ''}>${escapeHtml(t('grokImportConflictOverwrite'))}</option>` : ''}
+                <option value="skip" ${item.conflictAction === 'skip' ? 'selected' : ''}>${escapeHtml(t('grokImportConflictSkip'))}</option>
+              </select>
+            </div>
+          `
+          : '';
+        const detailsHasContent = Boolean(item.instructions || item.memory || (item.skills && item.skills.length) || (item.pausedRoutines && item.pausedRoutines.length));
+        const detailsHtml = detailsHasContent
+          ? `
+            <details class="grok-preview-details">
+              <summary>${escapeHtml(t('grokImportDetailsToggle'))}</summary>
+              ${item.instructions ? `<div><strong>${escapeHtml(t('inspectorInstructions'))}</strong><pre class="grok-preview-snippet">${escapeHtml(item.instructions)}</pre></div>` : ''}
+              ${item.memory ? `<div><strong>${escapeHtml(t('inspectorMemory'))}</strong><pre class="grok-preview-snippet">${escapeHtml(item.memory)}</pre></div>` : ''}
+              ${item.skills && item.skills.length ? `<div class="skill-tags">${item.skills.map((s) => `<span class="skill-tag">${escapeHtml(s)}</span>`).join('')}</div>` : ''}
+            </details>
+          `
+          : '';
+
+        return `
+          <div class="grok-preview-card${item.selected === false ? ' deselected' : ''}" data-grok-card="${idx}">
+            <div class="grok-preview-card-head">
+              <label class="grok-preview-select-row">
+                <input type="checkbox" data-grok-idx="${idx}" data-grok-field="selected" ${item.selected !== false ? 'checked' : ''} />
+                <span>#${idx + 1} ${escapeHtml(item.name || '')}</span>
+              </label>
+              <div class="grok-preview-badges">
+                ${idx === 0 ? formatBadge : ''}
+                ${redactionBadge}
+                ${routinesBadge}
+              </div>
+            </div>
+            ${conflictHtml}
+            <div class="grok-preview-grid">
+              <label class="drawer-field">
+                <span>${escapeHtml(t('newBotNameLabel'))}</span>
+                <input type="text" data-grok-idx="${idx}" data-grok-field="name" value="${escapeHtml(item.name || '')}" />
+              </label>
+              <label class="drawer-field">
+                <span>${escapeHtml(t('inspectorRole'))}</span>
+                <input type="text" data-grok-idx="${idx}" data-grok-field="role" value="${escapeHtml(item.role || '')}" />
+              </label>
+              <label class="drawer-field">
+                <span>${escapeHtml(t('inspectorEngine'))}</span>
+                <select data-grok-idx="${idx}" data-grok-field="engine">
+                  <option value="acp" ${engine === 'acp' ? 'selected' : ''}>${escapeHtml(t('engineAcpOption'))}</option>
+                  <option value="local" ${engine === 'local' ? 'selected' : ''}>${escapeHtml(t('engineLocalOption'))}</option>
+                </select>
+              </label>
+              <label class="drawer-field">
+                <span>${escapeHtml(engine === 'local' ? t('newBotLocalModelLabel') : t('inspectorCloudModel'))}</span>
+                <select data-grok-idx="${idx}" data-grok-field="model">
+                  ${modelOptionsHtml}
+                </select>
+              </label>
+            </div>
+            <label class="form-toggle-row">
+              <input type="checkbox" data-grok-idx="${idx}" data-grok-field="sandbox" ${item.sandbox !== false ? 'checked' : ''} />
+              <span>${escapeHtml(t('grokImportSandboxLabel'))}</span>
+            </label>
+            ${detailsHtml}
+          </div>
+        `;
+      })
+      .join('');
+
+    grokImportPreviewListEl.querySelectorAll('[data-grok-idx]').forEach((el) => {
+      const idx = Number(el.getAttribute('data-grok-idx'));
+      const field = el.getAttribute('data-grok-field');
+      const eventName = el.tagName === 'INPUT' && el.type === 'text' ? 'input' : 'change';
+      el.addEventListener(eventName, () => {
+        const target = state.grokImport.items[idx];
+        if (!target) return;
+        if (field === 'selected' || field === 'sandbox') {
+          target[field] = Boolean(el.checked);
+          if (field === 'selected') {
+            const card = grokImportPreviewListEl.querySelector(`[data-grok-card="${idx}"]`);
+            if (card) card.classList.toggle('deselected', !target.selected);
+            updateGrokImportCommitButton();
+          }
+        } else if (field === 'engine') {
+          target.engine = normalizeEngine(el.value);
+          target.model =
+            target.engine === 'local'
+              ? state.localModels[0]?.id || ''
+              : 'gemini-4-hydrogen-medium';
+          renderGrokImportPreviewList();
+        } else if (field === 'conflictAction') {
+          target.conflictAction = el.value;
+          updateGrokImportCommitButton();
+        } else if (field === 'model') {
+          target.model = el.value === '__custom__' ? '' : el.value;
+        } else {
+          target[field] = el.value;
+        }
+      });
+    });
+
+    updateGrokImportCommitButton();
+  }
+
+  function closeGrokImportModal() {
+    if (grokImportModalEl) grokImportModalEl.classList.add('hidden');
+  }
+
+  function openGrokImportModal() {
+    if (!grokImportModalEl) return;
+    if (grokImportFileInputEl) grokImportFileInputEl.value = '';
+    setGrokImportStep(1);
+    grokImportModalEl.classList.remove('hidden');
+    loadGrokImportPrompt(state.lang === 'zh' ? 'zh' : 'en');
+  }
+
+  if (grokImportCloseBtn) grokImportCloseBtn.addEventListener('click', closeGrokImportModal);
+  if (grokImportCancelBtn) grokImportCancelBtn.addEventListener('click', closeGrokImportModal);
+  if (grokImportModalEl) {
+    grokImportModalEl.addEventListener('click', (ev) => {
+      if (ev.target === grokImportModalEl) closeGrokImportModal();
+    });
+  }
+  if (grokImportLangZhBtn) {
+    grokImportLangZhBtn.addEventListener('click', () => loadGrokImportPrompt('zh'));
+  }
+  if (grokImportLangEnBtn) {
+    grokImportLangEnBtn.addEventListener('click', () => loadGrokImportPrompt('en'));
+  }
+  if (grokImportCopyPromptBtn) {
+    grokImportCopyPromptBtn.addEventListener('click', () => {
+      const promptText = grokImportPromptPreEl?.textContent || '';
+      if (promptText) copyToClipboard(promptText, t('grokImportPromptCopiedToast'));
+    });
+  }
+  if (grokImportUploadBtn && grokImportFileInputEl) {
+    grokImportUploadBtn.addEventListener('click', () => {
+      grokImportFileInputEl.value = '';
+      grokImportFileInputEl.click();
+    });
+    grokImportFileInputEl.addEventListener('change', async () => {
+      const file = grokImportFileInputEl.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        state.grokImport.filename = file.name || '';
+        if (grokImportRawInputEl) grokImportRawInputEl.value = text;
+        if (grokImportFileBadgeEl) {
+          grokImportFileBadgeEl.textContent = t('grokImportFileLoaded', { name: file.name });
+          grokImportFileBadgeEl.classList.remove('hidden');
+        }
+        setGrokImportError('');
+      } catch (err) {
+        setGrokImportError(err.message);
+      } finally {
+        grokImportFileInputEl.value = '';
+      }
+    });
+  }
+  if (grokImportBackBtn) {
+    grokImportBackBtn.addEventListener('click', () => setGrokImportStep(1));
+  }
+  if (grokImportPreviewBtn) {
+    grokImportPreviewBtn.addEventListener('click', async () => {
+      const rawText = String(grokImportRawInputEl?.value || '').trim();
+      if (!rawText) {
+        setGrokImportError(t('grokImportEmptyInputError'));
+        return;
+      }
+      state.grokImport.parsing = true;
+      grokImportPreviewBtn.disabled = true;
+      grokImportPreviewBtn.textContent = t('grokImportPreviewLoading');
+      setGrokImportError('');
+      try {
+        const res = await apiFetch('/api/import/grok/preview', {
+          method: 'POST',
+          body: JSON.stringify({
+            rawText,
+            filename: state.grokImport.filename || '',
+            lang: state.lang === 'zh' ? 'zh' : 'en',
+          }),
+        });
+        state.grokImport.preview = res;
+        state.grokImport.items = Array.isArray(res?.items) ? res.items.map((it) => ({ ...it })) : [];
+        setGrokImportStep(2);
+        renderGrokImportPreviewList();
+      } catch (err) {
+        setGrokImportError(t('grokImportPreviewFailed', { msg: err.message }));
+      } finally {
+        state.grokImport.parsing = false;
+        grokImportPreviewBtn.disabled = false;
+        grokImportPreviewBtn.textContent = t('grokImportPreviewBtn');
+      }
+    });
+  }
+  if (grokImportCommitBtn) {
+    grokImportCommitBtn.addEventListener('click', async () => {
+      const selectedItems = state.grokImport.items.filter(
+        (it) => it && it.selected !== false && it.conflictAction !== 'skip'
+      );
+      if (selectedItems.length === 0) {
+        setGrokImportError(t('grokImportNoSelectionError'));
+        return;
+      }
+      state.grokImport.committing = true;
+      updateGrokImportCommitButton();
+      setGrokImportError('');
+      try {
+        const res = await apiFetch('/api/import/grok/commit', {
+          method: 'POST',
+          body: JSON.stringify({ items: state.grokImport.items }),
+        });
+        const created = Array.isArray(res?.created) ? res.created : [];
+        const updated = Array.isArray(res?.updated) ? res.updated : [];
+        for (const bot of [...created, ...updated]) {
+          upsertEntity(bot);
+        }
+        renderRoster();
+        const firstImported = created[0] || updated[0];
+        if (firstImported?.id) {
+          selectEntity(firstImported.id);
+        } else {
+          renderChatHeader();
+          if (state.inspectorOpen) renderInspector();
+        }
+        if (grokImportRawInputEl) grokImportRawInputEl.value = '';
+        state.grokImport.filename = '';
+        if (grokImportFileBadgeEl) {
+          grokImportFileBadgeEl.textContent = '';
+          grokImportFileBadgeEl.classList.add('hidden');
+        }
+        closeGrokImportModal();
+        showToast(t('grokImportSuccessToast', { created: created.length, updated: updated.length }));
+      } catch (err) {
+        setGrokImportError(t('grokImportCommitFailed', { msg: err.message }));
+      } finally {
+        state.grokImport.committing = false;
+        updateGrokImportCommitButton();
+      }
+    });
+  }
+
   // --- State Helpers ---
   function getEntity(id) {
     return state.entities.find((e) => e.id === id) || null;
@@ -1799,6 +2166,23 @@
     setText('qr-lightbox-title', 'qrLightboxTitle');
     setText('qr-lightbox-copy-code', 'pairingCopyCode');
     setText('qr-lightbox-copy-uri', 'pairingCopyUri');
+    setText('grok-import-title', 'grokImportModalTitle');
+    setText('grok-import-step1-pill', 'grokImportStep1Badge');
+    setText('grok-import-step2-pill', 'grokImportStep2Badge');
+    setText('grok-import-prompt-heading', 'grokImportPromptHeading');
+    setText('grok-import-prompt-hint', 'grokImportPromptHint');
+    setText('grok-import-lang-zh', 'grokImportPromptLangZh');
+    setText('grok-import-lang-en', 'grokImportPromptLangEn');
+    setText('grok-import-copy-prompt', 'grokImportCopyPromptBtn');
+    setText('lbl-grok-import-raw-input', 'grokImportInputLabel');
+    setPlaceholder('grok-import-raw-input', 'grokImportInputPlaceholder');
+    setText('grok-import-upload-btn', 'grokImportUploadBtn');
+    setText('grok-import-cancel-btn', 'cancel');
+    if (grokImportPreviewBtn && !state.grokImport.parsing) {
+      grokImportPreviewBtn.textContent = t('grokImportPreviewBtn');
+    }
+    setText('grok-import-back-btn', 'grokImportBackBtn');
+    updateGrokImportCommitButton();
     setText('auth-gate-title', 'authGateTitle');
     if (authGateSubtitleEl) {
       authGateSubtitleEl.textContent =
@@ -3876,6 +4260,8 @@
     if (ev.key === 'Escape') {
       if (mediaLightboxEl && !mediaLightboxEl.classList.contains('hidden')) {
         closeMediaLightbox();
+      } else if (grokImportModalEl && !grokImportModalEl.classList.contains('hidden')) {
+        closeGrokImportModal();
       } else if (qrLightboxModalEl && !qrLightboxModalEl.classList.contains('hidden')) {
         closeQrLightbox();
       }
@@ -5155,6 +5541,16 @@
               <textarea id="inspector-tone" name="tone" rows="3">${escapeHtml(entity.tone || '')}</textarea>
             </label>
 
+            <label class="drawer-field">
+              <span>${escapeHtml(t('inspectorInstructions'))}</span>
+              <textarea id="inspector-instructions" name="instructions" rows="4" placeholder="${escapeHtml(t('inspectorInstructionsPlaceholder'))}">${escapeHtml(entity.instructions || '')}</textarea>
+            </label>
+
+            <label class="drawer-field">
+              <span>${escapeHtml(t('inspectorMemory'))}</span>
+              <textarea id="inspector-memory" name="memory" rows="3" placeholder="${escapeHtml(t('inspectorMemoryPlaceholder'))}">${escapeHtml(entity.memory || '')}</textarea>
+            </label>
+
             ${entity.kind === 'bot' ? `
               <label class="drawer-field">
                 <span>${escapeHtml(t('inspectorKeywords'))}</span>
@@ -5203,12 +5599,51 @@
           </div>
         `;
       }
+
+      const pausedRoutines = Array.isArray(entity.pausedRoutines) ? entity.pausedRoutines : [];
+      if (pausedRoutines.length) {
+        bodyHtml += `
+          <div class="drawer-section" id="inspector-paused-routines-section">
+            <div class="drawer-section-title">${escapeHtml(t('inspectorPausedRoutinesSection'))}</div>
+            <div class="drawer-text">${escapeHtml(t('inspectorPausedRoutinesHint'))}</div>
+            <div class="grok-routines-list">
+              ${pausedRoutines
+                .map(
+                  (r) => `
+                  <div class="grok-routine-item">
+                    <div class="grok-routine-head">
+                      <span class="grok-routine-title">${escapeHtml(r.title || 'Routine')}</span>
+                      <span class="grok-badge-muted">${escapeHtml(r.schedule || t('inspectorPausedBadge'))}</span>
+                    </div>
+                    ${r.description ? `<div class="grok-routine-desc">${escapeHtml(r.description)}</div>` : ''}
+                  </div>
+                `
+                )
+                .join('')}
+            </div>
+          </div>
+        `;
+      }
     }
 
     bodyHtml += renderInspectorRoutingHtml(entity);
+    bodyHtml += `
+      <div class="drawer-section" id="inspector-grok-import-section">
+        <div class="drawer-section-title">${escapeHtml(t('grokImportSection'))}</div>
+        <div class="drawer-text">${escapeHtml(t('grokImportDesc'))}</div>
+        <div class="drawer-actions">
+          <button type="button" id="inspector-open-grok-import-btn" class="btn-solid">${escapeHtml(t('grokImportOpenBtn'))}</button>
+        </div>
+      </div>
+    `;
     bodyHtml += buildPermissionGrantsSectionHtml();
     bodyHtml += buildPairingSectionHtml();
     inspectorBody.innerHTML = bodyHtml;
+
+    const openGrokImportBtn = document.getElementById('inspector-open-grok-import-btn');
+    if (openGrokImportBtn) {
+      openGrokImportBtn.addEventListener('click', () => openGrokImportModal());
+    }
 
     bindInspectorRoutingClicks();
     bindPermissionGrantsEvents();
@@ -5497,6 +5932,8 @@
       const modelCustomEl = document.getElementById('inspector-model-custom');
       const roleEl = document.getElementById('inspector-role');
       const toneEl = document.getElementById('inspector-tone');
+      const instructionsEl = document.getElementById('inspector-instructions');
+      const memoryEl = document.getElementById('inspector-memory');
       const keywordsEl = document.getElementById('inspector-keywords');
       const sandboxEl = document.getElementById('inspector-sandbox');
       const saveBtn = document.getElementById('inspector-save-btn');
@@ -5552,6 +5989,8 @@
           model: selectedModel,
           role: roleEl.value.trim(),
           tone: toneEl.value.trim(),
+          instructions: instructionsEl ? instructionsEl.value.trim() : '',
+          memory: memoryEl ? memoryEl.value.trim() : '',
           sandbox: Boolean(sandboxEl.checked),
         };
         if (keywordsEl) {

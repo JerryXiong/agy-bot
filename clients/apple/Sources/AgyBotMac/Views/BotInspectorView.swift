@@ -12,6 +12,8 @@ struct BotInspectorView: View {
     @State private var name: String = ""
     @State private var role: String = ""
     @State private var tone: String = ""
+    @State private var instructions: String = ""
+    @State private var memory: String = ""
     @State private var engine: EngineKind = .acp
     @State private var model: String = ""
     @State private var keywords: String = ""
@@ -30,6 +32,8 @@ struct BotInspectorView: View {
         let name: String
         let role: String
         let tone: String
+        let instructions: String
+        let memory: String
         let engine: EngineKind
         let model: String
         let keywords: String
@@ -44,6 +48,8 @@ struct BotInspectorView: View {
             name: e.name,
             role: e.role,
             tone: e.tone,
+            instructions: e.instructions,
+            memory: e.memory,
             engine: e.engine,
             model: e.model,
             keywords: e.keywords,
@@ -213,6 +219,20 @@ struct BotInspectorView: View {
                     .padding(4)
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.14)))
             }
+            labeledField(store.t(.fieldInstructions)) {
+                TextEditor(text: $instructions)
+                    .font(.system(size: 12))
+                    .frame(height: 92)
+                    .padding(4)
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.14)))
+            }
+            labeledField(store.t(.fieldMemory)) {
+                TextEditor(text: $memory)
+                    .font(.system(size: 12))
+                    .frame(height: 74)
+                    .padding(4)
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.14)))
+            }
 
             if entity.kind != .chief {
                 labeledField(store.t(.fieldEngine)) {
@@ -282,6 +302,45 @@ struct BotInspectorView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(isSaving)
+
+            if !liveEntity.pausedRoutines.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(store.t(.inspectorPausedRoutines))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text(store.t(.inspectorPausedRoutinesHint))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                    ForEach(liveEntity.pausedRoutines) { routine in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text(routine.title.isEmpty ? "Routine" : routine.title)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(routine.schedule.isEmpty ? store.t(.inspectorPausedBadge) : routine.schedule)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.primary.opacity(0.07))
+                                    .clipShape(Capsule())
+                            }
+                            if !routine.description.isEmpty {
+                                Text(routine.description)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(8)
+                        .background(Color.primary.opacity(0.04))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.09)))
+                    }
+                }
+            }
 
             Divider()
 
@@ -368,6 +427,8 @@ struct BotInspectorView: View {
         name = e.name
         role = e.role
         tone = e.tone
+        instructions = e.instructions
+        memory = e.memory
         engine = e.kind == .chief ? .acp : e.engine
         model = e.model
         keywords = e.keywords
@@ -384,6 +445,8 @@ struct BotInspectorView: View {
                 name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                 role: role.trimmingCharacters(in: .whitespacesAndNewlines),
                 tone: tone.trimmingCharacters(in: .whitespacesAndNewlines),
+                instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines),
+                memory: memory.trimmingCharacters(in: .whitespacesAndNewlines),
                 engine: entity.kind == .chief ? .acp : engine,
                 model: model.trimmingCharacters(in: .whitespacesAndNewlines),
                 keywords: keywords.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -509,7 +572,7 @@ struct BotInspectorView: View {
 }
 
 /// AppKit-backed checkbox for reliable mouse hit-testing inside macOS `.inspector` ScrollViews.
-private struct NativeCheckboxToggle: NSViewRepresentable {
+struct NativeCheckboxToggle: NSViewRepresentable {
     let title: String
     @Binding var isOn: Bool
 

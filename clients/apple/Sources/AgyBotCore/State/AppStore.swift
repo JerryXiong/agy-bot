@@ -1547,6 +1547,48 @@ public final class AppStore {
         }
     }
 
+    public func fetchGrokImportPrompt(lang: String) async throws -> GrokImportPromptResponse {
+        guard let apiClient else {
+            throw APIError.httpError(status: 503, code: "offline", message: t(.grokImportOfflineHint))
+        }
+        return try await apiClient.fetchGrokImportPrompt(lang: lang)
+    }
+
+    public func previewGrokImport(rawText: String, filename: String? = nil) async throws -> GrokImportPreviewResponse {
+        guard let apiClient else {
+            throw APIError.httpError(status: 503, code: "offline", message: t(.grokImportOfflineHint))
+        }
+        return try await apiClient.previewGrokImport(
+            rawText: rawText,
+            filename: filename,
+            lang: language.resolvedCode
+        )
+    }
+
+    public func commitGrokImport(items: [GrokImportItem]) async throws -> GrokImportCommitResponse {
+        guard let apiClient else {
+            throw APIError.httpError(status: 503, code: "offline", message: t(.grokImportOfflineHint))
+        }
+        let res = try await apiClient.commitGrokImport(items: items)
+        for entity in res.created + res.updated {
+            upsertEntityInMemory(entity)
+            try? await cacheStore?.upsertEntity(entity)
+        }
+        if let first = res.created.first ?? res.updated.first {
+            selectThread(first.id)
+        }
+        showToast(
+            t(
+                .grokImportSuccessToast,
+                vars: [
+                    "created": "\(res.created.count)",
+                    "updated": "\(res.updated.count)",
+                ]
+            )
+        )
+        return res
+    }
+
     @discardableResult
     public func uploadBotAvatar(id: String, dataUrl: String) async -> Bool {
         guard let apiClient else { return false }

@@ -11,6 +11,33 @@ public enum EngineKind: String, Codable, Sendable, Equatable {
     case local
 }
 
+public struct PausedRoutineNote: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String { "\(title)|\(schedule)|\(description)" }
+    public var title: String
+    public var schedule: String
+    public var description: String
+    public var status: String
+
+    public init(title: String, schedule: String = "", description: String = "", status: String = "paused") {
+        self.title = title
+        self.schedule = schedule
+        self.description = description
+        self.status = status
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case title, schedule, description, status
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        schedule = (try? c.decode(String.self, forKey: .schedule)) ?? ""
+        description = (try? c.decode(String.self, forKey: .description)) ?? ""
+        status = (try? c.decode(String.self, forKey: .status)) ?? "paused"
+    }
+}
+
 public struct Entity: Codable, Sendable, Equatable, Identifiable, Hashable {
     public let id: String
     public var kind: EntityKind
@@ -30,6 +57,9 @@ public struct Entity: Codable, Sendable, Equatable, Identifiable, Hashable {
     public var engine: EngineKind
     public var model: String
     public var tone: String
+    public var instructions: String
+    public var memory: String
+    public var pausedRoutines: [PausedRoutineNote]
     public var sandbox: Bool
     public var skills: [String]
     public var keywords: String
@@ -59,6 +89,9 @@ public struct Entity: Codable, Sendable, Equatable, Identifiable, Hashable {
         engine: EngineKind = .acp,
         model: String = "gemini-4-hydrogen-medium",
         tone: String = "",
+        instructions: String = "",
+        memory: String = "",
+        pausedRoutines: [PausedRoutineNote] = [],
         sandbox: Bool = true,
         skills: [String] = [],
         keywords: String = "",
@@ -87,6 +120,9 @@ public struct Entity: Codable, Sendable, Equatable, Identifiable, Hashable {
         self.engine = engine
         self.model = model
         self.tone = tone
+        self.instructions = instructions
+        self.memory = memory
+        self.pausedRoutines = pausedRoutines
         self.sandbox = sandbox
         self.skills = skills
         self.keywords = keywords
@@ -101,7 +137,8 @@ public struct Entity: Codable, Sendable, Equatable, Identifiable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id, kind, name, short, role, subtitle, color, bg1, bg2, avatarUrl
         case pinned, unread, lastTime, lastPreview, lastMessageAt, engine, model
-        case tone, sandbox, skills, keywords, members, agyConversationId
+        case tone, instructions, memory, pausedRoutines
+        case sandbox, skills, keywords, members, agyConversationId
         case clearedSeq, custom, createdAt, contextUsage
     }
 
@@ -127,6 +164,9 @@ public struct Entity: Codable, Sendable, Equatable, Identifiable, Hashable {
         engine = engineRaw == "local" ? .local : .acp
         model = (try? c.decode(String.self, forKey: .model)) ?? ""
         tone = (try? c.decode(String.self, forKey: .tone)) ?? ""
+        instructions = (try? c.decode(String.self, forKey: .instructions)) ?? ""
+        memory = (try? c.decode(String.self, forKey: .memory)) ?? ""
+        pausedRoutines = (try? c.decode([PausedRoutineNote].self, forKey: .pausedRoutines)) ?? []
         sandbox = Self.decodeFlexibleBool(c, forKey: .sandbox, default: true)
         skills = (try? c.decode([String].self, forKey: .skills)) ?? []
         keywords = (try? c.decode(String.self, forKey: .keywords)) ?? ""

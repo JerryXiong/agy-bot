@@ -611,9 +611,63 @@ final class AgyBotCoreTests: XCTestCase {
         // Bot create / update / delete lifecycle
         let created = try await authedClient.createBot(BotCreateRequest(name: "SwiftQA", role: "QA Specialist"))
         let botId = try XCTUnwrap(created.resolvedEntity?.id)
-        let updated = try await authedClient.updateBot(id: botId, patch: BotUpdatePatch(role: "Lead QA"))
+        let updated = try await authedClient.updateBot(
+            id: botId,
+            patch: BotUpdatePatch(
+                role: "Lead QA",
+                instructions: "Verify invariants thoroughly.",
+                memory: "Uses Swift 6 strict concurrency."
+            )
+        )
         XCTAssertEqual(updated.resolvedEntity?.role, "Lead QA")
+        XCTAssertEqual(updated.resolvedEntity?.instructions, "Verify invariants thoroughly.")
+        XCTAssertEqual(updated.resolvedEntity?.memory, "Uses Swift 6 strict concurrency.")
         try await authedClient.deleteBot(id: botId)
+
+        // Grok Bot guided import E2E (prompt -> preview -> commit -> conflict overwrite)
+        let grokPrompt = try await authedClient.fetchGrokImportPrompt(lang: "zh")
+        XCTAssertTrue(grokPrompt.prompt.contains("Agy Bot"))
+        let grokRaw = """
+        {
+          "format": "grok-bot-export",
+          "version": 1,
+          "bots": [
+            {
+              "name": "SwiftNova",
+              "title": "",
+              "instructions": "Profile description: Swift E2E teammate. Token: sk-1234567890abcdefghij",
+              "memories": ["Prefers crisp answers"],
+              "user_facts": ["Runs macOS 15"],
+              "skills": [{ "name": "swift-review", "description": "Code review", "instructions": "Check Sendable." }],
+              "routines": [{ "title": "Daily Check", "schedule": "09:00", "description": "Verify builds" }]
+            }
+          ]
+        }
+        """
+        let previewRes = try await authedClient.previewGrokImport(rawText: grokRaw, filename: "grok-bot-export.json", lang: "zh")
+        XCTAssertEqual(previewRes.format, "grok-bot-export")
+        XCTAssertEqual(previewRes.totalRedactions, 1)
+        XCTAssertEqual(previewRes.items.count, 1)
+        XCTAssertEqual(previewRes.items[0].name, "SwiftNova")
+        XCTAssertTrue(previewRes.items[0].sandbox)
+        XCTAssertTrue(previewRes.items[0].memory.contains("Prefers crisp answers"))
+        XCTAssertTrue(previewRes.items[0].memory.contains("Runs macOS 15"))
+
+        let commitRes = try await authedClient.commitGrokImport(items: previewRes.items)
+        XCTAssertEqual(commitRes.created.count, 1)
+        let importedId = commitRes.created[0].id
+        XCTAssertEqual(commitRes.created[0].pausedRoutines.count, 1)
+        XCTAssertFalse(commitRes.created[0].instructions.contains("sk-1234567890abcdefghij"))
+
+        var previewAgain = try await authedClient.previewGrokImport(rawText: grokRaw, filename: "grok-bot-export.json", lang: "zh")
+        XCTAssertTrue(previewAgain.items[0].conflict.exists)
+        XCTAssertEqual(previewAgain.items[0].conflict.existingId, importedId)
+        previewAgain.items[0].conflictAction = "overwrite"
+        let overwriteRes = try await authedClient.commitGrokImport(items: previewAgain.items)
+        XCTAssertEqual(overwriteRes.created.count, 0)
+        XCTAssertEqual(overwriteRes.updated.count, 1)
+        XCTAssertEqual(overwriteRes.updated[0].id, importedId)
+        try await authedClient.deleteBot(id: importedId)
 
         // Revoke paired device via host API
         try await hostClient.revokePairedDevice(id: exchanged.device.id)
@@ -915,5 +969,81 @@ final class AgyBotCoreTests: XCTestCase {
         }
         XCTAssertEqual(AcpModelCatalog.displayLabel(for: "gemini-helium-high"), "Gemini Helium (High)")
         XCTAssertEqual(AcpModelCatalog.displayLabel(for: "gemini-helium-xhigh"), "Gemini Helium (XHigh)")
+    }
+
+    func testEntityDecodesPersonaInstructionsMemoryAndPausedRoutines() throws {
+        let json = """
+        {
+          "id": "custom_grok_1",
+          "kind": "bot",
+          "name": "Grok Analyst",
+          "role": "Research",
+          "tone": "Concise",
+          "instructions": "Verify every claim with sources.",
+          "memory": "User runs Mac Studio M3 Ultra.",
+          "pausedRoutines": [
+            { "title": "Daily Brief", "schedule": "09:00", "description": "Summarize news", "status": "paused" }
+          ],
+          "sandbox": 1,
+          "engine": "acp",
+          "model": "gemini-4-hydrogen-medium"
+        }
+        """
+        let decoded = try JSONDecoder().decode(Entity.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.instructions, "Verify every claim with sources.")
+        XCTAssertEqual(decoded.memory, "User runs Mac Studio M3 Ultra.")
+        XCTAssertEqual(decoded.pausedRoutines.count, 1)
+        XCTAssertEqual(decoded.pausedRoutines[0].title, "Daily Brief")
+        XCTAssertEqual(decoded.pausedRoutines[0].status, "paused")
+
+        // Backward compatibility: legacy payload without new fields decodes with safe defaults
+        let legacyJson = """
+        { "id": "legacy_1", "kind": "bot", "name": "Legacy Bot" }
+        """
+        let legacy = try JSONDecoder().decode(Entity.self, from: Data(legacyJson.utf8))
+        XCTAssertEqual(legacy.instructions, "")
+        XCTAssertEqual(legacy.memory, "")
+        XCTAssertTrue(legacy.pausedRoutines.isEmpty)
+    }
+
+    func testGrokImportPreviewResponseDecoding() throws {
+        let json = """
+        {
+          "ok": true,
+          "format": "json",
+          "warnings": ["Redacted 1 secret"],
+          "totalRedactions": 1,
+          "totalPausedRoutines": 1,
+          "items": [
+            {
+              "tempId": "grok_1",
+              "selected": true,
+              "name": "Alpha",
+              "role": "Analyst",
+              "tone": "Direct",
+              "instructions": "Check sources [REDACTED]",
+              "memory": "Prefers bullets",
+              "skills": ["research"],
+              "keywords": "alpha, research",
+              "pausedRoutines": [{ "title": "Weekly", "schedule": "Mon", "description": "Sync", "status": "paused" }],
+              "engine": "acp",
+              "model": "gemini-4-hydrogen-medium",
+              "sandbox": true,
+              "redactedCount": 1,
+              "redactedLabels": ["api_token_prefix"],
+              "conflict": { "exists": true, "existingId": "custom_1", "existingName": "Alpha", "canOverwrite": true, "isChiefName": false, "suggestedName": "Alpha (Imported)" },
+              "conflictAction": "create_copy"
+            }
+          ]
+        }
+        """
+        let preview = try JSONDecoder().decode(GrokImportPreviewResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(preview.format, "json")
+        XCTAssertEqual(preview.totalRedactions, 1)
+        XCTAssertEqual(preview.items.count, 1)
+        XCTAssertEqual(preview.items[0].name, "Alpha")
+        XCTAssertTrue(preview.items[0].conflict.exists)
+        XCTAssertTrue(preview.items[0].conflict.canOverwrite)
+        XCTAssertEqual(preview.items[0].pausedRoutines.count, 1)
     }
 }
