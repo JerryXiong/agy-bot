@@ -53,12 +53,17 @@ android {
     }
 
     signingConfigs {
-        if (keystorePropsFile.exists() && keystoreProps.getProperty("storeFile") != null) {
+        val rawStoreFile = keystoreProps.getProperty("storeFile") ?: keystoreProps.getProperty("KEYSTORE_FILE")
+        if (keystorePropsFile.exists() && !rawStoreFile.isNullOrBlank()) {
+            val resolvedStore = rootProject.file(rawStoreFile.trim())
+            require(resolvedStore.exists()) {
+                "Configured release keystore not found at: ${resolvedStore.absolutePath}"
+            }
             create("release") {
-                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
-                storePassword = keystoreProps.getProperty("storePassword")
-                keyAlias = keystoreProps.getProperty("keyAlias")
-                keyPassword = keystoreProps.getProperty("keyPassword")
+                storeFile = resolvedStore
+                storePassword = (keystoreProps.getProperty("storePassword") ?: keystoreProps.getProperty("KEYSTORE_PASSWORD"))?.trim()
+                keyAlias = (keystoreProps.getProperty("keyAlias") ?: keystoreProps.getProperty("KEY_ALIAS"))?.trim()
+                keyPassword = (keystoreProps.getProperty("keyPassword") ?: keystoreProps.getProperty("KEY_PASSWORD"))?.trim()
             }
         }
     }
