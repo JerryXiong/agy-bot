@@ -31,6 +31,14 @@
       },
       "versions": [
         {
+          "version": "0.4.1",
+          "date": "2026-12-26",
+          "localizedDescription": "v0.4.1: adds Local / OpenAI-compatible Active Tools UI visibility, extended bot persona/memory/paused-routines fields for Grok Bot imports, and protocol parity with the new v0.4.1 macOS & Android releases.",
+          "downloadURL": "https://github.com/JerryXiong/agy-bot/releases/download/v0.4.1/AgyBot-iOS-v0.4.1-unsigned.ipa",
+          "size": 2879132,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "0.4.0",
           "date": "2026-12-20",
           "localizedDescription": "v0.4.0 initial native iPhone release: Grok-inspired drawer UI, 2-second QR pairing over Tailscale HTTPS, remote tool permission approvals, streaming Markdown + code copy, local day dividers, image lightbox, Apple Speech dictation, and quick model switcher (including Gemini Helium).",
