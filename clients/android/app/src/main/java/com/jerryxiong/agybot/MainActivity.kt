@@ -93,8 +93,26 @@ private fun AgyBotRoot(activity: ComponentActivity, store: AgyBotStore) {
     var showQuickSwitcher by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
 
+    // Dismiss soft keyboard whether drawer opens via tap or edge swipe
+    LaunchedEffect(drawerState.targetValue) {
+        if (drawerState.targetValue == DrawerValue.Open) {
+            keyboardController?.hide()
+        }
+    }
+
+    // Close modal sheets cleanly if user removes the last host profile (falls back to onboarding PairingScreen)
+    LaunchedEffect(uiState.profiles.isEmpty()) {
+        if (uiState.profiles.isEmpty()) {
+            showSettingsSheet = false
+            showQuickSwitcher = false
+            showPairingSheet = false
+        }
+    }
+
     LaunchedEffect(uiState.incomingPairingUri, uiState.profiles.isEmpty()) {
         if (!uiState.incomingPairingUri.isNullOrBlank() && uiState.profiles.isNotEmpty()) {
+            showSettingsSheet = false
+            showQuickSwitcher = false
             showPairingSheet = true
         }
     }
@@ -185,13 +203,19 @@ private fun AgyBotRoot(activity: ComponentActivity, store: AgyBotStore) {
                                 onDeleteSession = { botId, sessId ->
                                     store.deleteSession(botId, sessId)
                                 },
-                                onOpenSettings = {
+                                onSwitchProfile = { profileId ->
+                                    store.switchProfile(profileId)
                                     scope.launch { drawerState.close() }
-                                    showSettingsSheet = true
                                 },
-                                onOpenPairing = {
-                                    scope.launch { drawerState.close() }
-                                    showPairingSheet = true
+                                onReconnect = {
+                                    store.reconnectNow()
+                                },
+                                onOpenSettings = {
+                                    keyboardController?.hide()
+                                    scope.launch {
+                                        drawerState.close()
+                                        showSettingsSheet = true
+                                    }
                                 },
                             )
                         },
@@ -213,25 +237,34 @@ private fun AgyBotRoot(activity: ComponentActivity, store: AgyBotStore) {
                 }
 
                 if (showPairingSheet) {
+                    val pairingSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                     ModalBottomSheet(
                         onDismissRequest = {
                             showPairingSheet = false
                             store.clearIncomingPairingUri()
                         },
-                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                        sheetState = pairingSheetState,
                         containerColor = colors.canvasBackground,
                     ) {
                         CompositionLocalProvider(
                             LocalConfiguration provides localizedConfig,
                             LocalContext provides localizedContext,
+                            LocalActivityResultRegistryOwner provides activity,
+                            LocalOnBackPressedDispatcherOwner provides activity,
                         ) {
                             PairingScreen(
                                 uiState = uiState,
                                 store = store,
                                 canDismiss = true,
                                 onDismiss = {
-                                    showPairingSheet = false
-                                    store.clearIncomingPairingUri()
+                                    scope.launch {
+                                        try {
+                                            pairingSheetState.hide()
+                                        } finally {
+                                            showPairingSheet = false
+                                            store.clearIncomingPairingUri()
+                                        }
+                                    }
                                 },
                             )
                         }
@@ -247,6 +280,8 @@ private fun AgyBotRoot(activity: ComponentActivity, store: AgyBotStore) {
                         CompositionLocalProvider(
                             LocalConfiguration provides localizedConfig,
                             LocalContext provides localizedContext,
+                            LocalActivityResultRegistryOwner provides activity,
+                            LocalOnBackPressedDispatcherOwner provides activity,
                         ) {
                             QuickModelSheetContent(
                                 uiState = uiState,
@@ -260,20 +295,42 @@ private fun AgyBotRoot(activity: ComponentActivity, store: AgyBotStore) {
                 }
 
                 if (showSettingsSheet) {
+                    val settingsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                     ModalBottomSheet(
                         onDismissRequest = { showSettingsSheet = false },
-                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                        sheetState = settingsSheetState,
                         containerColor = colors.canvasBackground,
                     ) {
                         CompositionLocalProvider(
                             LocalConfiguration provides localizedConfig,
                             LocalContext provides localizedContext,
+                            LocalActivityResultRegistryOwner provides activity,
+                            LocalOnBackPressedDispatcherOwner provides activity,
                         ) {
                             SettingsSheetContent(
                                 uiState = uiState,
                                 store = store,
-                                onOpenPairing = { showPairingSheet = true },
-                                onDismiss = { showSettingsSheet = false },
+                                onOpenPairing = {
+                                    scope.launch {
+                                        try {
+                                            settingsSheetState.hide()
+                                        } finally {
+                                            showSettingsSheet = false
+                                        }
+                                        // Allow Settings Dialog window to detach cleanly before presenting PairingSheet
+                                        delay(80)
+                                        showPairingSheet = true
+                                    }
+                                },
+                                onDismiss = {
+                                    scope.launch {
+                                        try {
+                                            settingsSheetState.hide()
+                                        } finally {
+                                            showSettingsSheet = false
+                                        }
+                                    }
+                                },
                             )
                         }
                     }

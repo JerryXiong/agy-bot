@@ -4,24 +4,29 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -40,6 +46,7 @@ import com.jerryxiong.agybot.data.api.AppAppearance
 import com.jerryxiong.agybot.data.api.AppLanguage
 import com.jerryxiong.agybot.state.AgyBotStore
 import com.jerryxiong.agybot.state.AgyBotUiState
+import com.jerryxiong.agybot.state.ConnectionStatus
 import com.jerryxiong.agybot.ui.theme.AgyTheme
 
 @Composable
@@ -50,11 +57,25 @@ fun SettingsSheetContent(
     onDismiss: () -> Unit,
 ) {
     val colors = AgyTheme.colors
+    val statusColor = when (uiState.connectionStatus) {
+        ConnectionStatus.LIVE -> colors.success
+        ConnectionStatus.CONNECTING, ConnectionStatus.RECONNECTING -> colors.warning
+        ConnectionStatus.AUTH_REQUIRED -> colors.danger
+        ConnectionStatus.OFFLINE -> colors.textSecondary
+    }
+    val statusLabel = when (uiState.connectionStatus) {
+        ConnectionStatus.LIVE -> stringResource(R.string.status_live)
+        ConnectionStatus.CONNECTING -> stringResource(R.string.status_connecting)
+        ConnectionStatus.RECONNECTING -> stringResource(R.string.status_reconnecting)
+        ConnectionStatus.AUTH_REQUIRED -> stringResource(R.string.status_auth_required)
+        ConnectionStatus.OFFLINE -> stringResource(R.string.status_offline)
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
             .padding(horizontal = 18.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -64,6 +85,170 @@ fun SettingsSheetContent(
             fontSize = 19.sp,
             fontWeight = FontWeight.Bold,
         )
+
+        // Connected Hosts & QR Pairing
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.servers_section),
+                    color = colors.subtleText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                IconButton(onClick = { store.reconnectNow() }, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.reconnect_now),
+                        tint = colors.accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            if (uiState.profiles.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.elevatedSurface)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(12.dp)),
+                ) {
+                    uiState.profiles.forEachIndexed { idx, profile ->
+                        val active = profile.id == uiState.activeProfile?.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    store.switchProfile(profile.id)
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = profile.name,
+                                        color = colors.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (active) {
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(statusColor),
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = statusLabel,
+                                            color = statusColor,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = profile.baseUrl,
+                                    color = colors.textSecondary,
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (active) {
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { store.removeProfile(profile.id) },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = stringResource(R.string.delete),
+                                    tint = colors.subtleText,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        if (idx < uiState.profiles.lastIndex) {
+                            HorizontalDivider(color = colors.hairline)
+                        }
+                    }
+                }
+            }
+
+            // Prominent Scan QR / Pair Remote Host action card
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.accent.copy(alpha = 0.12f))
+                    .border(1.dp, colors.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenPairing)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.accent.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.QrCodeScanner,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.settings_scan_qr_pair),
+                        color = colors.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.settings_scan_qr_pair_desc),
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Icon(
+                    Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
 
         // Appearance
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -81,6 +266,7 @@ fun SettingsSheetContent(
                         color = if (selected) colors.accent else colors.textPrimary,
                         fontSize = 13.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        textAlign = TextAlign.Center,
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
@@ -113,6 +299,7 @@ fun SettingsSheetContent(
                         color = if (selected) colors.accent else colors.textPrimary,
                         fontSize = 13.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        textAlign = TextAlign.Center,
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
@@ -148,65 +335,6 @@ fun SettingsSheetContent(
                 checked = uiState.backgroundGuardEnabled,
                 onCheckedChange = { store.setBackgroundGuardEnabled(it) },
             )
-        }
-
-        // Connected Hosts
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(stringResource(R.string.servers_section), color = colors.subtleText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                IconButton(onClick = { store.reconnectNow() }, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.reconnect_now), tint = colors.accent, modifier = Modifier.size(18.dp))
-                }
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.elevatedSurface)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(12.dp)),
-            ) {
-                uiState.profiles.forEachIndexed { idx, profile ->
-                    val active = profile.id == uiState.activeProfile?.id
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                store.switchProfile(profile.id)
-                                onDismiss()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(profile.name, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(profile.baseUrl, color = colors.textSecondary, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        if (active) {
-                            Icon(Icons.Rounded.Check, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = { store.removeProfile(profile.id) }, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = stringResource(R.string.delete), tint = colors.subtleText, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                    if (idx < uiState.profiles.lastIndex) {
-                        HorizontalDivider(color = colors.hairline)
-                    }
-                }
-            }
-            OutlinedButton(
-                onClick = {
-                    onDismiss()
-                    onOpenPairing()
-                },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                Text(stringResource(R.string.pair_another_mac))
-            }
         }
 
         // App & Host Info

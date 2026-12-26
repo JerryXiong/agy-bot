@@ -101,4 +101,11 @@
     <string name="notif_running_body">点击返回 Agy Bot 查看实时进度。</string>
     <string name="notif_approval_title">需要确认工具权限</string>
     <string name="notif_approval_body">%1$s 正在等待你的远程审批。</string>
+
+    <!-- Drawer & Settings Pairing -->
+    <string name="remote_host_label">远程主机</string>
+    <string name="switch_host">切换远程主机</string>
+    <string name="manage_hosts_settings">主机与应用设置</string>
+    <string name="settings_scan_qr_pair">扫码配对 / 添加远程主机</string>
+    <string name="settings_scan_qr_pair_desc">扫描 Mac 端配对二维码，或手动输入 Tailscale 地址</string>
 </resources>

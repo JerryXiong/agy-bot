@@ -101,4 +101,11 @@
     <string name="notif_running_body">Tap to return to Agy Bot and view live progress.</string>
     <string name="notif_approval_title">Tool approval needed</string>
     <string name="notif_approval_body">%1$s is waiting for your confirmation.</string>
+
+    <!-- Drawer & Settings Pairing -->
+    <string name="remote_host_label">Remote Host</string>
+    <string name="switch_host">Switch Remote Host</string>
+    <string name="manage_hosts_settings">Host &amp; App Settings</string>
+    <string name="settings_scan_qr_pair">Scan QR / Pair Remote Host</string>
+    <string name="settings_scan_qr_pair_desc">Scan the pairing QR code from Mac or enter Tailscale URL manually</string>
 </resources>
