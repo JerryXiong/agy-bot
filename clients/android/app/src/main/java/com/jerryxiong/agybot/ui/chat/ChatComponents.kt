@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -111,6 +112,7 @@ fun LiveRunBubbleCard(
     run: ActiveRunInfo,
     botEntity: Entity?,
     apiClient: AgyBotApiClient?,
+    onStop: () -> Unit,
     onCopied: () -> Unit,
 ) {
     val colors = AgyTheme.colors
@@ -195,6 +197,22 @@ fun LiveRunBubbleCard(
                     color = colors.subtleText,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
+                )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(colors.danger.copy(alpha = 0.12f))
+                    .clickable(onClick = onStop),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Stop,
+                    contentDescription = stringResource(R.string.stop),
+                    tint = colors.danger,
+                    modifier = Modifier.size(13.dp),
                 )
             }
         }

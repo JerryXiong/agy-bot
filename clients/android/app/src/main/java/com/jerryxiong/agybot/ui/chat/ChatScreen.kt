@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.EditNote
-import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.CircularProgressIndicator
@@ -137,11 +136,12 @@ fun ChatScreen(
             .statusBarsPadding()
             .imePadding(),
     ) {
-        // Minimalist Grok-style Top Bar
+        // Minimalist Grok-style Top Bar (fixed 64.dp height to align with Drawer header divider)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .height(64.dp)
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onOpenDrawer) {
@@ -164,7 +164,7 @@ fun ChatScreen(
                             onOpenQuickSwitcher()
                         }
                     }
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
@@ -230,20 +230,6 @@ fun ChatScreen(
                         modifier = Modifier.size(20.dp),
                     )
                 }
-            } else if (entity != null && entity.isGroup) {
-                IconButton(
-                    onClick = {
-                        keyboardController?.hide()
-                        showGroupMembersSheet = true
-                    },
-                ) {
-                    Icon(
-                        Icons.Rounded.Groups,
-                        contentDescription = stringResource(R.string.group_info_cd),
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(21.dp),
-                    )
-                }
             } else {
                 Spacer(modifier = Modifier.size(48.dp))
             }
@@ -305,6 +291,7 @@ fun ChatScreen(
                             run = run,
                             botEntity = runBot,
                             apiClient = apiClient,
+                            onStop = { store.cancelActiveRun(run.runId) },
                             onCopied = { store.showToast("Copied") },
                         )
                     }

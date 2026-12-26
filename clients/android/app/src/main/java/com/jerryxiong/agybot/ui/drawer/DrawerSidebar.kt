@@ -24,9 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -137,7 +135,7 @@ fun DrawerSidebar(
 
         HorizontalDivider(color = colors.hairline)
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         // Search input
         OutlinedTextField(
@@ -161,7 +159,7 @@ fun DrawerSidebar(
                 .padding(horizontal = 12.dp),
         )
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
 
         LazyColumn(
             modifier = Modifier
@@ -280,13 +278,6 @@ private fun DrawerHostFooter(
         ConnectionStatus.AUTH_REQUIRED -> colors.danger
         ConnectionStatus.OFFLINE -> colors.textSecondary
     }
-    val statusLabel = when (uiState.connectionStatus) {
-        ConnectionStatus.LIVE -> stringResource(R.string.status_live)
-        ConnectionStatus.CONNECTING -> stringResource(R.string.status_connecting)
-        ConnectionStatus.RECONNECTING -> stringResource(R.string.status_reconnecting)
-        ConnectionStatus.AUTH_REQUIRED -> stringResource(R.string.status_auth_required)
-        ConnectionStatus.OFFLINE -> stringResource(R.string.status_offline)
-    }
     val hasMultipleHosts = uiState.profiles.size > 1
 
     Row(
@@ -300,7 +291,7 @@ private fun DrawerHostFooter(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 46.dp)
+                    .height(42.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(colors.floatingControlBg)
                     .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
@@ -311,58 +302,34 @@ private fun DrawerHostFooter(
                             onOpenSettings()
                         }
                     }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(8.dp)
                         .clip(CircleShape)
-                        .background(statusColor.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
+                        .background(statusColor),
+                )
+                Spacer(modifier = Modifier.width(9.dp))
+                Text(
+                    text = uiState.activeProfile?.name ?: stringResource(R.string.remote_host_label),
+                    color = colors.textPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (hasMultipleHosts) {
+                    Spacer(modifier = Modifier.width(4.dp))
                     Icon(
-                        Icons.Rounded.Dns,
-                        contentDescription = stringResource(R.string.remote_host_label),
-                        tint = statusColor,
+                        imageVector = Icons.Rounded.UnfoldMore,
+                        contentDescription = stringResource(R.string.switch_host),
+                        tint = colors.subtleText,
                         modifier = Modifier.size(16.dp),
                     )
                 }
-                Spacer(modifier = Modifier.width(9.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = uiState.activeProfile?.name ?: stringResource(R.string.remote_host_label),
-                        color = colors.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(modifier = Modifier.height(1.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.5.dp)
-                                .clip(CircleShape)
-                                .background(statusColor),
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = statusLabel,
-                            color = colors.textSecondary,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                Icon(
-                    imageVector = if (hasMultipleHosts) Icons.Rounded.UnfoldMore else Icons.Rounded.ChevronRight,
-                    contentDescription = if (hasMultipleHosts) stringResource(R.string.switch_host) else stringResource(R.string.settings_title),
-                    tint = colors.subtleText,
-                    modifier = Modifier.size(16.dp),
-                )
             }
 
             DropdownMenu(
@@ -448,7 +415,7 @@ private fun DrawerHostFooter(
         IconButton(
             onClick = onOpenSettings,
             modifier = Modifier
-                .size(46.dp)
+                .size(42.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(colors.floatingControlBg)
                 .border(1.dp, colors.hairline, RoundedCornerShape(12.dp)),
@@ -457,7 +424,7 @@ private fun DrawerHostFooter(
                 Icons.Rounded.Settings,
                 contentDescription = stringResource(R.string.settings_title),
                 tint = colors.textSecondary,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(19.dp),
             )
         }
     }
@@ -472,7 +439,7 @@ private fun SectionHeader(title: String) {
         fontSize = 11.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.6.sp,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 2.dp),
     )
 }
 
@@ -491,19 +458,19 @@ private fun RosterRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .padding(horizontal = 8.dp, vertical = 1.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
-            EntityAvatar(entity = entity, apiClient = apiClient, size = 38.dp)
+            EntityAvatar(entity = entity, apiClient = apiClient, size = 34.dp)
             if (isRunning) {
                 Box(
                     modifier = Modifier
-                        .size(10.dp)
+                        .size(9.dp)
                         .align(Alignment.BottomEnd)
                         .clip(CircleShape)
                         .background(colors.accent)
@@ -536,7 +503,7 @@ private fun RosterRow(
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(1.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = entity.lastPreview.ifBlank { entity.role.ifBlank { entity.subtitle } },
@@ -550,7 +517,7 @@ private fun RosterRow(
                     Spacer(modifier = Modifier.width(6.dp))
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
+                            .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
                             .clip(CircleShape)
                             .background(colors.accent)
                             .padding(horizontal = 5.dp),
@@ -559,7 +526,7 @@ private fun RosterRow(
                         Text(
                             text = if (entity.unread > 99) "99+" else entity.unread.toString(),
                             color = Color.White,
-                            fontSize = 10.5.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                         )
                     }

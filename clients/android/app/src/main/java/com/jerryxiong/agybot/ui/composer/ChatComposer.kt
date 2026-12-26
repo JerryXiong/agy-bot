@@ -192,6 +192,7 @@ fun ChatComposer(
 
     val primaryRun = activeRuns.firstOrNull()
     val hasContent = draftText.isNotBlank() || pendingAttachments.isNotEmpty()
+    val showStopInComposer = !hasContent && primaryRun != null
 
     Column(
         modifier = Modifier
@@ -200,45 +201,6 @@ fun ChatComposer(
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        // Active run live bar
-        if (primaryRun != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 6.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colors.elevatedSurface)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    strokeWidth = 2.dp,
-                    color = colors.accent,
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "${primaryRun.botName.ifBlank { entity?.name.orEmpty() }} · ${primaryRun.toolName ?: primaryRun.status}",
-                    color = colors.textSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = stringResource(R.string.stop),
-                    color = colors.danger,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable { onStopRun(primaryRun.runId) }
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                )
-            }
-        }
-
         // Group @mention quick strip when typing '@'
         if (entity?.isGroup == true && draftText.endsWith("@") && mentionCandidates.isNotEmpty()) {
             Row(
@@ -420,23 +382,31 @@ fun ChatComposer(
 
             Spacer(modifier = Modifier.width(2.dp))
 
-            val sendBg = if (hasContent) colors.accent else colors.elevatedSurface
-            val sendIconTint = if (hasContent) Color.White else colors.subtleText
+            val actionBg = when {
+                showStopInComposer -> colors.danger
+                hasContent -> colors.accent
+                else -> colors.elevatedSurface
+            }
+            val actionIconTint = if (showStopInComposer || hasContent) Color.White else colors.subtleText
             Box(
                 modifier = Modifier
                     .padding(bottom = 2.dp, end = 2.dp)
                     .size(34.dp)
                     .clip(CircleShape)
-                    .background(sendBg)
-                    .clickable(enabled = hasContent) {
-                        onSend(if (primaryRun != null) "interrupt" else "queue")
+                    .background(actionBg)
+                    .clickable(enabled = hasContent || showStopInComposer) {
+                        if (showStopInComposer) {
+                            primaryRun?.let { onStopRun(it.runId) }
+                        } else {
+                            onSend(if (primaryRun != null) "interrupt" else "queue")
+                        }
                     },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.ArrowUpward,
-                    contentDescription = "Send",
-                    tint = sendIconTint,
+                    imageVector = if (showStopInComposer) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
+                    contentDescription = if (showStopInComposer) stringResource(R.string.stop) else "Send",
+                    tint = actionIconTint,
                     modifier = Modifier.size(18.dp),
                 )
             }
