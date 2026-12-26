@@ -25,7 +25,10 @@ function nowHHMM(date = new Date()) {
 }
 
 function previewText(text, maxLen = 72) {
-  const flat = String(text || '').replace(/\s+/g, ' ').trim();
+  const flat = String(text || '')
+    .replace(/\*\*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (flat.length <= maxLen) return flat;
   return `${flat.slice(0, maxLen - 1)}…`;
 }
