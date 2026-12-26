@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Agy Bot</string>
+    <string name="status_live">实时在线</string>
+    <string name="status_connecting">连接中…</string>
+    <string name="status_reconnecting">重连中…</string>
+    <string name="status_offline">离线</string>
+    <string name="status_auth_required">需要配对</string>
+
+    <string name="close">关闭</string>
+    <string name="cancel">取消</string>
+    <string name="save">保存</string>
+    <string name="delete">删除</string>
+    <string name="confirm">确认</string>
+    <string name="copy">复制</string>
+    <string name="copied">已复制</string>
+    <string name="stop">停止</string>
+    <string name="retry">重试</string>
+
+    <string name="search_placeholder">搜索首席、专员或群组…</string>
+    <string name="section_chief">首席执行官</string>
+    <string name="section_specialists">垂直专员</string>
+    <string name="section_groups">群聊频道</string>
+    <string name="section_sessions">会话历史</string>
+    <string name="new_session">新建空白会话</string>
+    <string name="delete_session_confirm">确定从 Mac 宿主机删除这条归档会话吗？</string>
+
+    <string name="no_host_title">连接你的 Mac 宿主机</string>
+    <string name="no_host_subtitle">扫描 Mac 端 Agy Bot 的 Tailscale HTTPS 配对二维码，随时随地轻便对话。</string>
+    <string name="scan_qr_title">扫描 Mac 配对二维码</string>
+    <string name="scan_qr_hint">在 Mac 上打开 Agy Bot → 设置 → 设备配对，将相机对准二维码即可 2 秒完成配对。</string>
+    <string name="scan_qr_camera_denied">需要相机权限才能扫描配对二维码。</string>
+    <string name="manual_connect_toggle">或手动输入地址与配对码</string>
+    <string name="pairing_url_label">宿主机地址</string>
+    <string name="pairing_url_placeholder">https://my-mac.tail1234.ts.net:8790</string>
+    <string name="pairing_code_label">配对码（本机直连可留空）</string>
+    <string name="pairing_code_placeholder">XXXX-XXXX-XXXX</string>
+    <string name="pairing_device_label">设备名称</string>
+    <string name="confirm_pair_btn">确认并配对宿主机</string>
+    <string name="pair_another_mac">配对另一台宿主机</string>
+    <string name="reconnect_now">重新连接</string>
+
+    <string name="empty_greeting">%1$s 随时待命，想聊点什么？</string>
+    <string name="starter_chip_1">帮我总结今天的关键进展</string>
+    <string name="starter_chip_2">排查一下手头这个任务</string>
+    <string name="starter_chip_3">快速列一个行动方案</string>
+    <string name="composer_placeholder">发消息给 %1$s…</string>
+    <string name="jump_to_bottom">回到底部</string>
+    <string name="interrupt_send">打断并发送</string>
+    <string name="load_older">加载更早消息</string>
+
+    <string name="attach_camera">拍照</string>
+    <string name="attach_photos">相册图片</string>
+    <string name="attach_files">选择文件</string>
+    <string name="voice_listening">正在聆听…</string>
+    <string name="voice_tap_to_stop">点击麦克风停止</string>
+    <string name="voice_no_mic">当前设备暂不支持系统语音听写。</string>
+
+    <string name="perm_title">需要确认工具执行权限</string>
+    <string name="perm_allow_once">允许本次</string>
+    <string name="perm_always_allow">始终允许</string>
+    <string name="perm_reject">拒绝</string>
+    <string name="thinking_live">正在思考与调用工具…</string>
+    <string name="thinking_done">思考与工具执行步骤</string>
+    <string name="routing_done">专员协同已完成</string>
+    <string name="routing_running">首席正在协调专员…</string>
+
+    <string name="quick_switch_model">切换模型</string>
+    <string name="read_only_context">上下文窗口（只读）</string>
+    <string name="acp_cloud_models">官方 ACP 云端模型</string>
+    <string name="local_openai_models">OpenAI 兼容本地模型</string>
+    <string name="active_tools_section">本地工具状态</string>
+    <string name="active_tools_sandbox_hint">沙箱已开启：仅启用只读类本地工具。</string>
+    <string name="active_tools_workspace_hint">工作区模式：支持读写与命令工具（高危操作需审批）。</string>
+    <string name="manage_on_mac_hint">新建专员、编辑人设与模型配置请在 Mac 宿主机操作</string>
+    <string name="models_empty_hint">宿主机暂未上报可用模型列表。</string>
+
+    <string name="settings_title">设置</string>
+    <string name="appearance_section">外观主题</string>
+    <string name="appearance_system">跟随系统</string>
+    <string name="appearance_dark">深色</string>
+    <string name="appearance_light">浅色</string>
+    <string name="language_section">界面语言</string>
+    <string name="language_auto">跟随系统</string>
+    <string name="language_en">English</string>
+    <string name="language_zh">简体中文</string>
+    <string name="servers_section">已连接宿主机</string>
+    <string name="app_info_section">客户端与宿主机信息</string>
+    <string name="bg_service_section">后台任务智能保活</string>
+    <string name="bg_service_desc">平时切后台自动断开省电；仅当有 Bot 正在流式执行或等待工具审批时，自动挂起短暂前台通知提醒，结束即销毁。</string>
+
+    <string name="day_today">今天</string>
+    <string name="day_yesterday">昨天</string>
+    <string name="copied_toast">已复制到剪贴板</string>
+
+    <string name="notif_channel_active_run">进行中的 Bot 任务</string>
+    <string name="notif_channel_active_run_desc">当 Bot 在后台流式输出时展示临时进度通知。</string>
+    <string name="notif_channel_approval">远程工具权限提醒</string>
+    <string name="notif_channel_approval_desc">当 Bot 等待远程确认工具权限时发出提醒。</string>
+    <string name="notif_running_title">%1$s 正在执行…</string>
+    <string name="notif_running_body">点击返回 Agy Bot 查看实时进度。</string>
+    <string name="notif_approval_title">需要确认工具权限</string>
+    <string name="notif_approval_body">%1$s 正在等待你的远程审批。</string>
+
+    <!-- Model & Tool Streaming -->
+    <string name="acp_discovered_models">ACP 自动发现模型</string>
+    <string name="no_local_models_hint">Mac 宿主机暂未连接本地 / OpenAI 兼容模型。</string>
+    <string name="tool_running">正在执行工具…</string>
+    <string name="steps_count">%1$d 步</string>
+    <string name="queued_messages_header">排队中（%1$d）</string>
+    <string name="send_immediately">立即发送</string>
+
+    <!-- Group Members -->
+    <string name="group_members_count">%1$d 位成员</string>
+    <string name="group_members_section">群成员（%1$d）</string>
+    <string name="group_members_empty">该群聊暂无成员。</string>
+    <string name="group_badge_coordinator">群主协调</string>
+    <string name="group_routing_hint">输入 @专员 可直接指定回复；未 @ 时将由首席自动协调调度。</string>
+    <string name="group_info_cd">查看群成员</string>
+    <string name="group_member_unknown_role">专员</string>
+
+    <!-- Drawer & Settings Pairing -->
+    <string name="remote_host_label">远程主机</string>
+    <string name="switch_host">切换远程主机</string>
+    <string name="manage_hosts_settings">主机与应用设置</string>
+    <string name="settings_scan_qr_pair">扫码配对 / 添加远程主机</string>
+    <string name="settings_scan_qr_pair_desc">扫描 Mac 端配对二维码，或手动输入 Tailscale 地址</string>
+</resources>
