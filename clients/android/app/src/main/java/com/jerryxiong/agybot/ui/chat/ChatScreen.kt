@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,16 +45,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jerryxiong.agybot.R
-import com.jerryxiong.agybot.data.api.AcpModelCatalog
 import com.jerryxiong.agybot.state.AgyBotStore
 import com.jerryxiong.agybot.state.AgyBotUiState
 import com.jerryxiong.agybot.ui.composer.ChatComposer
+import com.jerryxiong.agybot.ui.sheets.GroupAvatarBadge
+import com.jerryxiong.agybot.ui.sheets.GroupMembersSheet
+import com.jerryxiong.agybot.ui.sheets.formatBotModelDisplay
 import com.jerryxiong.agybot.ui.theme.AgyTheme
 import com.jerryxiong.agybot.ui.theme.EntityAvatar
 import com.jerryxiong.agybot.util.ChatTimestampFormatter
@@ -72,8 +76,14 @@ fun ChatScreen(
     val apiClient = store.currentApiClient()
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     var lightboxImage by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var showGroupMembersSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.selectedThreadId) {
+        showGroupMembersSheet = false
+    }
 
     val annotatedMessages = remember(uiState.currentMessages, isZh) {
         ChatTimestampFormatter.annotateDayDividers(uiState.currentMessages, isZh = isZh)
@@ -124,7 +134,7 @@ fun ChatScreen(
                 Icon(Icons.Rounded.Menu, contentDescription = "Menu", tint = colors.textPrimary)
             }
 
-            // Center clickable entity + model capsule
+            // Center clickable entity + model/members capsule
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -132,27 +142,59 @@ fun ChatScreen(
                     .clip(CircleShape)
                     .background(colors.floatingControlBg)
                     .border(1.dp, colors.hairline, CircleShape)
-                    .clickable(onClick = onOpenQuickSwitcher)
+                    .clickable(enabled = entity != null) {
+                        keyboardController?.hide()
+                        if (entity?.isGroup == true) {
+                            showGroupMembersSheet = true
+                        } else {
+                            onOpenQuickSwitcher()
+                        }
+                    }
                     .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
                 if (entity != null) {
-                    EntityAvatar(entity = entity, apiClient = apiClient, size = 22.dp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = entity.name,
-                            color = colors.textPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    if (entity.isGroup) {
+                        GroupAvatarBadge(
+                            group = entity,
+                            members = mentionCandidates,
+                            apiClient = apiClient,
+                            size = 24.dp,
                         )
+                    } else {
+                        EntityAvatar(entity = entity, apiClient = apiClient, size = 22.dp)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(
+                        modifier = Modifier.weight(1f, fill = false),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = entity.name,
+                                color = colors.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = if (entity.isGroup) stringResource(R.string.group_info_cd) else null,
+                                tint = colors.subtleText,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                         val sub = if (entity.isGroup) {
-                            entity.subtitle.ifBlank { "${entity.members.size} members" }
+                            val uniqueMemberCount = entity.members.map { it.trim() }.filter { it.isNotEmpty() }.distinct().size
+                            stringResource(R.string.group_members_count, uniqueMemberCount)
                         } else {
-                            AcpModelCatalog.displayLabel(entity.model)
+                            formatBotModelDisplay(entity, uiState)
                         }
                         Text(
                             text = sub,
@@ -172,6 +214,20 @@ fun ChatScreen(
                         contentDescription = stringResource(R.string.new_session),
                         tint = colors.textPrimary,
                         modifier = Modifier.size(20.dp),
+                    )
+                }
+            } else if (entity != null && entity.isGroup) {
+                IconButton(
+                    onClick = {
+                        keyboardController?.hide()
+                        showGroupMembersSheet = true
+                    },
+                ) {
+                    Icon(
+                        Icons.Rounded.Groups,
+                        contentDescription = stringResource(R.string.group_info_cd),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(21.dp),
                     )
                 }
             } else {
@@ -274,6 +330,19 @@ fun ChatScreen(
             onSend = { mode -> store.sendMessage(draftText, mode = mode) },
             onStopRun = { runId -> store.cancelActiveRun(runId) },
             onToast = { store.showToast(it) },
+        )
+    }
+
+    if (showGroupMembersSheet && entity != null && entity.isGroup) {
+        GroupMembersSheet(
+            group = entity,
+            uiState = uiState,
+            apiClient = apiClient,
+            onDismiss = { showGroupMembersSheet = false },
+            onSelectMember = { member ->
+                showGroupMembersSheet = false
+                store.selectThread(member.id)
+            },
         )
     }
 

@@ -101,4 +101,13 @@
     <string name="notif_running_body">Tap to return to Agy Bot and view live progress.</string>
     <string name="notif_approval_title">Tool approval needed</string>
     <string name="notif_approval_body">%1$s is waiting for your confirmation.</string>
+
+    <!-- Group Members -->
+    <string name="group_members_count">%1$d members</string>
+    <string name="group_members_section">Members (%1$d)</string>
+    <string name="group_members_empty">No members in this group yet.</string>
+    <string name="group_badge_coordinator">Coordinator</string>
+    <string name="group_routing_hint">Mention @Bot to talk to a specialist directly; unmentioned messages are routed by Chief.</string>
+    <string name="group_info_cd">View group members</string>
+    <string name="group_member_unknown_role">Specialist</string>
 </resources>
