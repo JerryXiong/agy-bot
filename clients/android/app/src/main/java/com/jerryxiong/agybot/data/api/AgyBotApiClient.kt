@@ -109,6 +109,16 @@ class AgyBotApiClient(
             ).get().build()
         )
 
+    suspend fun fetchLocalModels(): LocalLlmPayload =
+        executeJson(
+            baseRequestBuilder(buildUrl("/api/local/models")).get().build()
+        )
+
+    suspend fun fetchModelProviders(): ModelProvidersUpdatedPayload =
+        executeJson(
+            baseRequestBuilder(buildUrl("/api/model-providers")).get().build()
+        )
+
     suspend fun syncDelta(since: Int, limit: Int = 200): SyncDeltaResponse =
         executeJson(
             baseRequestBuilder(

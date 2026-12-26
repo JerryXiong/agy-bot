@@ -7,6 +7,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -19,6 +20,20 @@ data class SseEvent(
     val id: String? = null,
     val event: String = "message",
     val data: String = "",
+)
+
+@Serializable
+data class SseReadyPayload(
+    val ok: Boolean = true,
+    val serverInstanceId: String? = null,
+    val latestEventId: Int? = null,
+    val replayed: Int = 0,
+    val syncRequired: Boolean = false,
+)
+
+@Serializable
+private data class SseSupersededPayload(
+    val reason: String? = null,
 )
 
 /**
@@ -102,15 +117,18 @@ class SseClient(
             var hasConnectedOnce = false
             while (isActive) {
                 onState(if (attempt == 0) State.CONNECTING else State.RECONNECTING)
-                var revoked = false
+                var stopLoop = false
                 try {
                     val urlBuilder = "${baseUrl.trimEnd('/')}/api/events".toHttpUrl().newBuilder()
                         .addQueryParameter("clientId", clientId)
                     lastEventId?.let { urlBuilder.addQueryParameter("lastEventId", it) }
 
+                    // Accept-Encoding: identity disables OkHttp transparent gzip so reverse proxies
+                    // (Tailscale Serve / Nginx) flush every SSE frame immediately without block buffering.
                     val reqBuilder = Request.Builder()
                         .url(urlBuilder.build())
                         .header("Accept", "text/event-stream")
+                        .header("Accept-Encoding", "identity")
                         .header("Cache-Control", "no-cache")
                         .header("Origin", baseUrl.trimEnd('/'))
                     if (!token.isNullOrBlank()) {
@@ -123,7 +141,7 @@ class SseClient(
                     activeCall = call
                     call.execute().use { resp ->
                         if (resp.code == 401 || resp.code == 403) {
-                            revoked = true
+                            stopLoop = true
                             onState(State.AUTH_REVOKED)
                             return@launch
                         }
@@ -139,15 +157,30 @@ class SseClient(
                         hasConnectedOnce = true
 
                         val parser = SseFrameParser()
-                        while (isActive && !source.exhausted()) {
+                        while (isActive) {
                             val line = source.readUtf8Line() ?: break
                             val ev = parser.feedLine(line) ?: continue
                             if (!ev.id.isNullOrBlank()) lastEventId = ev.id
+                            if (ev.event == "ready" && ev.data.isNotBlank()) {
+                                val ready = runCatching { AgyJson.decodeFromString<SseReadyPayload>(ev.data) }.getOrNull()
+                                val latest = ready?.latestEventId
+                                if (latest != null && latest > (lastEventId?.toIntOrNull() ?: 0)) {
+                                    lastEventId = latest.toString()
+                                }
+                            }
                             if (ev.event == "auth_revoked") {
-                                revoked = true
+                                stopLoop = true
                                 onEvent(ev)
                                 onState(State.AUTH_REVOKED)
                                 return@launch
+                            }
+                            if (ev.event == "superseded") {
+                                val payload = runCatching { AgyJson.decodeFromString<SseSupersededPayload>(ev.data) }.getOrNull()
+                                if (payload?.reason != "replaced") {
+                                    stopLoop = true
+                                    onState(State.STOPPED)
+                                    return@launch
+                                }
                             }
                             onEvent(ev)
                         }
@@ -159,7 +192,7 @@ class SseClient(
                 } finally {
                     activeCall = null
                 }
-                if (revoked || !isActive) break
+                if (stopLoop || !isActive) break
                 attempt += 1
                 val backoffMs = minOf(15_000L, 1000L * (1L shl minOf(attempt - 1, 4)))
                 delay(backoffMs)

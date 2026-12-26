@@ -10,6 +10,8 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
@@ -19,6 +21,10 @@ val AgyJson: Json = Json {
     isLenient = true
     coerceInputValues = true
     encodeDefaults = true
+}
+
+private val PrettyJson: Json = Json {
+    prettyPrint = true
 }
 
 object FlexibleBooleanSerializer : KSerializer<Boolean> {
@@ -45,6 +51,25 @@ object FlexibleBooleanSerializer : KSerializer<Boolean> {
     }
 }
 
+object FlexibleStringSerializer : KSerializer<String> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("FlexibleString", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: String) {
+        encoder.encodeString(value)
+    }
+
+    override fun deserialize(decoder: Decoder): String {
+        if (decoder is JsonDecoder) {
+            val el = decoder.decodeJsonElement()
+            if (el is JsonNull) return ""
+            if (el is JsonPrimitive) return el.content
+            return el.toString()
+        }
+        return decoder.decodeString()
+    }
+}
+
 @Serializable
 data class PausedRoutineNote(
     val title: String = "",
@@ -58,7 +83,10 @@ data class ContextUsageInfo(
     val used: Int = 0,
     val windowSize: Int = 0,
     val percent: Double = 0.0,
+    val inputTokens: Int = 0,
     val cacheReadTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val source: String = "",
     val estimated: Boolean = false,
 )
 
@@ -131,18 +159,92 @@ data class AttachmentItem(
     val size: Long = 0,
     val path: String = "",
     val url: String = "",
+    val kind: String = "file",
     @Serializable(with = FlexibleBooleanSerializer::class)
     val isImage: Boolean = false,
+) {
+    val effectiveIsImage: Boolean
+        get() = isImage || kind.equals("image", ignoreCase = true) || mimeType.startsWith("image/", ignoreCase = true)
+}
+
+@Serializable
+data class ToolCallSummary(
+    val toolCallId: String? = null,
+    val name: String? = null,
+    val title: String? = null,
+    val summary: String? = null,
+    val kind: String? = null,
+    val status: String? = null,
+) {
+    val displayLabel: String
+        get() = (summary ?: title ?: name ?: "tool").trim().ifEmpty { "tool" }
+
+    val isRunning: Boolean
+        get() = status?.lowercase() in setOf("running", "in_progress", "pending")
+
+    val isError: Boolean
+        get() = status?.lowercase() in setOf("error", "failed")
+}
+
+@Serializable
+data class ReasoningStep(
+    val stepIndex: Int? = null,
+    val thinking: String? = null,
+    val toolCalls: List<ToolCallSummary> = emptyList(),
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val hasContent: Boolean = false,
 )
 
+@Serializable
+data class TokenUsageMeta(
+    val inputTokens: Int? = null,
+    val outputTokens: Int? = null,
+    val cacheReadTokens: Int? = null,
+    val totalTokens: Int? = null,
+)
+
+@Serializable
+data class ReasoningMeta(
+    val thinking: String? = null,
+    val steps: List<ReasoningStep> = emptyList(),
+    val toolCalls: List<ToolCallSummary> = emptyList(),
+    val model: String? = null,
+    val durationMs: Long? = null,
+    val usage: TokenUsageMeta? = null,
+    val finishReason: String? = null,
+) {
+    val allToolCalls: List<ToolCallSummary>
+        get() = toolCalls.ifEmpty { steps.flatMap { it.toolCalls } }
+
+    val hasVisibleDetails: Boolean
+        get() = !thinking.isNullOrBlank() || steps.isNotEmpty() || allToolCalls.isNotEmpty()
+}
+
+/**
+ * Supports both Sidecar `routing_trace` steps (`{ label, done, status, error }`)
+ * and legacy flat thinking step items (`{ id, kind, title, detail, status }`).
+ */
 @Serializable
 data class ThinkingStep(
     val id: String = "",
     val kind: String = "tool",
     val title: String = "",
     val detail: String = "",
-    val status: String = "done",
-)
+    val label: String? = null,
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val done: Boolean = false,
+    val status: String = "",
+    val error: String? = null,
+) {
+    val effectiveLabel: String
+        get() = label?.takeIf { it.isNotBlank() } ?: title.ifBlank { kind }
+
+    val isDone: Boolean
+        get() = done || status.equals("done", ignoreCase = true) || status.equals("completed", ignoreCase = true)
+
+    val isError: Boolean
+        get() = !error.isNullOrBlank() || status.equals("error", ignoreCase = true) || status.equals("failed", ignoreCase = true)
+}
 
 @Serializable
 data class RoutingTaskItem(
@@ -157,18 +259,48 @@ data class RoutingTaskItem(
 @Serializable
 data class MessageMeta(
     val attachments: List<AttachmentItem> = emptyList(),
+    val reasoning: ReasoningMeta? = null,
     val thinking: String = "",
     val steps: List<ThinkingStep> = emptyList(),
     val tasks: List<RoutingTaskItem> = emptyList(),
+    val summaryTitle: String? = null,
     val summary: String = "",
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val open: Boolean = false,
+    val createdBotId: String? = null,
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val partialProgress: Boolean = false,
     val status: String? = null,
     val elapsedMs: Long? = null,
     val model: String? = null,
     val engine: String? = null,
     val finishReason: String? = null,
     val error: String? = null,
+    @Serializable(with = FlexibleBooleanSerializer::class)
     val streaming: Boolean = false,
-)
+) {
+    val effectiveThinking: String
+        get() = reasoning?.thinking?.takeIf { it.isNotBlank() } ?: thinking
+
+    val effectiveToolCalls: List<ToolCallSummary>
+        get() = reasoning?.allToolCalls.orEmpty()
+
+    val effectiveDurationMs: Long?
+        get() = reasoning?.durationMs ?: elapsedMs
+
+    val hasReasoningDetails: Boolean
+        get() {
+            if (reasoning?.hasVisibleDetails == true) return true
+            if (thinking.isNotBlank()) return true
+            // Legacy flat thinking steps (distinct from routing_trace steps which use `label`)
+            return summaryTitle.isNullOrBlank() &&
+                tasks.isEmpty() &&
+                steps.any { it.title.isNotBlank() || it.detail.isNotBlank() }
+        }
+
+    val effectiveRoutingSummary: String?
+        get() = summaryTitle?.takeIf { it.isNotBlank() } ?: summary.takeIf { it.isNotBlank() }
+}
 
 @Serializable
 data class ChatMessage(
@@ -188,9 +320,52 @@ data class ChatMessage(
 @Serializable
 data class PermissionOption(
     val optionId: String = "",
+    val id: String? = null,
     val name: String = "",
+    val label: String? = null,
     val kind: String = "",
+) {
+    val resolvedOptionId: String get() = optionId.ifBlank { id.orEmpty().ifBlank { "allow_once" } }
+    val resolvedName: String get() = name.ifBlank { label.orEmpty().ifBlank { resolvedOptionId } }
+
+    val isDestructiveOrReject: Boolean
+        get() {
+            val combined = "$kind $resolvedOptionId".lowercase()
+            return combined.contains("reject") || combined.contains("deny") || combined.contains("cancel")
+        }
+
+    val isAlwaysAllow: Boolean
+        get() {
+            if (isDestructiveOrReject) return false
+            val combined = "$kind $resolvedOptionId".lowercase()
+            return combined.contains("allow_always")
+        }
+}
+
+@Serializable
+data class PermissionGrantPreview(
+    val signature: String = "",
+    val displayLabel: String = "",
+    val matchKind: String = "cmd",
 )
+
+@Serializable
+data class PermissionToolCall(
+    val title: String? = null,
+    val name: String? = null,
+    val kind: String? = null,
+    val rawInput: JsonElement? = null,
+) {
+    val rawInputText: String?
+        get() {
+            val el = rawInput ?: return null
+            if (el is JsonNull) return null
+            if (el is JsonPrimitive) return el.content.takeIf { it.isNotBlank() }
+            return runCatching { PrettyJson.encodeToString(JsonElement.serializer(), el) }
+                .getOrElse { el.toString() }
+                .takeIf { it.isNotBlank() }
+        }
+}
 
 @Serializable
 data class PendingPermission(
@@ -201,12 +376,40 @@ data class PendingPermission(
     val botName: String = "",
     val toolName: String = "",
     val title: String = "",
+    val kind: String = "",
     val detail: String = "",
+    val toolCall: PermissionToolCall? = null,
     val options: List<PermissionOption> = emptyList(),
+    val grantPreview: PermissionGrantPreview? = null,
     val signature: String? = null,
     val alwaysAllowLabel: String? = null,
+    @Serializable(with = FlexibleStringSerializer::class)
     val createdAt: String = "",
-)
+) {
+    val displayTitle: String
+        get() = listOfNotNull(toolCall?.title, toolCall?.name, title, toolName)
+            .firstOrNull { it.isNotBlank() }
+            ?.trim()
+            ?: "Tool Permission"
+
+    val displayToolKind: String
+        get() = toolCall?.kind?.takeIf { it.isNotBlank() }
+            ?: kind.takeIf { it.isNotBlank() }
+            ?: toolName
+
+    val displayDetail: String
+        get() = detail.takeIf { it.isNotBlank() }
+            ?: toolCall?.rawInputText
+            ?: displayTitle
+
+    val effectiveSignature: String?
+        get() = grantPreview?.signature?.takeIf { it.isNotBlank() }
+            ?: signature?.takeIf { it.isNotBlank() }
+
+    val effectiveAlwaysAllowLabel: String?
+        get() = grantPreview?.displayLabel?.takeIf { it.isNotBlank() }
+            ?: alwaysAllowLabel?.takeIf { it.isNotBlank() }
+}
 
 @Serializable
 data class ActiveRunInfo(
@@ -214,19 +417,69 @@ data class ActiveRunInfo(
     val threadId: String = "",
     val botId: String = "",
     val botName: String = "",
+    val userMessageId: String? = null,
+    val promptPreview: String? = null,
     val status: String = "running",
+    val label: String? = null,
+    val toolCalls: List<ToolCallSummary> = emptyList(),
+    val thinking: String = "",
+    val steps: List<ReasoningStep> = emptyList(),
+    val usage: TokenUsageMeta? = null,
+    val partialText: String = "",
+    val model: String? = null,
+    val startedAt: Double? = null,
+    val active: Boolean? = null,
     val phase: String? = null,
     val stepCount: Int = 0,
-    val toolName: String? = null,
+    @SerialName("toolName")
+    private val rawToolName: String? = null,
     val elapsedMs: Long = 0,
-)
+) {
+    val isQueued: Boolean
+        get() = status.equals("queued", ignoreCase = true)
+
+    val isTerminal: Boolean
+        get() {
+            val st = status.lowercase()
+            val terminalStatus = st in setOf("done", "error", "cancelled", "completed", "failed")
+            return active == false || terminalStatus
+        }
+
+    val toolName: String?
+        get() = rawToolName?.takeIf { it.isNotBlank() }
+            ?: label?.takeIf { it.isNotBlank() }
+            ?: toolCalls.lastOrNull()?.displayLabel
+
+    val effectiveStepCount: Int
+        get() = maxOf(stepCount, steps.size, toolCalls.size)
+}
 
 @Serializable
 data class AcpModelInfo(
-    val modelId: String,
+    val modelId: String = "",
+    val id: String? = null,
     val name: String = "",
+    val label: String? = null,
 ) {
-    val displayLabel: String get() = name.ifBlank { AcpModelCatalog.displayLabel(modelId) }
+    val resolvedModelId: String get() = modelId.ifBlank { id.orEmpty() }
+    val displayLabel: String
+        get() = name.ifBlank { label.orEmpty() }.ifBlank { AcpModelCatalog.displayLabel(resolvedModelId) }
+}
+
+@Serializable
+data class ModelProviderConfig(
+    val id: String,
+    val name: String = "",
+    val preset: String = "custom",
+    val baseUrl: String = "http://127.0.0.1:8000",
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val hasApiKey: Boolean = false,
+    val apiKeyMasked: String = "",
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val enabled: Boolean = true,
+    val manualModels: List<String> = emptyList(),
+) {
+    val displayName: String get() = name.ifBlank { id }
 }
 
 @Serializable
@@ -239,24 +492,89 @@ data class LocalModelItem(
     val modelType: String? = null,
     val maxModelLen: Int? = null,
 ) {
-    val displayName: String get() = label?.takeIf { it.isNotBlank() } ?: modelId?.takeIf { it.isNotBlank() } ?: id
+    val rawModelId: String
+        get() = modelId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (id.contains("::")) id.substringAfter("::") else id
+
+    val displayName: String
+        get() = label?.trim()?.takeIf { it.isNotEmpty() } ?: rawModelId
 }
+
+@Serializable
+data class ModelProviderProbeResult(
+    val providerId: String = "default",
+    val providerName: String = "",
+    val preset: String = "custom",
+    val baseUrl: String = "",
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val enabled: Boolean = true,
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val ok: Boolean = false,
+    val models: List<LocalModelItem> = emptyList(),
+    val error: String? = null,
+)
+
+@Serializable
+data class LocalLlmPayload(
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val ok: Boolean = false,
+    val baseUrl: String? = null,
+    val preset: String? = null,
+    val models: List<LocalModelItem> = emptyList(),
+    val providers: List<ModelProviderProbeResult> = emptyList(),
+    val error: String? = null,
+)
+
+@Serializable
+data class ModelProvidersUpdatedPayload(
+    val providers: List<ModelProviderConfig> = emptyList(),
+    val localLlm: LocalLlmPayload? = null,
+)
+
+@Serializable
+data class LocalSettingsUpdatedPayload(
+    val preset: String = "omlx",
+    val baseUrl: String = "http://127.0.0.1:8000",
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val hasApiKey: Boolean = false,
+    val apiKeyMasked: String = "",
+    val localLlm: LocalLlmPayload? = null,
+)
+
+data class LocalModelGroup(
+    val providerId: String,
+    val providerName: String,
+    val models: List<LocalModelItem>,
+)
 
 @Serializable
 data class LocalToolDescriptor(
     val name: String = "",
+    val kind: String = "",
     val category: String = "",
     val description: String = "",
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val requiresApproval: Boolean = false,
     @Serializable(with = FlexibleBooleanSerializer::class)
     val readOnly: Boolean = true,
 )
 
 @Serializable
 data class LocalToolsCatalog(
+    val readOnly: List<LocalToolDescriptor> = emptyList(),
+    val engineering: List<LocalToolDescriptor> = emptyList(),
+    val unsupportedModelKeys: List<String> = emptyList(),
     val readOnlyTools: List<LocalToolDescriptor> = emptyList(),
     val writeTools: List<LocalToolDescriptor> = emptyList(),
+    @Serializable(with = FlexibleBooleanSerializer::class)
     val webSearchAvailable: Boolean = false,
-)
+) {
+    val effectiveReadOnlyTools: List<LocalToolDescriptor>
+        get() = readOnly.ifEmpty { readOnlyTools }
+
+    val effectiveWriteTools: List<LocalToolDescriptor>
+        get() = engineering.ifEmpty { writeTools }
+}
 
 @Serializable
 data class BotSessionInfo(
@@ -304,13 +622,22 @@ data class BootstrapResponse(
     val acpModels: List<AcpModelInfo> = emptyList(),
     val localAvailable: Boolean = false,
     val localModels: List<LocalModelItem> = emptyList(),
+    val modelProviders: List<ModelProviderConfig> = emptyList(),
+    val localLlm: LocalLlmPayload? = null,
+    val localWebSearchAvailable: Boolean = false,
     val localToolsCatalog: LocalToolsCatalog? = null,
     val entities: List<Entity> = emptyList(),
     val messagesByThread: Map<String, List<ChatMessage>> = emptyMap(),
     val threadMeta: Map<String, ThreadPaginationMeta> = emptyMap(),
     val activeRuns: List<ActiveRunInfo> = emptyList(),
     val pendingPermissions: List<PendingPermission> = emptyList(),
-)
+) {
+    val resolvedLocalModels: List<LocalModelItem>
+        get() = localLlm?.models?.takeIf { it.isNotEmpty() } ?: localModels
+
+    val resolvedLocalAvailable: Boolean
+        get() = localLlm?.ok == true || localAvailable || resolvedLocalModels.isNotEmpty()
+}
 
 @Serializable
 data class ClearedThreadInfo(
@@ -326,6 +653,8 @@ data class SyncDeltaResponse(
     val messages: List<ChatMessage> = emptyList(),
     val clearedThreads: List<ClearedThreadInfo> = emptyList(),
     val entities: List<Entity> = emptyList(),
+    val activeRuns: List<ActiveRunInfo>? = null,
+    val pendingPermissions: List<PendingPermission>? = null,
 )
 
 @Serializable
@@ -363,17 +692,21 @@ data class UploadResponse(
 data class SendMessageResponse(
     val ok: Boolean = false,
     val message: ChatMessage? = null,
+    val userMessage: ChatMessage? = null,
     val runId: String? = null,
     val deduplicated: Boolean = false,
-)
+) {
+    val resolvedMessage: ChatMessage? get() = userMessage ?: message
+}
 
 @Serializable
 data class BotMutationResponse(
     val ok: Boolean = true,
     val bot: Entity? = null,
     val entity: Entity? = null,
+    val group: Entity? = null,
 ) {
-    val resolvedEntity: Entity? get() = entity ?: bot
+    val resolvedEntity: Entity? get() = entity ?: bot ?: group
 }
 
 @Serializable
@@ -433,30 +766,188 @@ enum class AppLanguage(val key: String) {
     }
 }
 
+/**
+ * 100% parity with Mac/Apple `AcpModelCatalog` (clients/apple/Sources/AgyBotCore/Models/RuntimeModels.swift)
+ * and `AppStore.displayLabelForLocalModel` (clients/apple/Sources/AgyBotCore/State/AppStore.swift).
+ */
 object AcpModelCatalog {
     data class Option(val id: String, val label: String)
+    data class Group(val id: String, val label: String, val options: List<Option>)
 
-    val presets: List<Option> = listOf(
-        Option("gemini-helium-medium", "Gemini Helium (Medium)"),
-        Option("gemini-helium-high", "Gemini Helium (High)"),
-        Option("gemini-helium-low", "Gemini Helium (Low)"),
-        Option("gemini-helium-xhigh", "Gemini Helium (XHigh)"),
-        Option("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
-        Option("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
-        Option("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
-        Option("gemini-4-neon-high", "Gemini 4 Neon (High)"),
-        Option("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
-        Option("claude-sonnet-4-6-medium", "Claude Sonnet 4.6"),
-        Option("claude-opus-4-6-thinking", "Claude Opus 4.6 (Thinking)"),
+    val groups: List<Group> = listOf(
+        Group(
+            id = "neon",
+            label = "Gemini 4 Neon",
+            options = listOf(
+                Option("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
+                Option("gemini-4-neon-low", "Gemini 4 Neon (Low)"),
+                Option("gemini-4-neon-high", "Gemini 4 Neon (High)"),
+                Option("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"),
+            ),
+        ),
+        Group(
+            id = "helium",
+            label = "Gemini Helium",
+            options = listOf(
+                Option("gemini-helium-medium", "Gemini Helium (Medium)"),
+                Option("gemini-helium-low", "Gemini Helium (Low)"),
+                Option("gemini-helium-high", "Gemini Helium (High)"),
+                Option("gemini-helium-xhigh", "Gemini Helium (XHigh)"),
+            ),
+        ),
+        Group(
+            id = "hydrogen",
+            label = "Gemini 4 Hydrogen",
+            options = listOf(
+                Option("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
+                Option("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+                Option("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
+                Option("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+            ),
+        ),
+        Group(
+            id = "carbon",
+            label = "Gemini 4 Carbon",
+            options = listOf(
+                Option("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
+                Option("gemini-4-carbon-low", "Gemini 4 Carbon (Low)"),
+                Option("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+            ),
+        ),
+        Group(
+            id = "orch",
+            label = "Orchestrator",
+            options = listOf(
+                Option("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+                Option("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+                Option("gemini-pro-orchestrator-argon", "Orchestrator (Argon)"),
+            ),
+        ),
+        Group(
+            id = "claude",
+            label = "Claude (Official ACP)",
+            options = listOf(
+                Option("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
+                Option("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
+                Option("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
+                Option("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
+                Option("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
+                Option("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
+            ),
+        ),
+        Group(
+            id = "aliases",
+            label = "Tier Aliases",
+            options = listOf(
+                Option("pro", "Pro (Auto)"),
+                Option("flash", "Flash (Auto)"),
+                Option("flash_lite", "Flash Lite (Fast)"),
+            ),
+        ),
     )
 
+    val presets: List<Option> = groups.flatMap { it.options }
+    val knownModelIds: Set<String> = presets.mapTo(LinkedHashSet()) { it.id }
     private val labelMap: Map<String, String> = presets.associate { it.id to it.label }
 
-    fun displayLabel(modelId: String): String {
+    fun displayLabel(modelId: String, discovered: List<AcpModelInfo> = emptyList()): String {
         val clean = modelId.trim()
         if (clean.isEmpty()) return "Default"
         labelMap[clean]?.let { return it }
-        val stripped = if (clean.contains("::")) clean.substringAfter("::") else clean
-        return stripped
+        discovered.firstOrNull { it.resolvedModelId == clean }
+            ?.let { info ->
+                val n = info.name.ifBlank { info.label.orEmpty() }.trim()
+                if (n.isNotEmpty()) return n
+            }
+        return clean
+    }
+
+    fun formatLocalModelDisplay(
+        storedModel: String,
+        modelProviders: List<ModelProviderConfig> = emptyList(),
+        localModels: List<LocalModelItem> = emptyList(),
+        fallbackLabel: String = "Local",
+    ): String {
+        val trimmed = storedModel.trim()
+        if (trimmed.isEmpty()) return fallbackLabel
+        val sepIdx = trimmed.indexOf("::")
+        if (sepIdx >= 0) {
+            val pid = trimmed.substring(0, sepIdx)
+            val rawModel = trimmed.substring(sepIdx + 2)
+            val provName = modelProviders.firstOrNull { it.id == pid }?.name?.takeIf { it.isNotBlank() }
+                ?: localModels.firstOrNull { it.providerId == pid }?.providerName?.takeIf { it.isNotBlank() }
+            return if (!provName.isNullOrBlank()) "$provName · $rawModel" else rawModel
+        }
+        if (modelProviders.size > 1) {
+            val matched = localModels.firstOrNull { it.id == trimmed }
+            val pname = matched?.providerName?.takeIf { it.isNotBlank() }
+            if (pname != null) {
+                return "$pname · ${matched.displayName}"
+            }
+        }
+        return trimmed
+    }
+
+    fun formatModelDisplay(
+        entity: Entity,
+        acpModels: List<AcpModelInfo> = emptyList(),
+        localModels: List<LocalModelItem> = emptyList(),
+        modelProviders: List<ModelProviderConfig> = emptyList(),
+    ): String {
+        return if (entity.isLocalEngine) {
+            formatLocalModelDisplay(
+                storedModel = entity.model,
+                modelProviders = modelProviders,
+                localModels = localModels,
+            )
+        } else {
+            displayLabel(modelId = entity.model, discovered = acpModels)
+        }
+    }
+
+    fun groupLocalModels(
+        localModels: List<LocalModelItem>,
+        modelProviders: List<ModelProviderConfig> = emptyList(),
+        fallbackProviderName: String = "OpenAI-Compatible",
+    ): List<LocalModelGroup> {
+        val groups = mutableListOf<Pair<String, MutableList<LocalModelItem>>>()
+        val namesById = LinkedHashMap<String, String>()
+        val indexById = HashMap<String, Int>()
+        for (item in localModels) {
+            val pid = item.providerId?.takeIf { it.isNotBlank() } ?: "default"
+            val pname = item.providerName?.takeIf { it.isNotBlank() }
+                ?: modelProviders.firstOrNull { it.id == pid }?.name?.takeIf { it.isNotBlank() }
+                ?: fallbackProviderName
+            namesById.putIfAbsent(pid, pname)
+            val existingIdx = indexById[pid]
+            if (existingIdx != null) {
+                groups[existingIdx].second.add(item)
+            } else {
+                indexById[pid] = groups.size
+                groups.add(pid to mutableListOf(item))
+            }
+        }
+        return groups.map { (pid, items) ->
+            LocalModelGroup(
+                providerId = pid,
+                providerName = namesById[pid] ?: fallbackProviderName,
+                models = items,
+            )
+        }
     }
 }
+
+/**
+ * Reusable Mac-parity model formatter for ChatScreen top bar, QuickModelSheet, and GroupMembersSheet.
+ */
+fun formatModelDisplay(
+    entity: Entity,
+    acpModels: List<AcpModelInfo> = emptyList(),
+    localModels: List<LocalModelItem> = emptyList(),
+    modelProviders: List<ModelProviderConfig> = emptyList(),
+): String = AcpModelCatalog.formatModelDisplay(
+    entity = entity,
+    acpModels = acpModels,
+    localModels = localModels,
+    modelProviders = modelProviders,
+)

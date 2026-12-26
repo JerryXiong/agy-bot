@@ -101,4 +101,12 @@
     <string name="notif_running_body">Tap to return to Agy Bot and view live progress.</string>
     <string name="notif_approval_title">Tool approval needed</string>
     <string name="notif_approval_body">%1$s is waiting for your confirmation.</string>
+
+    <!-- Model & Tool Streaming -->
+    <string name="acp_discovered_models">ACP Discovered</string>
+    <string name="no_local_models_hint">No local/OpenAI-compatible models connected on Mac host.</string>
+    <string name="tool_running">Running tool…</string>
+    <string name="steps_count">%1$d steps</string>
+    <string name="queued_messages_header">Queued (%1$d)</string>
+    <string name="send_immediately">Send Now</string>
 </resources>
