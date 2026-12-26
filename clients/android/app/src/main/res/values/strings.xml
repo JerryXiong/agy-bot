@@ -118,4 +118,11 @@
     <string name="group_routing_hint">Mention @Bot to talk to a specialist directly; unmentioned messages are routed by Chief.</string>
     <string name="group_info_cd">View group members</string>
     <string name="group_member_unknown_role">Specialist</string>
+
+    <!-- Drawer & Settings Pairing -->
+    <string name="remote_host_label">Remote Host</string>
+    <string name="switch_host">Switch Remote Host</string>
+    <string name="manage_hosts_settings">Host &amp; App Settings</string>
+    <string name="settings_scan_qr_pair">Scan QR / Pair Remote Host</string>
+    <string name="settings_scan_qr_pair_desc">Scan the pairing QR code from Mac or enter Tailscale URL manually</string>
 </resources>

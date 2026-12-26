@@ -1,6 +1,7 @@
 package com.jerryxiong.agybot.ui.drawer
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,11 +23,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Forum
-import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,8 +74,9 @@ fun DrawerSidebar(
     onNewSession: (String) -> Unit,
     onActivateSession: (String, String) -> Unit,
     onDeleteSession: (String, String) -> Unit,
+    onSwitchProfile: (String) -> Unit,
+    onReconnect: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenPairing: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = AgyTheme.colors
@@ -97,7 +106,7 @@ fun DrawerSidebar(
         uiState.activeRuns.mapTo(HashSet()) { it.threadId }
     }
 
-        Column(
+    Column(
         modifier = modifier
             .fillMaxHeight()
             .width(304.dp)
@@ -105,53 +114,30 @@ fun DrawerSidebar(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // Top Brand + Connection Pill
+        // Top Brand Header — aligned vertically with ChatScreen TopAppBar (64.dp) & hairline divider
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .height(64.dp)
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AgyBrandMark(size = 28.dp)
             Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.app_name),
-                    color = colors.textPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                )
-                val statusColor = when (uiState.connectionStatus) {
-                    ConnectionStatus.LIVE -> colors.success
-                    ConnectionStatus.CONNECTING, ConnectionStatus.RECONNECTING -> colors.warning
-                    ConnectionStatus.AUTH_REQUIRED -> colors.danger
-                    ConnectionStatus.OFFLINE -> colors.textSecondary
-                }
-                val statusLabel = when (uiState.connectionStatus) {
-                    ConnectionStatus.LIVE -> stringResource(R.string.status_live)
-                    ConnectionStatus.CONNECTING -> stringResource(R.string.status_connecting)
-                    ConnectionStatus.RECONNECTING -> stringResource(R.string.status_reconnecting)
-                    ConnectionStatus.AUTH_REQUIRED -> stringResource(R.string.status_auth_required)
-                    ConnectionStatus.OFFLINE -> stringResource(R.string.status_offline)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(statusColor)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = uiState.activeProfile?.name?.let { "$statusLabel · $it" } ?: statusLabel,
-                        color = colors.textSecondary,
-                        fontSize = 11.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+            Text(
+                text = stringResource(R.string.app_name),
+                color = colors.textPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
         }
+
+        HorizontalDivider(color = colors.hairline)
+
+        Spacer(modifier = Modifier.height(10.dp))
 
         // Search input
         OutlinedTextField(
@@ -172,7 +158,7 @@ fun DrawerSidebar(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
+                .padding(horizontal = 12.dp),
         )
 
         Spacer(modifier = Modifier.height(6.dp))
@@ -268,28 +254,211 @@ fun DrawerSidebar(
 
         HorizontalDivider(color = colors.hairline)
 
-        // Bottom Utility Bar: Pair Host & Settings
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        // Bottom Footer: Remote Host Status & Switcher + Settings
+        DrawerHostFooter(
+            uiState = uiState,
+            onSwitchProfile = onSwitchProfile,
+            onReconnect = onReconnect,
+            onOpenSettings = onOpenSettings,
+        )
+    }
+}
+
+@Composable
+private fun DrawerHostFooter(
+    uiState: AgyBotUiState,
+    onSwitchProfile: (String) -> Unit,
+    onReconnect: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val colors = AgyTheme.colors
+    var hostMenuExpanded by remember { mutableStateOf(false) }
+
+    val statusColor = when (uiState.connectionStatus) {
+        ConnectionStatus.LIVE -> colors.success
+        ConnectionStatus.CONNECTING, ConnectionStatus.RECONNECTING -> colors.warning
+        ConnectionStatus.AUTH_REQUIRED -> colors.danger
+        ConnectionStatus.OFFLINE -> colors.textSecondary
+    }
+    val statusLabel = when (uiState.connectionStatus) {
+        ConnectionStatus.LIVE -> stringResource(R.string.status_live)
+        ConnectionStatus.CONNECTING -> stringResource(R.string.status_connecting)
+        ConnectionStatus.RECONNECTING -> stringResource(R.string.status_reconnecting)
+        ConnectionStatus.AUTH_REQUIRED -> stringResource(R.string.status_auth_required)
+        ConnectionStatus.OFFLINE -> stringResource(R.string.status_offline)
+    }
+    val hasMultipleHosts = uiState.profiles.size > 1
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(modifier = Modifier.weight(1f)) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenPairing)
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 46.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.floatingControlBg)
+                    .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+                    .clickable {
+                        if (hasMultipleHosts) {
+                            hostMenuExpanded = true
+                        } else {
+                            onOpenSettings()
+                        }
+                    }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(stringResource(R.string.pair_another_mac), color = colors.textPrimary, fontSize = 12.5.sp)
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(statusColor.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.Dns,
+                        contentDescription = stringResource(R.string.remote_host_label),
+                        tint = statusColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(9.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = uiState.activeProfile?.name ?: stringResource(R.string.remote_host_label),
+                        color = colors.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.height(1.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.5.dp)
+                                .clip(CircleShape)
+                                .background(statusColor),
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = statusLabel,
+                            color = colors.textSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = if (hasMultipleHosts) Icons.Rounded.UnfoldMore else Icons.Rounded.ChevronRight,
+                    contentDescription = if (hasMultipleHosts) stringResource(R.string.switch_host) else stringResource(R.string.settings_title),
+                    tint = colors.subtleText,
+                    modifier = Modifier.size(16.dp),
+                )
             }
-            IconButton(onClick = onOpenSettings) {
-                Icon(Icons.Rounded.Settings, contentDescription = stringResource(R.string.settings_title), tint = colors.textSecondary)
+
+            DropdownMenu(
+                expanded = hostMenuExpanded,
+                onDismissRequest = { hostMenuExpanded = false },
+                containerColor = colors.elevatedSurface,
+            ) {
+                uiState.profiles.forEach { profile ->
+                    val isActive = profile.id == uiState.activeProfile?.id
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(
+                                    text = profile.name,
+                                    color = if (isActive) colors.accent else colors.textPrimary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = profile.baseUrl,
+                                    color = colors.textSecondary,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        },
+                        trailingIcon = if (isActive) {
+                            {
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        } else null,
+                        onClick = {
+                            hostMenuExpanded = false
+                            if (!isActive) {
+                                onSwitchProfile(profile.id)
+                            }
+                        },
+                    )
+                }
+                HorizontalDivider(color = colors.hairline)
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.reconnect_now), color = colors.textPrimary, fontSize = 13.sp) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = {
+                        hostMenuExpanded = false
+                        onReconnect()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.manage_hosts_settings), color = colors.textPrimary, fontSize = 13.sp) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.Settings,
+                            contentDescription = null,
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    onClick = {
+                        hostMenuExpanded = false
+                        onOpenSettings()
+                    },
+                )
             }
+        }
+
+        IconButton(
+            onClick = onOpenSettings,
+            modifier = Modifier
+                .size(46.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.floatingControlBg)
+                .border(1.dp, colors.hairline, RoundedCornerShape(12.dp)),
+        ) {
+            Icon(
+                Icons.Rounded.Settings,
+                contentDescription = stringResource(R.string.settings_title),
+                tint = colors.textSecondary,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }
