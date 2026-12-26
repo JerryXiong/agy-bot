@@ -64,10 +64,19 @@ These core constraints apply across all milestones:
 
 ---
 
+### v0.4.1 — Native Android Client (Jetpack Compose), Grok Bot Import & Local LLM Tools *(Shipped)*
+
+**Deliverable**: Standalone pure-OSS Android companion app (`AgyBot-Android-v0.4.1.apk`, Android 8+ / zero GMS), prompt-guided Grok Bot / OpenMausBot migration wizard across macOS & Web, and built-in local OpenAI-compatible tool execution with loop guardrails.
+
+- [x] **Native Android Companion App (Jetpack Compose)**: Zero-GMS CameraX + ZXing QR pairing, Room local cache, Android Keystore AES-256-GCM credentials, Mac-parity 7-group ACP + local provider model switcher, live thinking & tool execution streaming cards, Group Members sheet, compact bottom-host drawer, and on-demand background run guard.
+- [x] **Prompt-Guided Grok Bot Data Import**: 2-step Settings import wizard on macOS & Web supporting JSON, Markdown, and OpenMausBot `grok-bot-export` v1 files with secret redaction, conflict handling, and SQLite `instructions` / `memory` / `pausedRoutines` editing in Bot Inspector.
+- [x] **Local OpenAI-Compatible Core Tools & Guardrails**: Built-in read-only & engineering tools for local/OpenAI-compatible bots, repetition-loop fuse, and Active Tools visibility across macOS, iPhone, Android, and Web.
+
+---
+
 ### v0.5+ — Ecosystem & Community Contributions *(Exploring / Help Wanted)*
 
 - [ ] **iOS Live Activity & Push Enhancements**: Display active Chief delegation progress (specialist name, tool step count, elapsed time) on the Lock Screen and Dynamic Island during long multi-tool runs.
-- [ ] **Native Android Client (Jetpack Compose)**: Reuse the exact `v0.3.1` REST + SSE + Pairing protocol (planned after Apple clients or open for community collaboration).
 - [ ] **Additional UI Locales (`i18n.js`)**: Japanese, Korean, Spanish, Portuguese, French, German, etc. — PRs very welcome!
 - [ ] **Voice & Scheduled Workflows**: Local TTS playback and scheduled background check-ins reporting back to Chief.
 

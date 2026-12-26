@@ -2,7 +2,7 @@
 
 **English** | [简体中文](./README_ZH.md) | [API Protocol](./docs/API.md) | [Roadmap](./ROADMAP.md) | [Contributing](./CONTRIBUTING.md)
 
-A **Grok-style native macOS, iPhone & Web AI messenger** built for **Google AI & Antigravity subscribers** — powered by **100% ToS-compliant Official Antigravity ACP (`agy acp --stdio`)** and **local OpenAI-compatible LLMs** (`oMLX`, `LM Studio`, `Ollama`, or custom endpoints), delivering the **CEO-led multi-agent bot squad** that Gemini Agent lacks.
+A **Grok-style native macOS, iPhone, Android & Web AI messenger** built for **Google AI & Antigravity subscribers** — powered by **100% ToS-compliant Official Antigravity ACP (`agy acp --stdio`)** and **local OpenAI-compatible LLMs** (`oMLX`, `LM Studio`, `Ollama`, or custom endpoints), delivering the **CEO-led multi-agent bot squad** that Gemini Agent lacks.
 
 Zero external npm dependencies. Built with pure Node.js ESM (`node:sqlite` WAL persistence — 100% local data, zero cloud training), standalone native SwiftUI apps for macOS & iPhone, and optional Antigravity Aux Pane Sidecar integration (`sidecars/client/sidecar.json`).
 
@@ -19,7 +19,8 @@ Zero external npm dependencies. Built with pure Node.js ESM (`node:sqlite` WAL p
 - **File & Image Attachments**: Attach files or images via the paperclip button or paste screenshots directly from clipboard; ACP bots inspect local paths via `read_file`, while local models receive inlined text/code excerpts.
 - **Privacy-First Local LLM Support**: Route specialist bots (such as casual chat or sensitive local tasks) to your local OpenAI-compatible server (`oMLX`, `LM Studio`, `Ollama`) so private prompts never leave your machine.
 - **Clean CEO-First Onboarding, Delegation & Group Chats**: Starts with a single **Chief (CEO)** orchestrator. In **Chief Delegation Mode**, ask Chief directly to spin up specialists or delegate multi-step tasks with real-time execution tracking and synthesized reports, or create bots/groups via `+` and mention members (`@BotName`) inside group channels.
-- **Native macOS, iPhone & Web/PWA Clients**: Run as a standalone native macOS app (`AgyBot.app`), pair the native SwiftUI iPhone companion app (`AgyBotIOS`, iOS 17+) in 2 seconds via QR code over Tailscale Serve HTTPS, or use the Web/PWA console inside Antigravity Aux Pane — with built-in `Auto / Direct / Custom` **ACP Upstream Proxy** controls.
+- **Native macOS, iPhone, Android & Web/PWA Clients**: Run as a standalone native macOS app (`AgyBot.app`), pair the native SwiftUI iPhone (`AgyBotIOS`, iOS 17+) or Jetpack Compose Android (`AgyBot-Android`, Android 8+, zero GMS) companion app in 2 seconds via QR code over Tailscale Serve HTTPS, or use the Web/PWA console inside Antigravity Aux Pane — with built-in `Auto / Direct / Custom` **ACP Upstream Proxy** controls.
+- **Prompt-Guided Grok Bot Import & Local LLM Tools**: Migrate existing Grok Bot / OpenMausBot personas, instructions, memories, skills, and paused routines via the 2-step Settings import wizard (with automatic secret redaction), and empower local OpenAI-compatible models with built-in read-only/engineering tools and loop guardrails.
 - **Interactive Tool Approval & Image Preview**: Approve or reject ACP tool calls inline in the chat pane, and preview generated local images full-screen via `/api/media` Lightbox.
 - **Bilingual UI (EN / 中文) & Extensible i18n**: Switch live between English and Chinese in the header (`EN / 中文`), with modular locale dictionaries in [`sidecars/client/web/i18n.js`](./sidecars/client/web/i18n.js).
 
@@ -83,6 +84,14 @@ Connect your iPhone to your host Mac's Agy Bot over Tailscale Serve HTTPS with f
   ```
 - **Option B — Build Directly with Xcode**: Open `clients/apple/AgyBotIOS/AgyBotIOS.xcodeproj` in Xcode, select your personal Apple Development Team under **Signing & Capabilities**, and press **Run (`⌘R`)** on your iPhone (or run `bash scripts/build-ios-ipa.sh` to package an unsigned `.ipa`).
 - **2-Second QR Pairing**: On your host Mac, ensure Tailscale Serve is active (`tailscale serve --bg --https=8790 http://127.0.0.1:8790`), open **Settings (`⌘,`) → Pairing**, and scan the QR code from the iPhone app.
+
+### Native Android Companion App (Android 8.0+ / API 26+, Pure OSS)
+
+Connect your Android phone to your host Mac's Agy Bot over Tailscale Serve HTTPS with a pure open-source, zero-GMS Jetpack Compose client (CameraX + ZXing QR pairing, Room local cache, Android Keystore AES-256-GCM credentials, live thinking/tool streaming cards, Group Members sheet, and on-demand background run guard):
+
+- **Option A — Install Signed Release APK (Recommended)**: Download `AgyBot-Android-v*.apk` from [GitHub Releases](https://github.com/JerryXiong/agy-bot/releases/latest) (signed with dedicated open-source certificate `CN=JerryXiong OSS`, SHA-256 `ccb5ec3b78b0a2fbd7f2cdb1ca0ce4866ceeec8a37f3eb3e5a187750497d43aa`).
+- **Option B — Build from Source**: Run `bash scripts/build-android-apk.sh` (requires JDK 17 + Android SDK).
+- **2-Second QR Pairing**: Open **Settings → Scan QR / Pair Remote Host** and scan your host Mac's pairing QR code (`Settings → Pairing`).
 
 ### Option 1: Git Clone Directly into Antigravity Plugins (IDE Aux Pane)
 
@@ -190,7 +199,7 @@ node scripts/package-release.mjs --repo JerryXiong/agy-bot
 
 ## Community & Roadmap
 
-- **Official Roadmap**: [ROADMAP.md](./ROADMAP.md) — milestone progress across Web/PWA (`v0.2.x`), native macOS (`v0.3.x`), native iPhone (`v0.4.0`), and `v0.5+`
+- **Official Roadmap**: [ROADMAP.md](./ROADMAP.md) — milestone progress across Web/PWA (`v0.2.x`), native macOS (`v0.3.x`), native iPhone (`v0.4.0`), native Android & Grok Import (`v0.4.1`), and `v0.5+`
 - **Contributing Guide**: [CONTRIBUTING.md](./CONTRIBUTING.md)
 - **GitHub Discussions**: [Questions, Ideas & Showcases](https://github.com/JerryXiong/agy-bot/discussions)
 - **Telegram Group**: [Join Agy-Bot Community](https://t.me/+OhK8Gws9NpgwNzU1)

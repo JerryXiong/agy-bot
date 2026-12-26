@@ -64,10 +64,19 @@
 
 ---
 
+### v0.4.1 — Android 原生客户端（Jetpack Compose）、Grok Bot 数据导入与本地模型工具链（已发布）
+
+**交付目标**：独立发行的纯开源零 GMS Android 伴侣应用（`AgyBot-Android-v0.4.1.apk`，Android 8+）、macOS 与 Web 双端 Grok Bot / OpenMausBot 数据迁移向导，以及本地 OpenAI 兼容模型工具调用与循环熔断保护。
+
+- [x] **Android 原生客户端（Jetpack Compose）**：纯开源零 GMS 架构（CameraX + ZXing 扫码配对、Room 本地缓存、Android Keystore AES-256-GCM 凭据加密），对齐 Mac 端 7 分组 ACP + 本地 Provider 模型列表、实时思考与工具执行流式卡片、群成员列表弹窗、紧凑抽屉底部主机状态与按需前台服务保活。
+- [x] **Grok Bot 数据迁移向导**：macOS 与 Web 设置页新增 2 步导入向导，原生兼容 JSON、Markdown 与 OpenMausBot `grok-bot-export` v1 格式，内置敏感凭据自动脱敏、冲突处理，以及检查器内的 `instructions` / `memory` / `pausedRoutines` 持久化编辑。
+- [x] **本地 OpenAI 兼容模型工具链与护栏**：为本地 / 第三方 OpenAI 兼容模型补齐内置只读与工程工具、重复循环熔断保护，并在 macOS / iPhone / Android / Web 四端展示当前启用工具。
+
+---
+
 ### v0.5+ — 社区共建与远期扩展（探索 / 欢迎参与）
 
 - [ ] **iOS 灵动岛 Live Activity 与推送增强**：Chief 派活给专员执行长耗时多工具任务时，在锁屏与灵动岛实时展示执行专员、工具步数与已耗时。
-- [ ] **Android 原生客户端（Jetpack Compose）**：复用同一套 `v0.3.1` REST + SSE + 配对协议（在 Apple 双端之后推进，也欢迎社区共同构建）。
 - [ ] **更多界面语言包（`i18n.js`）**：欢迎社区补充日语、韩语、西语、葡语、法语、德语等词条。
 - [ ] **语音与自动化探索**：本地 TTS 播报，以及定时后台巡检任务主动向 Chief 汇报。
 

@@ -2,7 +2,7 @@
 
 [English](./README.md) | **简体中文** | [客户端协议](./docs/API_ZH.md) | [官方路线图](./ROADMAP_ZH.md) | [贡献指南](./CONTRIBUTING.md)
 
-专为 **Google AI / Antigravity 订阅用户** 打造的 **macOS + iPhone + Web 三端原生 AI 聊天客户端**——兼具 Grok 风格极简交互与 Gemini 旗舰模型，**100% 合规调用官方 ACP 协议（`agy acp --stdio`）**，支持按专员混搭本机 **OpenAI 兼容本地模型**（`oMLX`、`LM Studio`、`Ollama`），并提供 Gemini Agent 缺失的 **CEO 领衔多 Bot 管家团**。
+专为 **Google AI / Antigravity 订阅用户** 打造的 **macOS + iPhone + Android + Web 四端原生 AI 聊天客户端**——兼具 Grok 风格极简交互与 Gemini 旗舰模型，**100% 合规调用官方 ACP 协议（`agy acp --stdio`）**，支持按专员混搭本机 **OpenAI 兼容本地模型**（`oMLX`、`LM Studio`、`Ollama`），并提供 Gemini Agent 缺失的 **CEO 领衔多 Bot 管家团**。
 
 纯原生 Node.js ESM（内置 `node:sqlite` WAL 本地持久化，零云端训练、**零第三方 npm 依赖**），提供独立原生 SwiftUI macOS / iPhone 客户端，同时也支持 Antigravity Aux Pane Sidecar（`sidecars/client/sidecar.json`）。
 
@@ -19,7 +19,8 @@
 - **真文件与剪贴板截图附件**：支持点击回形针上传文件/图片或在输入框直接 `Cmd/Ctrl+V` 粘贴截图；ACP 专员直接用 `read_file` 看图读文件，本地模型自动内联文本/代码片段。
 - **隐私对话纯本地跑**：任意专员均可一键切换至本机 OpenAI 兼容服务端点（`oMLX`、`LM Studio`、`Ollama`），闲聊与敏感信息数据不出本机。
 - **极简开箱、CEO 派活协同 & 自由拉群**：初次安装默认只有 **首席执行官（CEO）** 一个角色。支持 **首席（CEO）派活模式**——直接向首席提需求即可自动分派给对应专员执行并汇总结论，也可随时让首席新建专员或通过 `+` 手动建群（支持 `@专员名称` 精准接力发言）。
-- **macOS + iPhone 原生客户端 & Web/PWA 三端全齐**：支持独立原生 macOS 桌面端（`AgyBot.app`）、原生 SwiftUI iPhone 伴侣端（`AgyBotIOS`，iOS 17+，配合 Tailscale Serve HTTPS 扫码 2 秒配对）以及 Antigravity Aux Pane / Web PWA；同时内置 `自动检测 / 直连 / 自定义` **ACP 上游代理**开关。
+- **macOS + iPhone + Android + Web/PWA 四端全齐**：支持独立原生 macOS 桌面端（`AgyBot.app`）、原生 SwiftUI iPhone 伴侣端（`AgyBotIOS`，iOS 17+）、纯开源零 GMS 原生 Android 伴侣端（`AgyBot-Android`，Android 8+，Jetpack Compose）以及 Antigravity Aux Pane / Web PWA；同时内置 `自动检测 / 直连 / 自定义` **ACP 上游代理**开关。
+- **Grok Bot 数据迁移向导 & 本地模型工具链**：支持在 Mac / Web 设置页通过 2 步向导一键迁移 Grok Bot / OpenMausBot 人设、指令、记忆、技能与例程（内置敏感凭据自动脱敏）；本地 OpenAI 兼容模型支持内置只读/工程工具调用与循环熔断保护。
 - **交互式权限审批 & 图片大图预览**：直接在对话流内确认或拒绝 ACP 工具调用权限；生成的本地图片支持点击缩略图并全屏 Lightbox 放大查看。
 - **中英双语即时切换**：顶部栏支持 `EN / 中文` 一键切换，词条结构模块化存放在 [`sidecars/client/web/i18n.js`](./sidecars/client/web/i18n.js)，欢迎社区补充日语、葡语等更多语言。
 
@@ -83,6 +84,14 @@
   ```
 - **方式 B — Xcode 真机编译**：用 Xcode 打开 `clients/apple/AgyBotIOS/AgyBotIOS.xcodeproj`，在 **Signing & Capabilities** 选择自己的个人 Apple Development Team 后按 **`⌘R`** 安装到真机（也可运行 `bash scripts/build-ios-ipa.sh` 打包未签名 `.ipa`）。
 - **扫码 2 秒配对**：先在宿主机开启 `tailscale serve --bg --https=8790 http://127.0.0.1:8790`，再打开 Mac 客户端 **设置（`⌘,`）→ 远程配对**，用 iPhone 客户端扫码即可连上。
+
+### 原生 Android 伴侣客户端（Android 8.0+ / API 26+，纯开源零 GMS）
+
+基于 Kotlin + Jetpack Compose 打造的纯开源零 GMS 原生 Android 伴侣端（CameraX + ZXing 扫码配对、Room 本地缓存、Android Keystore AES-256-GCM 凭据加密、思考与工具调用实时流式卡片、群成员列表弹窗、后台任务按需保活前台服务）：
+
+- **方式 A — 直接安装开源签名 APK（推荐）**：前往 [GitHub Releases](https://github.com/JerryXiong/agy-bot/releases/latest) 下载 `AgyBot-Android-v*.apk`（使用开源专属证书 `CN=JerryXiong OSS` 签名，SHA-256 `ccb5ec3b78b0a2fbd7f2cdb1ca0ce4866ceeec8a37f3eb3e5a187750497d43aa`）。
+- **方式 B — 本地源码编译**：运行 `bash scripts/build-android-apk.sh`（需 JDK 17 与 Android SDK）。
+- **扫码 2 秒配对**：在 Android 端打开 **设置 → 扫码配对 / 添加远程主机**，扫描宿主机 Mac 客户端 **设置（`⌘,`）→ 远程配对** 中的二维码即可接入。
 
 ### 方式一：直接克隆到 Antigravity 插件目录（IDE 侧边栏）
 
@@ -189,7 +198,7 @@ node scripts/package-release.mjs --repo JerryXiong/agy-bot
 
 ## 路线图与社区交流
 
-- **官方路线图（Roadmap）**：[ROADMAP_ZH.md](./ROADMAP_ZH.md) — 从 Web/PWA（`v0.2.x`）、原生 macOS（`v0.3.x`）、原生 iPhone（`v0.4.0`）到 `v0.5+` 的演进进度
+- **官方路线图（Roadmap）**：[ROADMAP_ZH.md](./ROADMAP_ZH.md) — 从 Web/PWA（`v0.2.x`）、原生 macOS（`v0.3.x`）、原生 iPhone（`v0.4.0`）、原生 Android 与 Grok 导入（`v0.4.1`）到 `v0.5+` 的演进进度
 - **贡献指南**：[CONTRIBUTING.md](./CONTRIBUTING.md)
 - **GitHub Discussions**：[问答、建议与玩法分享](https://github.com/JerryXiong/agy-bot/discussions)
 - **Telegram 交流群**：[点击加入 Agy-Bot 开源交流群](https://t.me/+OhK8Gws9NpgwNzU1)

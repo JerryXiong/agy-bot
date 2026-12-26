@@ -5,7 +5,7 @@
     {
       "name": "agy-bot",
       "displayName": "Agy Bot",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "description": "Multi-agent IM workbench inside Antigravity powered by Official ACP (agy acp --stdio) and local OpenAI-compatible LLMs (oMLX, LM Studio, Ollama).",
       "logo": "https://raw.githubusercontent.com/JerryXiong/agy-bot/main/assets/logo.svg",
       "suggestedPrompts": [
@@ -32,8 +32,8 @@
       ],
       "source": {
         "type": "archive",
-        "url": "https://github.com/JerryXiong/agy-bot/releases/download/v0.4.0/agy-bot-v0.4.0.zip",
-        "sha256": "1474dc19481378a8eaeba46d9820e6c11185c7c7d96bf6f2789bbcf4005aa1ed"
+        "url": "https://github.com/JerryXiong/agy-bot/releases/download/v0.4.1/agy-bot-v0.4.1.zip",
+        "sha256": "20c571a7cabcc9a65aad528122bcf223c1aff7689bd807e27b7864ddfc483dc9"
       }
     }
   ]
