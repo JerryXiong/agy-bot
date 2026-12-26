@@ -780,4 +780,77 @@ public actor AgyBotAPIClient {
         )
         return try await performJSON(req, as: GrokImportCommitResponse.self)
     }
+
+    // MARK: - Scheduled Jobs (v0.5.0)
+
+    public func listScheduledJobs(botId: String? = nil) async throws -> ScheduledJobsListResponse {
+        let query = botId.map { [URLQueryItem(name: "botId", value: $0)] } ?? []
+        let req = try makeRequest(method: "GET", path: "/api/jobs", queryItems: query, timeout: 12)
+        return try await performJSON(req, as: ScheduledJobsListResponse.self)
+    }
+
+    public func createScheduledJob(_ input: ScheduledJobInput) async throws -> ScheduledJobMutationResponse {
+        let body = try encoder.encode(input)
+        let req = try makeRequest(method: "POST", path: "/api/jobs", body: body, contentType: "application/json", timeout: 15)
+        return try await performJSON(req, as: ScheduledJobMutationResponse.self)
+    }
+
+    public func updateScheduledJob(id: String, patch: ScheduledJobInput) async throws -> ScheduledJobMutationResponse {
+        let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let body = try encoder.encode(patch)
+        let req = try makeRequest(method: "PATCH", path: "/api/jobs/\(encodedId)", body: body, contentType: "application/json", timeout: 15)
+        return try await performJSON(req, as: ScheduledJobMutationResponse.self)
+    }
+
+    public func deleteScheduledJob(id: String) async throws -> ScheduledJobMutationResponse {
+        let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let req = try makeRequest(method: "DELETE", path: "/api/jobs/\(encodedId)", timeout: 12)
+        return try await performJSON(req, as: ScheduledJobMutationResponse.self)
+    }
+
+    public func runScheduledJobNow(id: String) async throws -> ScheduledJobRunNowResponse {
+        let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let req = try makeRequest(method: "POST", path: "/api/jobs/\(encodedId)/run", timeout: 15)
+        return try await performJSON(req, as: ScheduledJobRunNowResponse.self)
+    }
+
+    public func listScheduledJobRuns(jobId: String? = nil, limit: Int = 30) async throws -> ScheduledJobRunsResponse {
+        if let jobId, !jobId.isEmpty {
+            let encodedId = jobId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? jobId
+            let req = try makeRequest(
+                method: "GET",
+                path: "/api/jobs/\(encodedId)/runs",
+                queryItems: [URLQueryItem(name: "limit", value: "\(limit)")],
+                timeout: 12
+            )
+            return try await performJSON(req, as: ScheduledJobRunsResponse.self)
+        }
+        let req = try makeRequest(
+            method: "GET",
+            path: "/api/job-runs",
+            queryItems: [URLQueryItem(name: "limit", value: "\(limit)")],
+            timeout: 12
+        )
+        return try await performJSON(req, as: ScheduledJobRunsResponse.self)
+    }
+
+    public func convertBotRoutines(botId: String) async throws -> ConvertRoutinesResponse {
+        let encodedId = botId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? botId
+        let req = try makeRequest(method: "POST", path: "/api/bots/\(encodedId)/routines/convert", timeout: 15)
+        return try await performJSON(req, as: ConvertRoutinesResponse.self)
+    }
+
+    public func resolveScheduledJobApproval(id: String, decision: String) async throws -> ScheduledJobApprovalResolveResponse {
+        struct Payload: Encodable { let decision: String }
+        let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let body = try encoder.encode(Payload(decision: decision))
+        let req = try makeRequest(
+            method: "POST",
+            path: "/api/jobs/approvals/\(encodedId)/resolve",
+            body: body,
+            contentType: "application/json",
+            timeout: 15
+        )
+        return try await performJSON(req, as: ScheduledJobApprovalResolveResponse.self)
+    }
 }

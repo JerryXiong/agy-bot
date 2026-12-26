@@ -22,8 +22,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -335,6 +338,173 @@ fun SettingsSheetContent(
                 checked = uiState.backgroundGuardEnabled,
                 onCheckedChange = { store.setBackgroundGuardEnabled(it) },
             )
+        }
+
+        // Scheduled Jobs & Pending Approvals (v0.5.0)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Rounded.Schedule,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.jobs_section_title, uiState.scheduledJobs.size),
+                    color = colors.subtleText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = { store.refreshScheduledJobs() },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.reconnect_now),
+                        tint = colors.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            if (uiState.scheduledJobApprovals.isNotEmpty()) {
+                for (appr in uiState.scheduledJobApprovals) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.warning.copy(alpha = 0.12f))
+                            .border(1.dp, colors.warning.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val botName = uiState.entities.firstOrNull { it.id == appr.botId }?.name ?: appr.botId
+                        Text(
+                            text = "${stringResource(R.string.jobs_pending_approval_badge)} · $botName",
+                            color = colors.warning,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(appr.summary, color = colors.textPrimary, fontSize = 13.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = stringResource(R.string.jobs_approve),
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.accent)
+                                    .clickable { store.resolveScheduledJobApproval(appr.id, true) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.jobs_reject),
+                                color = colors.danger,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.danger.copy(alpha = 0.12f))
+                                    .clickable { store.resolveScheduledJobApproval(appr.id, false) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (uiState.scheduledJobs.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.jobs_empty_mobile_hint),
+                    color = colors.textSecondary,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.elevatedSurface)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.elevatedSurface)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(12.dp)),
+                ) {
+                    uiState.scheduledJobs.forEachIndexed { idx, job ->
+                        val botName = uiState.entities.firstOrNull { it.id == job.botId }?.name ?: job.botId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = job.title,
+                                        color = colors.textPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (job.source == "grok_import") {
+                                        Text(
+                                            text = "Grok",
+                                            color = colors.accent,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(colors.accent.copy(alpha = 0.14f))
+                                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "$botName · ${job.scheduleKind} ${job.scheduleExpr}" +
+                                        if (job.lastStatus.isNotBlank()) " · ${job.lastStatus}" else "",
+                                    color = colors.textSecondary,
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = { store.runScheduledJobNow(job.id) },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    Icons.Rounded.PlayArrow,
+                                    contentDescription = stringResource(R.string.jobs_run_now),
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                            Switch(
+                                checked = job.enabled,
+                                onCheckedChange = { store.toggleScheduledJob(job.id, it) },
+                            )
+                        }
+                        if (idx < uiState.scheduledJobs.lastIndex) {
+                            HorizontalDivider(color = colors.hairline)
+                        }
+                    }
+                }
+            }
         }
 
         // App & Host Info

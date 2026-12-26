@@ -89,7 +89,8 @@ curl -X POST "https://my-mac.tail1234.ts.net:8790/api/pairing/exchange" \
 | 权限与中断 | `POST /api/permissions/:id` / `POST /api/runs/:id/cancel` / `POST /api/runs/:id/promote` | 审批/拒绝 ACP 工具权限、停止运行/排队任务，或将排队中消息提权并打断当前轮立即执行 |
 | 多会话归档 | `GET/POST /api/bots/:id/sessions` / `POST .../activate` / `DELETE .../:sessionId` | 归档当前会话并开启空白新 Session、查看历史会话、切回旧会话（支持 ACP `session/resume` 恢复）与删除归档 |
 | 上下文占用 | `entity.contextUsage` | 自动汇总 ACP `usage_update` 与宿主机 `transcript.jsonl` 末步真实上下文窗口占比（`used` / `windowSize` / `percent` / `cacheReadTokens`） |
-| Grok Bot 导入 | `GET /api/import/grok/prompt`、`POST /api/import/grok/preview`、`POST /api/import/grok/commit` | 获取中英引导迁移 Prompt、宽松解析 JSON/Markdown 并自动脱敏与冲突检测、事务化创建或覆盖专员（持久化 `instructions`、`memory` 与只读 `pausedRoutines`） |
+| Grok Bot 导入 | `GET /api/import/grok/prompt`、`POST /api/import/grok/preview`、`POST /api/import/grok/commit` | 获取中英引导迁移 Prompt、宽松解析 JSON/Markdown 并自动脱敏与冲突检测、事务化创建或覆盖专员（持久化 `instructions`、`memory`、`pausedRoutines` 并自动生成默认暂停的定时任务） |
+| 定时任务 | `GET/POST /api/jobs`、`PATCH/DELETE /api/jobs/:id`、`POST /api/jobs/:id/run`、`GET /api/job-runs`、`POST /api/bots/:id/routines/convert`、`POST /api/jobs/approvals/:id/resolve` | 专员级定时任务 CRUD、立即运行（Run Now）、幂等执行台账、Grok 导入例程一键转换及持久化外部操作审批门禁（SSE：`jobs_updated` / `job_run_updated` / `job_approval_updated`） |
 | 实时流 | `GET /api/events` | SSE 事件流，支持 `id:` 编号、`Last-Event-ID` 补发与 `auth_revoked` 通知 |
 
 ---

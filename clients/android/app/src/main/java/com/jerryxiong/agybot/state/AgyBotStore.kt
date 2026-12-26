@@ -14,6 +14,8 @@ import com.jerryxiong.agybot.data.api.AttachmentItem
 import com.jerryxiong.agybot.data.api.BotSessionInfo
 import com.jerryxiong.agybot.data.api.ChatMessage
 import com.jerryxiong.agybot.data.api.Entity
+import com.jerryxiong.agybot.data.api.JobApprovalUpdatedSsePayload
+import com.jerryxiong.agybot.data.api.JobsUpdatedSsePayload
 import com.jerryxiong.agybot.data.api.LocalModelGroup
 import com.jerryxiong.agybot.data.api.LocalModelItem
 import com.jerryxiong.agybot.data.api.LocalSettingsUpdatedPayload
@@ -22,6 +24,8 @@ import com.jerryxiong.agybot.data.api.ModelProviderConfig
 import com.jerryxiong.agybot.data.api.ModelProvidersUpdatedPayload
 import com.jerryxiong.agybot.data.api.PairingUriParser
 import com.jerryxiong.agybot.data.api.PendingPermission
+import com.jerryxiong.agybot.data.api.ScheduledJob
+import com.jerryxiong.agybot.data.api.ScheduledJobApproval
 import com.jerryxiong.agybot.data.api.ServerProfile
 import com.jerryxiong.agybot.data.api.SseClient
 import com.jerryxiong.agybot.data.api.SseEvent
@@ -62,6 +66,8 @@ data class AgyBotUiState(
     val loadingOlderThreadId: String? = null,
     val activeRuns: List<ActiveRunInfo> = emptyList(),
     val pendingPermissions: List<PendingPermission> = emptyList(),
+    val scheduledJobs: List<ScheduledJob> = emptyList(),
+    val scheduledJobApprovals: List<ScheduledJobApproval> = emptyList(),
     val acpModels: List<AcpModelInfo> = emptyList(),
     val localModels: List<LocalModelItem> = emptyList(),
     val modelProviders: List<ModelProviderConfig> = emptyList(),
@@ -501,6 +507,8 @@ class AgyBotStore(private val appContext: Context) {
                         threadMeta = boot.threadMeta,
                         activeRuns = liveRuns,
                         pendingPermissions = boot.pendingPermissions,
+                        scheduledJobs = boot.scheduledJobs,
+                        scheduledJobApprovals = boot.scheduledJobApprovals,
                         acpModels = boot.acpModels,
                         localModels = boot.resolvedLocalModels,
                         modelProviders = boot.modelProviders,
@@ -752,6 +760,79 @@ class AgyBotStore(private val appContext: Context) {
                     val models = payload.localLlm?.models ?: return@launch
                     _state.update { s -> s.copy(localModels = models) }
                 }
+
+                "jobs_updated" -> {
+                    val payload = runCatching {
+                        AgyJson.decodeFromString<JobsUpdatedSsePayload>(ev.data)
+                    }.getOrNull() ?: return@launch
+                    _state.update { s -> s.copy(scheduledJobs = payload.jobs) }
+                }
+
+                "job_approval_updated" -> {
+                    val payload = runCatching {
+                        AgyJson.decodeFromString<JobApprovalUpdatedSsePayload>(ev.data)
+                    }.getOrNull() ?: return@launch
+                    _state.update { s -> s.copy(scheduledJobApprovals = payload.pendingApprovals) }
+                }
+            }
+        }
+    }
+
+    fun refreshScheduledJobs() {
+        val client = apiClient ?: return
+        scope.launch {
+            runCatching {
+                val res = client.listScheduledJobs()
+                _state.update { s ->
+                    s.copy(
+                        scheduledJobs = res.jobs,
+                        scheduledJobApprovals = res.pendingApprovals,
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleScheduledJob(jobId: String, enabled: Boolean) {
+        val client = apiClient ?: return
+        scope.launch {
+            runCatching {
+                val res = client.toggleScheduledJob(jobId, enabled)
+                res.job?.let { updated ->
+                    _state.update { s ->
+                        s.copy(scheduledJobs = s.scheduledJobs.map { if (it.id == updated.id) updated else it })
+                    }
+                }
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to update job")
+            }
+        }
+    }
+
+    fun runScheduledJobNow(jobId: String) {
+        val client = apiClient ?: return
+        scope.launch {
+            runCatching {
+                client.runScheduledJobNow(jobId)
+                showToast("Triggered")
+                refreshScheduledJobs()
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to run job")
+            }
+        }
+    }
+
+    fun resolveScheduledJobApproval(approvalId: String, approve: Boolean) {
+        val client = apiClient ?: return
+        scope.launch {
+            runCatching {
+                client.resolveScheduledJobApproval(approvalId, if (approve) "approve" else "reject")
+                _state.update { s ->
+                    s.copy(scheduledJobApprovals = s.scheduledJobApprovals.filterNot { it.id == approvalId })
+                }
+                refreshScheduledJobs()
+            }.onFailure { err ->
+                showToast(err.message ?: "Failed to resolve approval")
             }
         }
     }

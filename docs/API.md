@@ -386,9 +386,22 @@ data: {"threadId":"chief","message":{"id":"msg_...","seq":108,"updatedSeq":108,"
 | --- | --- | --- |
 | `/api/import/grok/prompt?lang=en\|zh` | `GET` | Fetch the bilingual guided export prompt users send to Grok Bot. |
 | `/api/import/grok/preview` | `POST` | Parse raw JSON or Markdown Grok Bot output (`{ rawText, filename?, lang? }`), redact secrets, detect name conflicts, and return reviewable bot items (`sandbox: true` by default). |
-| `/api/import/grok/commit` | `POST` | Commit selected preview items (`{ items: [...] }`), creating copies or overwriting existing specialists while persisting `instructions`, `memory`, and reference-only `pausedRoutines`. |
+| `/api/import/grok/commit` | `POST` | Commit selected preview items (`{ items: [...] }`), creating copies or overwriting existing specialists while persisting `instructions`, `memory`, `pausedRoutines`, and auto-creating paused `scheduled_jobs` (`source: "grok_import"`). |
 
 Bot entities also support optional `instructions` (string), `memory` (string), and `pausedRoutines` (`Array<{ title, schedule, description, status: "paused" }>`) fields on `POST /api/bots` and `PATCH /api/bots/:id`.
+
+### Scheduled Jobs & Autonomous Routines (`v0.5.0+`)
+
+| Endpoint | Method | Purpose |
+| --- | --- | --- |
+| `/api/jobs` | `GET` / `POST` | List scheduled jobs (`?botId=...`) + pending approvals, or create a scheduled job (`daily` / `weekly` / `interval` / `cron`, `missedPolicy`, `notifyPolicy`, `escalateToChief`, `timeoutMs`). |
+| `/api/jobs/:id` | `GET` / `PATCH` / `DELETE` | Inspect, update/toggle, or delete a scheduled job. |
+| `/api/jobs/:id/run` | `POST` | Trigger immediate manual **Run Now** execution (returns `202` with run record). |
+| `/api/jobs/:id/runs` / `/api/job-runs` | `GET` | Fetch idempotent run ledger history (`?limit=30`). |
+| `/api/bots/:id/routines/convert` | `POST` | Idempotently convert a bot's Grok-imported `pausedRoutines` into paused `scheduled_jobs`. |
+| `/api/jobs/approvals` / `/api/jobs/approvals/:id/resolve` | `GET` / `POST` | List durable SQLite job approvals (`waiting_approval`) and approve or reject (`{ decision: "approve" \| "reject" }`). |
+
+SSE events: `jobs_updated`, `job_run_updated`, `job_approval_updated`.
 
 ---
 

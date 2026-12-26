@@ -109,6 +109,10 @@ public final class AppStore {
     public var pendingPermissions: [String: PendingPermission] = [:]
     public var permissionGrants: [PermissionGrant] = []
     public var permissionGrantsSupported: Bool = true
+    public var scheduledJobs: [ScheduledJob] = []
+    public var scheduledJobRuns: [ScheduledJobRun] = []
+    public var scheduledJobApprovals: [ScheduledJobApproval] = []
+    public var isMutatingJob: Bool = false
     public var composerDrafts: [String: String] = [:]
     public var pendingAttachments: [AttachmentItem] = []
     public var isUploadingAttachment: Bool = false
@@ -566,6 +570,9 @@ public final class AppStore {
         self.pendingPermissions.removeAll()
         self.permissionGrants = []
         self.permissionGrantsSupported = true
+        self.scheduledJobs = []
+        self.scheduledJobRuns = []
+        self.scheduledJobApprovals = []
         self.hasBootstrappedOnce = false
         self.connectionStatus = .connecting
 
@@ -727,6 +734,9 @@ public final class AppStore {
         }
         permissionGrants = boot.permissionGrants ?? []
         permissionGrantsSupported = true
+        scheduledJobs = boot.scheduledJobs ?? []
+        scheduledJobRuns = boot.scheduledJobRuns ?? []
+        scheduledJobApprovals = boot.scheduledJobApprovals ?? []
 
         hasBootstrappedOnce = true
         restoreSelectedThread()
@@ -981,6 +991,22 @@ public final class AppStore {
                 h.acpProxy = proxy
                 serverHealth = h
             }
+
+        case .jobsUpdated(let jobs):
+            scheduledJobs = jobs
+
+        case .jobRunUpdated(let run):
+            if let idx = scheduledJobRuns.firstIndex(where: { $0.id == run.id }) {
+                scheduledJobRuns[idx] = run
+            } else {
+                scheduledJobRuns.insert(run, at: 0)
+                if scheduledJobRuns.count > 60 {
+                    scheduledJobRuns = Array(scheduledJobRuns.prefix(60))
+                }
+            }
+
+        case .jobApprovalUpdated(let pending):
+            scheduledJobApprovals = pending
 
         case .superseded(let reason):
             if reason != "replaced" {
@@ -1574,6 +1600,7 @@ public final class AppStore {
             upsertEntityInMemory(entity)
             try? await cacheStore?.upsertEntity(entity)
         }
+        await refreshScheduledJobs()
         if let first = res.created.first ?? res.updated.first {
             selectThread(first.id)
         }
@@ -1587,6 +1614,103 @@ public final class AppStore {
             )
         )
         return res
+    }
+
+    // MARK: - Scheduled Jobs (v0.5.0)
+
+    public func refreshScheduledJobs() async {
+        guard let apiClient else { return }
+        async let jobsTask = try? apiClient.listScheduledJobs()
+        async let runsTask = try? apiClient.listScheduledJobRuns(limit: 40)
+        if let res = await jobsTask {
+            scheduledJobs = res.jobs
+            if let pending = res.pendingApprovals {
+                scheduledJobApprovals = pending
+            }
+        }
+        if let runsRes = await runsTask {
+            scheduledJobRuns = runsRes.runs
+        }
+    }
+
+    public func createScheduledJob(_ input: ScheduledJobInput) async throws -> ScheduledJob? {
+        guard let apiClient else {
+            throw APIError.httpError(status: 503, code: "offline", message: t(.modelsOfflineHint))
+        }
+        isMutatingJob = true
+        defer { isMutatingJob = false }
+        let res = try await apiClient.createScheduledJob(input)
+        await refreshScheduledJobs()
+        return res.job
+    }
+
+    public func updateScheduledJob(id: String, patch: ScheduledJobInput) async throws -> ScheduledJob? {
+        guard let apiClient else {
+            throw APIError.httpError(status: 503, code: "offline", message: t(.modelsOfflineHint))
+        }
+        isMutatingJob = true
+        defer { isMutatingJob = false }
+        let res = try await apiClient.updateScheduledJob(id: id, patch: patch)
+        if let job = res.job {
+            if let idx = scheduledJobs.firstIndex(where: { $0.id == job.id }) {
+                scheduledJobs[idx] = job
+            } else {
+                scheduledJobs.insert(job, at: 0)
+            }
+        }
+        return res.job
+    }
+
+    public func deleteScheduledJob(id: String) async {
+        guard let apiClient else { return }
+        isMutatingJob = true
+        defer { isMutatingJob = false }
+        do {
+            _ = try await apiClient.deleteScheduledJob(id: id)
+            scheduledJobs.removeAll { $0.id == id }
+            scheduledJobRuns.removeAll { $0.jobId == id }
+            scheduledJobApprovals.removeAll { $0.jobId == id }
+            showToast(t(.jobsDeletedToast))
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func runScheduledJobNow(id: String) async {
+        guard let apiClient else { return }
+        do {
+            _ = try await apiClient.runScheduledJobNow(id: id)
+            showToast(t(.jobsRunStartedToast))
+            await refreshScheduledJobs()
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func convertBotRoutinesToJobs(botId: String) async {
+        guard let apiClient else { return }
+        isMutatingJob = true
+        defer { isMutatingJob = false }
+        do {
+            let res = try await apiClient.convertBotRoutines(botId: botId)
+            await refreshScheduledJobs()
+            let count = res.created?.count ?? 0
+            showToast(t(.jobsConvertedToast, vars: ["count": "\(count)"]))
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    public func resolveScheduledJobApproval(id: String, approve: Bool) async {
+        guard let apiClient else { return }
+        do {
+            _ = try await apiClient.resolveScheduledJobApproval(id: id, decision: approve ? "approve" : "reject")
+            scheduledJobApprovals.removeAll { $0.id == id }
+            showToast(approve ? t(.jobsApprovalApprovedToast) : t(.jobsApprovalRejectedToast))
+            await refreshScheduledJobs()
+        } catch {
+            showToast(error.localizedDescription)
+        }
     }
 
     @discardableResult

@@ -312,6 +312,17 @@ struct BotInspectorView: View {
                     Text(store.t(.inspectorPausedRoutinesHint))
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await store.convertBotRoutinesToJobs(botId: liveEntity.id) }
+                        } label: {
+                            Label(store.t(.jobsConvertRoutinesBtn), systemImage: "clock.arrow.circlepath")
+                                .font(.system(size: 11))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(store.isMutatingJob)
+                    }
                     ForEach(liveEntity.pausedRoutines) { routine in
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {

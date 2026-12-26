@@ -141,6 +141,9 @@
     terminalRunIds: new Set(),
     pendingPermissions: new Map(),
     permissionGrants: [],
+    scheduledJobs: [],
+    scheduledJobRuns: [],
+    scheduledJobApprovals: [],
     draftsByThread: new Map(),
     sendingThreads: new Map(),
     uploadingThreads: new Map(),
@@ -5627,6 +5630,19 @@
     }
 
     bodyHtml += renderInspectorRoutingHtml(entity);
+    const totalJobsCount = Array.isArray(state.scheduledJobs) ? state.scheduledJobs.length : 0;
+    bodyHtml += `
+      <div class="drawer-section" id="inspector-scheduled-jobs-section">
+        <div class="drawer-section-title">${escapeHtml(t('jobsSection'))}</div>
+        <div class="drawer-text">${escapeHtml(t('jobsSectionDesc'))}</div>
+        <div class="drawer-actions">
+          <button type="button" id="inspector-open-jobs-btn" class="btn-solid">${escapeHtml(t('jobsOpenBtn', { count: totalJobsCount }))}</button>
+          ${entity.kind !== 'group' && Array.isArray(entity.pausedRoutines) && entity.pausedRoutines.length > 0
+            ? `<button type="button" id="inspector-convert-routines-btn" class="btn-ghost">${escapeHtml(t('jobsConvertRoutinesBtn'))}</button>`
+            : ''}
+        </div>
+      </div>
+    `;
     bodyHtml += `
       <div class="drawer-section" id="inspector-grok-import-section">
         <div class="drawer-section-title">${escapeHtml(t('grokImportSection'))}</div>
@@ -5640,6 +5656,23 @@
     bodyHtml += buildPairingSectionHtml();
     inspectorBody.innerHTML = bodyHtml;
 
+    const openJobsBtn = document.getElementById('inspector-open-jobs-btn');
+    if (openJobsBtn) {
+      openJobsBtn.addEventListener('click', () => openJobsModal());
+    }
+    const convertRoutinesBtn = document.getElementById('inspector-convert-routines-btn');
+    if (convertRoutinesBtn) {
+      convertRoutinesBtn.addEventListener('click', async () => {
+        try {
+          const res = await apiFetch(`/api/bots/${encodeURIComponent(entity.id)}/routines/convert`, { method: 'POST' });
+          await refreshScheduledJobsList();
+          showToast(t('jobsConvertedToast', { count: (res.created || []).length }));
+          openJobsModal();
+        } catch (err) {
+          showToast(err.message || 'Convert failed');
+        }
+      });
+    }
     const openGrokImportBtn = document.getElementById('inspector-open-grok-import-btn');
     if (openGrokImportBtn) {
       openGrokImportBtn.addEventListener('click', () => openGrokImportModal());
@@ -6547,6 +6580,33 @@
       return;
     }
 
+    if (eventName === 'jobs_updated') {
+      if (Array.isArray(payload.jobs)) {
+        state.scheduledJobs = payload.jobs;
+        renderJobsModalIfOpen();
+      }
+      return;
+    }
+
+    if (eventName === 'job_run_updated') {
+      if (payload.run && payload.run.id) {
+        const idx = state.scheduledJobRuns.findIndex((r) => r.id === payload.run.id);
+        if (idx >= 0) state.scheduledJobRuns[idx] = payload.run;
+        else state.scheduledJobRuns.unshift(payload.run);
+        if (state.scheduledJobRuns.length > 50) state.scheduledJobRuns = state.scheduledJobRuns.slice(0, 50);
+        renderJobsModalIfOpen();
+      }
+      return;
+    }
+
+    if (eventName === 'job_approval_updated') {
+      if (Array.isArray(payload.pendingApprovals)) {
+        state.scheduledJobApprovals = payload.pendingApprovals;
+        renderJobsModalIfOpen();
+      }
+      return;
+    }
+
     if (eventName === 'permission_auto_granted') {
       if (payload.grantId) {
         const idx = state.permissionGrants.findIndex((g) => g.id === payload.grantId);
@@ -6842,6 +6902,9 @@
       'permission_resolved',
       'permission_grants_changed',
       'permission_auto_granted',
+      'jobs_updated',
+      'job_run_updated',
+      'job_approval_updated',
       'notification_settings_updated',
       'auth_settings_updated',
       'auth_tokens_updated',
@@ -6957,6 +7020,9 @@
         ...data.notificationSettings,
       };
     }
+    if (Array.isArray(data.scheduledJobs)) state.scheduledJobs = data.scheduledJobs;
+    if (Array.isArray(data.scheduledJobRuns)) state.scheduledJobRuns = data.scheduledJobRuns;
+    if (Array.isArray(data.scheduledJobApprovals)) state.scheduledJobApprovals = data.scheduledJobApprovals;
 
     state.cloudEngine = data.cloudEngine || (data.acpAvailable ? 'acp' : 'none');
     state.acpAvailable = Boolean(data.acpAvailable);
@@ -7215,6 +7281,325 @@
     disconnectSse();
     stopFallbackPoll();
   });
+
+  // === Scheduled Jobs Manager Modal (v0.5.0) ===
+  const jobsModalEl = document.getElementById('jobs-modal');
+  const closeJobsModalBtn = document.getElementById('close-jobs-modal-btn');
+  const jobsNewBtn = document.getElementById('jobs-new-btn');
+  const jobsEditorForm = document.getElementById('jobs-editor-form');
+  const jobEditIdInput = document.getElementById('job-edit-id');
+  const jobTitleInput = document.getElementById('job-title-input');
+  const jobBotSelect = document.getElementById('job-bot-select');
+  const jobTargetSelect = document.getElementById('job-target-select');
+  const jobKindSelect = document.getElementById('job-kind-select');
+  const jobExprInput = document.getElementById('job-expr-input');
+  const jobPromptInput = document.getElementById('job-prompt-input');
+  const jobSilentCheck = document.getElementById('job-silent-check');
+  const jobEscalateCheck = document.getElementById('job-escalate-check');
+  const jobsFormErrorEl = document.getElementById('jobs-form-error');
+  const jobEditorCancelBtn = document.getElementById('job-editor-cancel-btn');
+  const jobsListWrap = document.getElementById('jobs-list-wrap');
+  const jobsHistoryList = document.getElementById('jobs-history-list');
+  const jobsApprovalsWrap = document.getElementById('jobs-approvals-wrap');
+
+  async function refreshScheduledJobsList() {
+    try {
+      const [jobsRes, runsRes] = await Promise.all([
+        apiFetch('/api/jobs'),
+        apiFetch('/api/job-runs?limit=30'),
+      ]);
+      if (Array.isArray(jobsRes?.jobs)) state.scheduledJobs = jobsRes.jobs;
+      if (Array.isArray(jobsRes?.pendingApprovals)) state.scheduledJobApprovals = jobsRes.pendingApprovals;
+      if (Array.isArray(runsRes?.runs)) state.scheduledJobRuns = runsRes.runs;
+      renderJobsModalIfOpen();
+    } catch {
+      // ignore transient error
+    }
+  }
+
+  function populateJobFormSelects(selectedBotId, selectedTargetId) {
+    if (!jobBotSelect || !jobTargetSelect) return;
+    const bots = state.entities.filter((e) => e && e.kind !== 'group');
+    jobBotSelect.innerHTML = bots
+      .map((b) => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.name)}</option>`)
+      .join('');
+    jobTargetSelect.innerHTML = state.entities
+      .map((e) => `<option value="${escapeHtml(e.id)}">${escapeHtml(e.kind === 'group' ? `# ${e.name}` : e.name)}</option>`)
+      .join('');
+    if (selectedBotId) jobBotSelect.value = selectedBotId;
+    if (selectedTargetId) jobTargetSelect.value = selectedTargetId;
+  }
+
+  function openJobEditor(job = null) {
+    if (!jobsEditorForm) return;
+    const defaultBot = job?.botId || state.entities.find((e) => e && e.kind !== 'group')?.id || 'chief';
+    populateJobFormSelects(defaultBot, job?.targetThreadId || defaultBot);
+    if (jobEditIdInput) jobEditIdInput.value = job?.id || '';
+    if (jobTitleInput) jobTitleInput.value = job?.title || '';
+    if (jobKindSelect) jobKindSelect.value = job?.scheduleKind || 'daily';
+    if (jobExprInput) jobExprInput.value = job?.scheduleExpr || '09:00';
+    if (jobPromptInput) jobPromptInput.value = job?.prompt || '';
+    if (jobSilentCheck) jobSilentCheck.checked = job?.notifyPolicy === 'silent_if_nothing_to_report';
+    if (jobEscalateCheck) jobEscalateCheck.checked = Boolean(job?.escalateToChief);
+    if (jobsFormErrorEl) {
+      jobsFormErrorEl.textContent = '';
+      jobsFormErrorEl.classList.add('hidden');
+    }
+    jobsEditorForm.classList.remove('hidden');
+  }
+
+  function closeJobEditor() {
+    jobsEditorForm?.classList.add('hidden');
+  }
+
+  function renderJobsModalIfOpen() {
+    if (!jobsModalEl || jobsModalEl.classList.contains('hidden')) return;
+    const titleEl = document.getElementById('jobs-modal-title');
+    if (titleEl) titleEl.textContent = t('jobsModalTitle');
+    if (jobsNewBtn) jobsNewBtn.textContent = `+ ${t('jobsNewBtn')}`;
+    const histTitle = document.getElementById('jobs-history-title');
+    if (histTitle) histTitle.textContent = t('jobsHistoryTitle');
+    const lblMap = {
+      'lbl-job-title': 'jobsFieldTitle',
+      'lbl-job-bot': 'jobsFieldBot',
+      'lbl-job-target': 'jobsFieldTarget',
+      'lbl-job-kind': 'jobsFieldKind',
+      'lbl-job-expr': 'jobsFieldExpr',
+      'lbl-job-prompt': 'jobsFieldPrompt',
+      'lbl-job-silent': 'jobsSilentLabel',
+      'lbl-job-escalate': 'jobsEscalateLabel',
+      'job-editor-save-btn': 'jobsSaveBtn',
+      'job-editor-cancel-btn': 'cancel',
+    };
+    for (const [id, key] of Object.entries(lblMap)) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = t(key);
+    }
+
+    if (jobsApprovalsWrap) {
+      const approvals = Array.isArray(state.scheduledJobApprovals) ? state.scheduledJobApprovals : [];
+      if (approvals.length === 0) {
+        jobsApprovalsWrap.innerHTML = '';
+        jobsApprovalsWrap.classList.add('hidden');
+      } else {
+        jobsApprovalsWrap.classList.remove('hidden');
+        jobsApprovalsWrap.innerHTML =
+          `<div class="drawer-section-title">${escapeHtml(t('jobsPendingApprovals', { count: approvals.length }))}</div>` +
+          approvals
+            .map(
+              (a) => `
+              <div class="job-approval-card">
+                <div><strong>${escapeHtml(getEntity(a.botId)?.name || a.botId)}</strong> — ${escapeHtml(a.summary)}</div>
+                <div class="job-card-actions">
+                  <button type="button" class="btn-solid" data-job-approve="${escapeHtml(a.id)}">${escapeHtml(t('jobsApproveBtn'))}</button>
+                  <button type="button" class="btn-ghost" data-job-reject="${escapeHtml(a.id)}">${escapeHtml(t('jobsRejectBtn'))}</button>
+                </div>
+              </div>
+            `
+            )
+            .join('');
+      }
+    }
+
+    if (jobsListWrap) {
+      const jobs = Array.isArray(state.scheduledJobs) ? state.scheduledJobs : [];
+      if (jobs.length === 0) {
+        jobsListWrap.innerHTML = `<div class="drawer-text">${escapeHtml(t('jobsEmpty'))}</div>`;
+      } else {
+        jobsListWrap.innerHTML = jobs
+          .map((job) => {
+            const botName = getEntity(job.botId)?.name || job.botId;
+            const statusClass =
+              job.lastStatus === 'succeeded'
+                ? 'ok'
+                : job.lastStatus === 'waiting_approval'
+                  ? 'warn'
+                  : job.lastStatus === 'failed' || job.lastStatus === 'timeout'
+                    ? 'err'
+                    : '';
+            return `
+              <div class="job-card">
+                <div class="job-card-head">
+                  <div class="job-card-title-row">
+                    <input type="checkbox" ${job.enabled ? 'checked' : ''} data-job-toggle="${escapeHtml(job.id)}" />
+                    <span>${escapeHtml(job.title)}</span>
+                    <span class="job-pill">${escapeHtml(botName)}</span>
+                    ${job.source === 'grok_import' ? `<span class="job-pill grok">${escapeHtml(t('jobsSourceGrok'))}</span>` : ''}
+                    ${job.lastStatus ? `<span class="job-pill ${statusClass}">${escapeHtml(job.lastStatus)}</span>` : ''}
+                  </div>
+                  <div class="job-card-actions">
+                    <button type="button" class="btn-ghost" data-job-run="${escapeHtml(job.id)}">${escapeHtml(t('jobsRunNowBtn'))}</button>
+                    <button type="button" class="btn-ghost" data-job-edit="${escapeHtml(job.id)}">${escapeHtml(t('jobsEditBtn'))}</button>
+                    <button type="button" class="btn-ghost" data-job-delete="${escapeHtml(job.id)}">${escapeHtml(t('delete') || 'Delete')}</button>
+                  </div>
+                </div>
+                <div class="job-card-meta">
+                  <span>${escapeHtml(job.scheduleKind)}: ${escapeHtml(job.scheduleExpr)}</span>
+                  ${job.nextRunAt && job.enabled ? `<span>Next: ${escapeHtml(job.nextRunAt.slice(0, 16).replace('T', ' '))}</span>` : ''}
+                  ${job.escalateToChief ? '<span>-> Chief</span>' : ''}
+                </div>
+                <div class="job-card-prompt">${escapeHtml(job.prompt)}</div>
+              </div>
+            `;
+          })
+          .join('');
+      }
+    }
+
+    if (jobsHistoryList) {
+      const runs = Array.isArray(state.scheduledJobRuns) ? state.scheduledJobRuns.slice(0, 15) : [];
+      if (runs.length === 0) {
+        jobsHistoryList.innerHTML = `<div class="drawer-text">${escapeHtml(t('jobsHistoryEmpty'))}</div>`;
+      } else {
+        jobsHistoryList.innerHTML = runs
+          .map((r) => {
+            const jobObj = state.scheduledJobs.find((j) => j.id === r.jobId);
+            const st = r.suppressedSilent ? 'suppressed_silent' : r.status;
+            const cls = st === 'succeeded' ? 'ok' : st === 'waiting_approval' ? 'warn' : st === 'failed' || st === 'timeout' ? 'err' : '';
+            return `
+              <div class="job-run-row">
+                <div>
+                  <span class="job-pill ${cls}">${escapeHtml(st)}</span>
+                  <strong>${escapeHtml(jobObj?.title || r.jobId)}</strong>
+                  <span>· ${escapeHtml(r.triggerType)}</span>
+                  ${r.outputPreview ? `<div class="drawer-text">${escapeHtml(r.outputPreview)}</div>` : ''}
+                  ${r.error ? `<div class="drawer-text">${escapeHtml(r.error)}</div>` : ''}
+                </div>
+                <span>${escapeHtml((r.startedAt || '').slice(5, 16).replace('T', ' '))}</span>
+              </div>
+            `;
+          })
+          .join('');
+      }
+    }
+  }
+
+  function openJobsModal() {
+    if (!jobsModalEl) return;
+    closeJobEditor();
+    jobsModalEl.classList.remove('hidden');
+    renderJobsModalIfOpen();
+    refreshScheduledJobsList();
+  }
+
+  function closeJobsModal() {
+    jobsModalEl?.classList.add('hidden');
+  }
+
+  if (closeJobsModalBtn) closeJobsModalBtn.addEventListener('click', closeJobsModal);
+  if (jobsNewBtn) jobsNewBtn.addEventListener('click', () => openJobEditor(null));
+  if (jobEditorCancelBtn) jobEditorCancelBtn.addEventListener('click', closeJobEditor);
+  if (jobsModalEl) {
+    jobsModalEl.addEventListener('click', async (ev) => {
+      if (ev.target === jobsModalEl) {
+        closeJobsModal();
+        return;
+      }
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target) return;
+      const runId = target.getAttribute('data-job-run');
+      if (runId) {
+        try {
+          await apiFetch(`/api/jobs/${encodeURIComponent(runId)}/run`, { method: 'POST' });
+          showToast(t('jobsRunStartedToast'));
+          await refreshScheduledJobsList();
+        } catch (err) {
+          showToast(err.message || 'Run failed');
+        }
+        return;
+      }
+      const editId = target.getAttribute('data-job-edit');
+      if (editId) {
+        const job = state.scheduledJobs.find((j) => j.id === editId);
+        if (job) openJobEditor(job);
+        return;
+      }
+      const delId = target.getAttribute('data-job-delete');
+      if (delId) {
+        try {
+          await apiFetch(`/api/jobs/${encodeURIComponent(delId)}`, { method: 'DELETE' });
+          showToast(t('jobsDeletedToast'));
+          await refreshScheduledJobsList();
+        } catch (err) {
+          showToast(err.message || 'Delete failed');
+        }
+        return;
+      }
+      const approveId = target.getAttribute('data-job-approve');
+      if (approveId) {
+        await apiFetch(`/api/jobs/approvals/${encodeURIComponent(approveId)}/resolve`, {
+          method: 'POST',
+          body: JSON.stringify({ decision: 'approve' }),
+        });
+        await refreshScheduledJobsList();
+        return;
+      }
+      const rejectId = target.getAttribute('data-job-reject');
+      if (rejectId) {
+        await apiFetch(`/api/jobs/approvals/${encodeURIComponent(rejectId)}/resolve`, {
+          method: 'POST',
+          body: JSON.stringify({ decision: 'reject' }),
+        });
+        await refreshScheduledJobsList();
+      }
+    });
+
+    jobsModalEl.addEventListener('change', async (ev) => {
+      const target = ev.target instanceof HTMLInputElement ? ev.target : null;
+      if (!target) return;
+      const toggleId = target.getAttribute('data-job-toggle');
+      if (toggleId) {
+        try {
+          await apiFetch(`/api/jobs/${encodeURIComponent(toggleId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ enabled: target.checked }),
+          });
+          await refreshScheduledJobsList();
+        } catch (err) {
+          showToast(err.message || 'Toggle failed');
+        }
+      }
+    });
+  }
+
+  if (jobsEditorForm) {
+    jobsEditorForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      if (jobsFormErrorEl) jobsFormErrorEl.classList.add('hidden');
+      const editId = jobEditIdInput?.value?.trim() || '';
+      const payload = {
+        botId: jobBotSelect?.value || 'chief',
+        targetThreadId: jobTargetSelect?.value || jobBotSelect?.value || 'chief',
+        title: jobTitleInput?.value?.trim() || '',
+        prompt: jobPromptInput?.value?.trim() || '',
+        scheduleKind: jobKindSelect?.value || 'daily',
+        scheduleExpr: jobExprInput?.value?.trim() || '09:00',
+        notifyPolicy: jobSilentCheck?.checked ? 'silent_if_nothing_to_report' : 'always',
+        escalateToChief: Boolean(jobEscalateCheck?.checked),
+      };
+      try {
+        if (editId) {
+          await apiFetch(`/api/jobs/${encodeURIComponent(editId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+          });
+        } else {
+          await apiFetch('/api/jobs', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+        }
+        closeJobEditor();
+        showToast(t('jobsSavedToast'));
+        await refreshScheduledJobsList();
+      } catch (err) {
+        if (jobsFormErrorEl) {
+          jobsFormErrorEl.textContent = err.message || 'Invalid job settings';
+          jobsFormErrorEl.classList.remove('hidden');
+        }
+      }
+    });
+  }
 
   loadPersistedTextDrafts();
   try {

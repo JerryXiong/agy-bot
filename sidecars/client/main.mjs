@@ -58,6 +58,7 @@ import {
 import { describeLocalToolsCatalog } from './server/local-tools.mjs';
 import { createSseHub } from './server/sse-hub.mjs';
 import { createOrchestrator, nowHHMM } from './server/orchestrator.mjs';
+import { createJobScheduler } from './server/scheduler.mjs';
 import { renderQrSvg } from './server/qr.mjs';
 import {
   PROTOCOL_VERSION,
@@ -667,6 +668,18 @@ export async function startServer(opts = {}) {
     getModelProviders,
     mockEngine,
     acpEngine,
+  });
+
+  const jobScheduler = createJobScheduler({
+    db,
+    sseHub,
+    getAcpProxyConfig,
+    getModelProviders,
+    getLocalLlmConfig,
+    runtimeConfig,
+    mockEngine,
+    tickIntervalMs: opts.jobTickIntervalMs ?? 15_000,
+    autoStart: opts.enableScheduler !== false,
   });
 
   function resolveCloudEngineKind() {
@@ -1706,6 +1719,9 @@ export async function startServer(opts = {}) {
           activeRuns: orchestrator.getActiveRuns(),
           pendingPermissions: orchestrator.getPendingPermissions(),
           permissionGrants: db.listPermissionGrants(),
+          scheduledJobs: db.listScheduledJobs(),
+          scheduledJobRuns: db.listScheduledJobRuns({ limit: 30 }),
+          scheduledJobApprovals: db.listScheduledJobApprovals({ status: 'pending', limit: 50 }),
         });
         return;
       }
@@ -1743,6 +1759,8 @@ export async function startServer(opts = {}) {
           activeRuns: orchestrator.getActiveRuns(),
           pendingPermissions: orchestrator.getPendingPermissions(),
           permissionGrants: db.listPermissionGrants(),
+          scheduledJobs: db.listScheduledJobs(),
+          scheduledJobApprovals: db.listScheduledJobApprovals({ status: 'pending', limit: 50 }),
         });
         return;
       }
@@ -2039,11 +2057,26 @@ export async function startServer(opts = {}) {
           sseHub.broadcast('entity_updated', { entity: enrichEntity(updatedBoard) });
         }
 
+        const importedJobs = [];
+        for (const botObj of [...created, ...updated]) {
+          if (botObj && Array.isArray(botObj.pausedRoutines) && botObj.pausedRoutines.length > 0) {
+            const converted = db.syncPausedRoutinesToJobs(botObj);
+            importedJobs.push(...converted.created);
+          }
+        }
+        if (importedJobs.length > 0) {
+          sseHub.broadcast('jobs_updated', {
+            jobs: db.listScheduledJobs(),
+            reason: 'grok_import',
+          });
+        }
+
         sendJson(res, 200, {
           ok: true,
           created,
           updated,
           skipped,
+          importedJobs,
           totalRedactions,
         });
         return;
@@ -2759,6 +2792,173 @@ export async function startServer(opts = {}) {
         return;
       }
 
+      // === Scheduled Jobs & Autonomous Routines (v0.5.0) ===
+
+      // GET /api/jobs/approvals
+      if (method === 'GET' && pathname === '/api/jobs/approvals') {
+        const status = parsedUrl.searchParams.get('status') || null;
+        const limit = Number(parsedUrl.searchParams.get('limit') || 50);
+        sendJson(res, 200, {
+          ok: true,
+          approvals: db.listScheduledJobApprovals({ status, limit }),
+        });
+        return;
+      }
+
+      // POST /api/jobs/approvals/:id/resolve
+      const jobApprovalMatch = pathname.match(/^\/api\/jobs\/approvals\/([^/]+)\/resolve$/);
+      if (method === 'POST' && jobApprovalMatch) {
+        const approvalId = decodeParam(jobApprovalMatch[1]);
+        const body = await readJsonBody(req);
+        const decision = String(body?.decision || '').trim().toLowerCase();
+        if (decision !== 'approve' && decision !== 'approved' && decision !== 'reject' && decision !== 'rejected') {
+          sendJson(res, 400, { error: "decision must be 'approve' or 'reject'" });
+          return;
+        }
+        const result = jobScheduler.resolveApproval(approvalId, decision);
+        if (result.notFound) {
+          sendJson(res, 404, { error: 'Approval not found' });
+          return;
+        }
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // GET /api/job-runs
+      if (method === 'GET' && pathname === '/api/job-runs') {
+        const jobId = parsedUrl.searchParams.get('jobId') || null;
+        const limit = Number(parsedUrl.searchParams.get('limit') || 30);
+        sendJson(res, 200, {
+          ok: true,
+          runs: db.listScheduledJobRuns({ jobId, limit }),
+        });
+        return;
+      }
+
+      // GET /api/jobs & POST /api/jobs
+      if (pathname === '/api/jobs') {
+        if (method === 'GET') {
+          const botId = parsedUrl.searchParams.get('botId') || null;
+          sendJson(res, 200, {
+            ok: true,
+            jobs: db.listScheduledJobs({ botId }),
+            pendingApprovals: db.listScheduledJobApprovals({ status: 'pending', limit: 50 }),
+          });
+          return;
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          try {
+            const job = db.createScheduledJob(body || {});
+            sseHub.broadcast('jobs_updated', { jobs: db.listScheduledJobs(), reason: 'created', jobId: job.id });
+            sendJson(res, 201, { ok: true, job });
+          } catch (err) {
+            sendJson(res, 400, { error: err?.message || 'Invalid scheduled job payload' });
+          }
+          return;
+        }
+      }
+
+      // POST /api/jobs/:id/run — manual Run Now
+      const jobRunNowMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/run$/);
+      if (method === 'POST' && jobRunNowMatch) {
+        const jobId = decodeParam(jobRunNowMatch[1]);
+        const result = jobScheduler.triggerJobNow(jobId);
+        if (result.notFound) {
+          sendJson(res, 404, { error: 'Scheduled job not found' });
+          return;
+        }
+        if (result.alreadyRunning) {
+          sendJson(res, 409, { error: 'Scheduled job is already running', runId: result.runId });
+          return;
+        }
+        if (!result.ok) {
+          sendJson(res, 400, { error: result.error || 'Unable to run scheduled job' });
+          return;
+        }
+        sendJson(res, 202, { ok: true, run: result.run });
+        return;
+      }
+
+      // GET /api/jobs/:id/runs
+      const jobRunsMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/runs$/);
+      if (method === 'GET' && jobRunsMatch) {
+        const jobId = decodeParam(jobRunsMatch[1]);
+        const job = db.getScheduledJob(jobId);
+        if (!job) {
+          sendJson(res, 404, { error: 'Scheduled job not found' });
+          return;
+        }
+        const limit = Number(parsedUrl.searchParams.get('limit') || 30);
+        sendJson(res, 200, {
+          ok: true,
+          job,
+          runs: db.listScheduledJobRuns({ jobId, limit }),
+        });
+        return;
+      }
+
+      // PATCH /api/jobs/:id & DELETE /api/jobs/:id
+      const jobIdMatch = pathname.match(/^\/api\/jobs\/([^/]+)$/);
+      if (jobIdMatch && (method === 'PATCH' || method === 'DELETE' || method === 'GET')) {
+        const jobId = decodeParam(jobIdMatch[1]);
+        if (method === 'GET') {
+          const job = db.getScheduledJob(jobId);
+          if (!job) {
+            sendJson(res, 404, { error: 'Scheduled job not found' });
+            return;
+          }
+          sendJson(res, 200, { ok: true, job, runs: db.listScheduledJobRuns({ jobId, limit: 20 }) });
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          try {
+            const updated = db.updateScheduledJob(jobId, body || {});
+            if (!updated) {
+              sendJson(res, 404, { error: 'Scheduled job not found' });
+              return;
+            }
+            sseHub.broadcast('jobs_updated', { jobs: db.listScheduledJobs(), reason: 'updated', jobId: updated.id });
+            sendJson(res, 200, { ok: true, job: updated });
+          } catch (err) {
+            sendJson(res, 400, { error: err?.message || 'Invalid scheduled job update' });
+          }
+          return;
+        }
+        if (method === 'DELETE') {
+          const deleted = db.deleteScheduledJob(jobId);
+          if (!deleted) {
+            sendJson(res, 404, { error: 'Scheduled job not found' });
+            return;
+          }
+          sseHub.broadcast('jobs_updated', { jobs: db.listScheduledJobs(), reason: 'deleted', jobId });
+          sendJson(res, 200, { ok: true, deleted: true, id: jobId });
+          return;
+        }
+      }
+
+      // POST /api/bots/:id/routines/convert — convert Grok imported pausedRoutines to paused scheduled_jobs
+      const convertRoutinesMatch = pathname.match(/^\/api\/bots\/([^/]+)\/routines\/convert$/);
+      if (method === 'POST' && convertRoutinesMatch) {
+        const botId = decodeParam(convertRoutinesMatch[1]);
+        const bot = db.getEntity(botId);
+        if (!bot || bot.kind === 'group') {
+          sendJson(res, 404, { error: 'Bot not found' });
+          return;
+        }
+        const converted = db.syncPausedRoutinesToJobs(bot);
+        if (converted.created.length > 0) {
+          sseHub.broadcast('jobs_updated', { jobs: db.listScheduledJobs(), reason: 'routines_converted', botId });
+        }
+        sendJson(res, 200, {
+          ok: true,
+          created: converted.created,
+          jobs: converted.existing,
+        });
+        return;
+      }
+
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
       const code = err?.statusCode || 500;
@@ -2831,6 +3031,7 @@ export async function startServer(opts = {}) {
 
     sseHub.closeAll();
     await Promise.all([closeHttpServer(server), closeHttpServer(secondaryServer)]);
+    await jobScheduler.shutdown();
     await orchestrator.shutdown();
     await acpEngine.close();
 
@@ -2851,6 +3052,7 @@ export async function startServer(opts = {}) {
     db,
     sseHub,
     orchestrator,
+    jobScheduler,
     dataDir,
     runtimeConfig,
     acpAvailable: acpEngine.isAvailable(),

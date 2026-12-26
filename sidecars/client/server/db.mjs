@@ -4,6 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { INITIAL_BOTS, writeBotPromptFile } from './prompts.mjs';
+import {
+  computeNextRunIso,
+  parseRoutineSchedule,
+  validateAndNormalizeSchedule,
+} from './schedule-parser.mjs';
 
 const CUSTOM_BOT_PALETTES = [
   ['#10B981', '#133A2E', '#0A211A'],
@@ -272,6 +277,72 @@ function rowToDispatchRun(row) {
   };
 }
 
+function rowToScheduledJob(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    botId: row.bot_id,
+    targetThreadId: row.target_thread_id || row.bot_id,
+    title: row.title || '',
+    prompt: row.prompt || '',
+    scheduleKind: row.schedule_kind || 'daily',
+    scheduleExpr: row.schedule_expr || '09:00',
+    originalSchedule: row.original_schedule || '',
+    enabled: Boolean(row.enabled),
+    missedPolicy: row.missed_policy || 'skip',
+    notifyPolicy: row.notify_policy || 'always',
+    escalateToChief: Boolean(row.escalate_to_chief),
+    timeoutMs: Number(row.timeout_ms || 600000),
+    source: row.source || 'manual',
+    sourceMeta: safeParseJson(row.source_meta_json, {}),
+    nextRunAt: row.next_run_at || null,
+    lastRunAt: row.last_run_at || null,
+    lastStatus: row.last_status || '',
+    lastError: row.last_error || '',
+    lastDurationMs: Number(row.last_duration_ms || 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToScheduledJobRun(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    jobId: row.job_id,
+    botId: row.bot_id,
+    targetThreadId: row.target_thread_id || row.bot_id,
+    triggerType: row.trigger_type || 'schedule',
+    slotKey: row.slot_key || '',
+    status: row.status || 'running',
+    suppressedSilent: Boolean(row.suppressed_silent),
+    configSnapshot: safeParseJson(row.config_snapshot_json, {}),
+    outputPreview: row.output_preview || '',
+    outputMessageId: row.output_message_id || null,
+    chiefMessageId: row.chief_message_id || null,
+    error: row.error || '',
+    durationMs: Number(row.duration_ms || 0),
+    startedAt: row.started_at,
+    finishedAt: row.finished_at || null,
+  };
+}
+
+function rowToScheduledJobApproval(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    jobId: row.job_id,
+    runId: row.run_id,
+    botId: row.bot_id,
+    targetThreadId: row.target_thread_id || row.bot_id,
+    summary: row.summary || '',
+    payload: safeParseJson(row.payload_json, {}),
+    status: row.status || 'pending',
+    createdAt: row.created_at,
+    resolvedAt: row.resolved_at || null,
+  };
+}
+
 export function createDatabase(dataDir = resolveDataDir()) {
   fs.mkdirSync(dataDir, { recursive: true });
   const dbPath = path.join(dataDir, 'agy-bot.db');
@@ -419,6 +490,76 @@ export function createDatabase(dataDir = resolveDataDir()) {
       last_used_at TEXT,
       UNIQUE(signature, scope, scope_id)
     );
+
+    CREATE TABLE IF NOT EXISTS scheduled_jobs (
+      id TEXT PRIMARY KEY,
+      bot_id TEXT NOT NULL,
+      target_thread_id TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      schedule_kind TEXT NOT NULL DEFAULT 'daily',
+      schedule_expr TEXT NOT NULL DEFAULT '09:00',
+      original_schedule TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      missed_policy TEXT NOT NULL DEFAULT 'skip',
+      notify_policy TEXT NOT NULL DEFAULT 'always',
+      escalate_to_chief INTEGER NOT NULL DEFAULT 0,
+      timeout_ms INTEGER NOT NULL DEFAULT 600000,
+      source TEXT NOT NULL DEFAULT 'manual',
+      source_meta_json TEXT NOT NULL DEFAULT '{}',
+      next_run_at TEXT,
+      last_run_at TEXT,
+      last_status TEXT NOT NULL DEFAULT '',
+      last_error TEXT NOT NULL DEFAULT '',
+      last_duration_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_scheduled_jobs_bot
+      ON scheduled_jobs (bot_id, created_at DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_scheduled_jobs_due
+      ON scheduled_jobs (enabled, next_run_at);
+
+    CREATE TABLE IF NOT EXISTS scheduled_job_runs (
+      id TEXT PRIMARY KEY,
+      job_id TEXT NOT NULL,
+      bot_id TEXT NOT NULL,
+      target_thread_id TEXT NOT NULL DEFAULT '',
+      trigger_type TEXT NOT NULL DEFAULT 'schedule',
+      slot_key TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'running',
+      suppressed_silent INTEGER NOT NULL DEFAULT 0,
+      config_snapshot_json TEXT NOT NULL DEFAULT '{}',
+      output_preview TEXT NOT NULL DEFAULT '',
+      output_message_id TEXT,
+      chief_message_id TEXT,
+      error TEXT NOT NULL DEFAULT '',
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      started_at TEXT NOT NULL,
+      finished_at TEXT,
+      UNIQUE(job_id, slot_key)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_scheduled_job_runs_job_started
+      ON scheduled_job_runs (job_id, started_at DESC);
+
+    CREATE TABLE IF NOT EXISTS scheduled_job_approvals (
+      id TEXT PRIMARY KEY,
+      job_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      bot_id TEXT NOT NULL,
+      target_thread_id TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL,
+      resolved_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_scheduled_job_approvals_status
+      ON scheduled_job_approvals (status, created_at DESC);
   `);
 
   const botCols = db.prepare('PRAGMA table_info(bots)').all();
@@ -1130,6 +1271,12 @@ export function createDatabase(dataDir = resolveDataDir()) {
       stmtDeleteBotSessions.run(existing.id);
       db.prepare('DELETE FROM group_bot_sessions WHERE group_id = ? OR bot_id = ?').run(existing.id, existing.id);
       db.prepare("DELETE FROM permission_grants WHERE scope = 'thread' AND scope_id = ?").run(existing.id);
+      db.prepare('DELETE FROM scheduled_job_approvals WHERE bot_id = ? OR target_thread_id = ?').run(existing.id, existing.id);
+      db.prepare('DELETE FROM scheduled_job_runs WHERE bot_id = ?').run(existing.id);
+      db.prepare('DELETE FROM scheduled_jobs WHERE bot_id = ?').run(existing.id);
+      if (existing.kind === 'group') {
+        db.prepare('UPDATE scheduled_jobs SET target_thread_id = bot_id WHERE target_thread_id = ?').run(existing.id);
+      }
       const res = stmtDeleteBot.run(existing.id);
 
       if (existing.kind !== 'group') {
@@ -2143,6 +2290,455 @@ export function createDatabase(dataDir = resolveDataDir()) {
     return Number(info?.changes || 0);
   }
 
+  function normalizeJobTimeoutMs(raw) {
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return 600_000;
+    return Math.max(15_000, Math.min(3_600_000, Math.floor(parsed)));
+  }
+
+  function normalizeMissedPolicy(raw) {
+    return String(raw || '').trim().toLowerCase() === 'coalesce_one' ? 'coalesce_one' : 'skip';
+  }
+
+  function normalizeNotifyPolicy(raw) {
+    return String(raw || '').trim().toLowerCase() === 'silent_if_nothing_to_report'
+      ? 'silent_if_nothing_to_report'
+      : 'always';
+  }
+
+  function listScheduledJobs({ botId = null } = {}) {
+    const rows = botId
+      ? db.prepare('SELECT * FROM scheduled_jobs WHERE bot_id = ? ORDER BY created_at DESC').all(String(botId))
+      : db.prepare('SELECT * FROM scheduled_jobs ORDER BY enabled DESC, created_at DESC').all();
+    return rows.map(rowToScheduledJob);
+  }
+
+  function getScheduledJob(id) {
+    const row = db.prepare('SELECT * FROM scheduled_jobs WHERE id = ?').get(String(id || ''));
+    return rowToScheduledJob(row);
+  }
+
+  function createScheduledJob(input = {}) {
+    const botId = String(input.botId || '').trim();
+    if (!botId) throw new Error('botId is required');
+    const owner = getEntity(botId);
+    if (!owner || owner.kind === 'group') {
+      throw new Error(`Scheduled job owner bot not found: ${botId}`);
+    }
+    const title = String(input.title || '').trim().slice(0, 120);
+    const prompt = String(input.prompt || '').trim().slice(0, 16_000);
+    if (!title) throw new Error('title is required');
+    if (!prompt) throw new Error('prompt is required');
+
+    const { scheduleKind, scheduleExpr } = validateAndNormalizeSchedule(
+      input.scheduleKind || 'daily',
+      input.scheduleExpr || '09:00'
+    );
+    const targetThreadId = String(input.targetThreadId || botId).trim() || botId;
+    const enabled = input.enabled === undefined ? 1 : toIntBool(input.enabled, 1);
+    const missedPolicy = normalizeMissedPolicy(input.missedPolicy);
+    const notifyPolicy = normalizeNotifyPolicy(input.notifyPolicy);
+    const escalateToChief = toIntBool(input.escalateToChief, 0);
+    const timeoutMs = normalizeJobTimeoutMs(input.timeoutMs);
+    const source = String(input.source || 'manual').trim() || 'manual';
+    const originalSchedule = String(input.originalSchedule || '').trim().slice(0, 160);
+    const sourceMetaJson = JSON.stringify(
+      input.sourceMeta && typeof input.sourceMeta === 'object' ? input.sourceMeta : {}
+    );
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const nextRunAt =
+      input.nextRunAt !== undefined
+        ? input.nextRunAt
+        : enabled
+          ? computeNextRunIso(scheduleKind, scheduleExpr, now)
+          : null;
+    const id = input.id || `job_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+
+    db.prepare(`
+      INSERT INTO scheduled_jobs (
+        id, bot_id, target_thread_id, title, prompt,
+        schedule_kind, schedule_expr, original_schedule,
+        enabled, missed_policy, notify_policy, escalate_to_chief,
+        timeout_ms, source, source_meta_json,
+        next_run_at, last_run_at, last_status, last_error, last_duration_ms,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '', 0, ?, ?)
+    `).run(
+      id,
+      botId,
+      targetThreadId,
+      title,
+      prompt,
+      scheduleKind,
+      scheduleExpr,
+      originalSchedule,
+      enabled,
+      missedPolicy,
+      notifyPolicy,
+      escalateToChief,
+      timeoutMs,
+      source,
+      sourceMetaJson,
+      nextRunAt,
+      nowIso,
+      nowIso
+    );
+
+    return getScheduledJob(id);
+  }
+
+  function updateScheduledJob(id, patch = {}) {
+    const existing = getScheduledJob(id);
+    if (!existing) return null;
+
+    const nextBotId = patch.botId !== undefined ? String(patch.botId || '').trim() : existing.botId;
+    if (patch.botId !== undefined) {
+      const owner = getEntity(nextBotId);
+      if (!owner || owner.kind === 'group') {
+        throw new Error(`Scheduled job owner bot not found: ${nextBotId}`);
+      }
+    }
+    const nextTitle = patch.title !== undefined ? String(patch.title || '').trim().slice(0, 120) : existing.title;
+    const nextPrompt = patch.prompt !== undefined ? String(patch.prompt || '').trim().slice(0, 16_000) : existing.prompt;
+    if (!nextTitle) throw new Error('title is required');
+    if (!nextPrompt) throw new Error('prompt is required');
+
+    const scheduleChanged = patch.scheduleKind !== undefined || patch.scheduleExpr !== undefined;
+    const normalizedSchedule = scheduleChanged
+      ? validateAndNormalizeSchedule(
+          patch.scheduleKind !== undefined ? patch.scheduleKind : existing.scheduleKind,
+          patch.scheduleExpr !== undefined ? patch.scheduleExpr : existing.scheduleExpr
+        )
+      : { scheduleKind: existing.scheduleKind, scheduleExpr: existing.scheduleExpr };
+
+    const nextEnabled = patch.enabled !== undefined ? toIntBool(patch.enabled, 0) : existing.enabled ? 1 : 0;
+    const enabledChanged = Boolean(nextEnabled) !== existing.enabled;
+
+    let nextRunAt = existing.nextRunAt;
+    if (Object.prototype.hasOwnProperty.call(patch, 'nextRunAt')) {
+      nextRunAt = patch.nextRunAt || null;
+    } else if (!nextEnabled) {
+      nextRunAt = null;
+    } else if (scheduleChanged || enabledChanged || !nextRunAt) {
+      nextRunAt = computeNextRunIso(normalizedSchedule.scheduleKind, normalizedSchedule.scheduleExpr, new Date());
+    }
+
+    const nextTargetThreadId =
+      patch.targetThreadId !== undefined
+        ? String(patch.targetThreadId || nextBotId).trim() || nextBotId
+        : existing.targetThreadId;
+    const nextMissedPolicy =
+      patch.missedPolicy !== undefined ? normalizeMissedPolicy(patch.missedPolicy) : existing.missedPolicy;
+    const nextNotifyPolicy =
+      patch.notifyPolicy !== undefined ? normalizeNotifyPolicy(patch.notifyPolicy) : existing.notifyPolicy;
+    const nextEscalate =
+      patch.escalateToChief !== undefined ? toIntBool(patch.escalateToChief, 0) : existing.escalateToChief ? 1 : 0;
+    const nextTimeoutMs =
+      patch.timeoutMs !== undefined ? normalizeJobTimeoutMs(patch.timeoutMs) : existing.timeoutMs;
+    const nextOriginalSchedule =
+      patch.originalSchedule !== undefined
+        ? String(patch.originalSchedule || '').trim().slice(0, 160)
+        : existing.originalSchedule;
+    const nextSourceMeta =
+      patch.sourceMeta !== undefined && patch.sourceMeta && typeof patch.sourceMeta === 'object'
+        ? patch.sourceMeta
+        : existing.sourceMeta;
+    const nextLastRunAt = patch.lastRunAt !== undefined ? patch.lastRunAt : existing.lastRunAt;
+    const nextLastStatus = patch.lastStatus !== undefined ? String(patch.lastStatus || '') : existing.lastStatus;
+    const nextLastError = patch.lastError !== undefined ? String(patch.lastError || '').slice(0, 500) : existing.lastError;
+    const nextLastDurationMs =
+      patch.lastDurationMs !== undefined ? Math.max(0, Math.floor(Number(patch.lastDurationMs) || 0)) : existing.lastDurationMs;
+    const nowIso = new Date().toISOString();
+
+    db.prepare(`
+      UPDATE scheduled_jobs SET
+        bot_id = ?,
+        target_thread_id = ?,
+        title = ?,
+        prompt = ?,
+        schedule_kind = ?,
+        schedule_expr = ?,
+        original_schedule = ?,
+        enabled = ?,
+        missed_policy = ?,
+        notify_policy = ?,
+        escalate_to_chief = ?,
+        timeout_ms = ?,
+        source_meta_json = ?,
+        next_run_at = ?,
+        last_run_at = ?,
+        last_status = ?,
+        last_error = ?,
+        last_duration_ms = ?,
+        updated_at = ?
+      WHERE id = ?
+    `).run(
+      nextBotId,
+      nextTargetThreadId,
+      nextTitle,
+      nextPrompt,
+      normalizedSchedule.scheduleKind,
+      normalizedSchedule.scheduleExpr,
+      nextOriginalSchedule,
+      nextEnabled,
+      nextMissedPolicy,
+      nextNotifyPolicy,
+      nextEscalate,
+      nextTimeoutMs,
+      JSON.stringify(nextSourceMeta || {}),
+      nextRunAt,
+      nextLastRunAt,
+      nextLastStatus,
+      nextLastError,
+      nextLastDurationMs,
+      nowIso,
+      existing.id
+    );
+
+    return getScheduledJob(existing.id);
+  }
+
+  function deleteScheduledJob(id) {
+    const cleanId = String(id || '');
+    db.exec('BEGIN');
+    try {
+      db.prepare('DELETE FROM scheduled_job_approvals WHERE job_id = ?').run(cleanId);
+      db.prepare('DELETE FROM scheduled_job_runs WHERE job_id = ?').run(cleanId);
+      const info = db.prepare('DELETE FROM scheduled_jobs WHERE id = ?').run(cleanId);
+      db.exec('COMMIT');
+      return Number(info?.changes || 0) > 0;
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  function listScheduledJobRuns({ jobId = null, limit = 30 } = {}) {
+    const lim = Math.max(1, Math.min(200, Math.floor(Number(limit) || 30)));
+    const rows = jobId
+      ? db
+          .prepare('SELECT * FROM scheduled_job_runs WHERE job_id = ? ORDER BY started_at DESC LIMIT ?')
+          .all(String(jobId), lim)
+      : db.prepare('SELECT * FROM scheduled_job_runs ORDER BY started_at DESC LIMIT ?').all(lim);
+    return rows.map(rowToScheduledJobRun);
+  }
+
+  function getScheduledJobRun(runId) {
+    const row = db.prepare('SELECT * FROM scheduled_job_runs WHERE id = ?').get(String(runId || ''));
+    return rowToScheduledJobRun(row);
+  }
+
+  function claimScheduledJobRun({
+    jobId,
+    botId,
+    targetThreadId,
+    triggerType = 'schedule',
+    slotKey,
+    configSnapshot = {},
+  }) {
+    const id = `jrun_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const nowIso = new Date().toISOString();
+    const info = db
+      .prepare(`
+        INSERT OR IGNORE INTO scheduled_job_runs (
+          id, job_id, bot_id, target_thread_id, trigger_type, slot_key,
+          status, suppressed_silent, config_snapshot_json,
+          output_preview, output_message_id, chief_message_id,
+          error, duration_ms, started_at, finished_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'running', 0, ?, '', NULL, NULL, '', 0, ?, NULL)
+      `)
+      .run(
+        id,
+        String(jobId),
+        String(botId),
+        String(targetThreadId || botId),
+        String(triggerType || 'schedule'),
+        String(slotKey),
+        JSON.stringify(configSnapshot || {}),
+        nowIso
+      );
+
+    if (Number(info?.changes || 0) === 0) {
+      return { claimed: false, duplicate: true, run: null };
+    }
+    return { claimed: true, duplicate: false, run: getScheduledJobRun(id) };
+  }
+
+  function updateScheduledJobRun(runId, patch = {}) {
+    const existing = getScheduledJobRun(runId);
+    if (!existing) return null;
+
+    const status = patch.status !== undefined ? String(patch.status) : existing.status;
+    const suppressedSilent =
+      patch.suppressedSilent !== undefined
+        ? toIntBool(patch.suppressedSilent, 0)
+        : existing.suppressedSilent
+          ? 1
+          : 0;
+    const outputPreview =
+      patch.outputPreview !== undefined
+        ? String(patch.outputPreview || '').slice(0, 400)
+        : existing.outputPreview;
+    const outputMessageId =
+      patch.outputMessageId !== undefined ? patch.outputMessageId : existing.outputMessageId;
+    const chiefMessageId =
+      patch.chiefMessageId !== undefined ? patch.chiefMessageId : existing.chiefMessageId;
+    const error = patch.error !== undefined ? String(patch.error || '').slice(0, 500) : existing.error;
+    const durationMs =
+      patch.durationMs !== undefined ? Math.max(0, Math.floor(Number(patch.durationMs) || 0)) : existing.durationMs;
+    const finishedAt = patch.finishedAt !== undefined ? patch.finishedAt : existing.finishedAt;
+
+    db.prepare(`
+      UPDATE scheduled_job_runs SET
+        status = ?,
+        suppressed_silent = ?,
+        output_preview = ?,
+        output_message_id = ?,
+        chief_message_id = ?,
+        error = ?,
+        duration_ms = ?,
+        finished_at = ?
+      WHERE id = ?
+    `).run(
+      status,
+      suppressedSilent,
+      outputPreview,
+      outputMessageId,
+      chiefMessageId,
+      error,
+      durationMs,
+      finishedAt,
+      existing.id
+    );
+    return getScheduledJobRun(existing.id);
+  }
+
+  function reconcileStaleScheduledJobRuns() {
+    const nowIso = new Date().toISOString();
+    const info = db
+      .prepare(`
+        UPDATE scheduled_job_runs
+        SET status = 'failed',
+            error = CASE WHEN error = '' THEN 'Interrupted by sidecar restart' ELSE error END,
+            finished_at = COALESCE(finished_at, ?)
+        WHERE status IN ('running', 'queued')
+      `)
+      .run(nowIso);
+    db.prepare(`
+      UPDATE scheduled_jobs
+      SET last_status = 'failed',
+          last_error = CASE WHEN last_error = '' THEN 'Interrupted by sidecar restart' ELSE last_error END,
+          updated_at = ?
+      WHERE last_status = 'running'
+    `).run(nowIso);
+    return Number(info?.changes || 0);
+  }
+
+  function listScheduledJobApprovals({ status = null, limit = 50 } = {}) {
+    const lim = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
+    const rows = status
+      ? db
+          .prepare('SELECT * FROM scheduled_job_approvals WHERE status = ? ORDER BY created_at DESC LIMIT ?')
+          .all(String(status), lim)
+      : db.prepare('SELECT * FROM scheduled_job_approvals ORDER BY created_at DESC LIMIT ?').all(lim);
+    return rows.map(rowToScheduledJobApproval);
+  }
+
+  function getScheduledJobApproval(id) {
+    const row = db.prepare('SELECT * FROM scheduled_job_approvals WHERE id = ?').get(String(id || ''));
+    return rowToScheduledJobApproval(row);
+  }
+
+  function createScheduledJobApproval({ jobId, runId, botId, targetThreadId, summary, payload = {} }) {
+    const id = `japr_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO scheduled_job_approvals (
+        id, job_id, run_id, bot_id, target_thread_id, summary, payload_json, status, created_at, resolved_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL)
+    `).run(
+      id,
+      String(jobId),
+      String(runId),
+      String(botId),
+      String(targetThreadId || botId),
+      String(summary || 'Scheduled action requires approval').slice(0, 400),
+      JSON.stringify(payload && typeof payload === 'object' ? payload : {}),
+      nowIso
+    );
+    return getScheduledJobApproval(id);
+  }
+
+  function resolveScheduledJobApproval(id, { status }) {
+    const existing = getScheduledJobApproval(id);
+    if (!existing) return null;
+    if (existing.status !== 'pending') return existing;
+    const cleanStatus = status === 'approved' ? 'approved' : 'rejected';
+    const nowIso = new Date().toISOString();
+    db.prepare('UPDATE scheduled_job_approvals SET status = ?, resolved_at = ? WHERE id = ?').run(
+      cleanStatus,
+      nowIso,
+      existing.id
+    );
+    return getScheduledJobApproval(existing.id);
+  }
+
+  /**
+   * Convert a bot's Grok Bot / OpenMausBot `pausedRoutines` into paused `scheduled_jobs`
+   * (idempotent by botId + normalized title). Never auto-enables imported routines.
+   */
+  function syncPausedRoutinesToJobs(botOrId) {
+    const bot = typeof botOrId === 'string' ? getEntity(botOrId) : botOrId;
+    if (!bot || bot.kind === 'group') return { created: [], existing: [] };
+    const routines = Array.isArray(bot.pausedRoutines) ? bot.pausedRoutines : [];
+    if (routines.length === 0) return { created: [], existing: listScheduledJobs({ botId: bot.id }) };
+
+    const existingJobs = listScheduledJobs({ botId: bot.id });
+    const existingByTitle = new Map(
+      existingJobs.map((j) => [String(j.title || '').trim().toLowerCase(), j])
+    );
+    const created = [];
+
+    for (const routine of routines) {
+      const title = String(routine?.title || routine?.name || '').trim().slice(0, 120);
+      const rawSchedule = String(routine?.schedule || '').trim();
+      const description = String(routine?.description || routine?.prompt || '').trim();
+      if (!title && !description) continue;
+
+      const finalTitle = title || description.slice(0, 80) || 'Imported Routine';
+      const key = finalTitle.toLowerCase();
+      if (existingByTitle.has(key)) continue;
+
+      const parsed = parseRoutineSchedule(rawSchedule);
+      const prompt = description || finalTitle;
+      const job = createScheduledJob({
+        botId: bot.id,
+        targetThreadId: bot.id,
+        title: finalTitle,
+        prompt,
+        scheduleKind: parsed.scheduleKind,
+        scheduleExpr: parsed.scheduleExpr,
+        originalSchedule: parsed.originalSchedule,
+        enabled: false,
+        missedPolicy: 'skip',
+        notifyPolicy: 'always',
+        escalateToChief: false,
+        timeoutMs: 600_000,
+        source: 'grok_import',
+        sourceMeta: {
+          importedFrom: 'grok_bot',
+          scheduleParsed: parsed.parsed,
+          originalSchedule: parsed.originalSchedule,
+        },
+      });
+      existingByTitle.set(key, job);
+      created.push(job);
+    }
+
+    return { created, existing: listScheduledJobs({ botId: bot.id }) };
+  }
+
   function close() {
     try {
       db.close();
@@ -2201,5 +2797,20 @@ export function createDatabase(dataDir = resolveDataDir()) {
     touchPermissionGrantHit,
     deletePermissionGrant,
     clearPermissionGrants,
+    listScheduledJobs,
+    getScheduledJob,
+    createScheduledJob,
+    updateScheduledJob,
+    deleteScheduledJob,
+    listScheduledJobRuns,
+    getScheduledJobRun,
+    claimScheduledJobRun,
+    updateScheduledJobRun,
+    reconcileStaleScheduledJobRuns,
+    listScheduledJobApprovals,
+    getScheduledJobApproval,
+    createScheduledJobApproval,
+    resolveScheduledJobApproval,
+    syncPausedRoutinesToJobs,
   };
 }
