@@ -57,7 +57,6 @@ import com.jerryxiong.agybot.state.AgyBotUiState
 import com.jerryxiong.agybot.ui.composer.ChatComposer
 import com.jerryxiong.agybot.ui.sheets.GroupAvatarBadge
 import com.jerryxiong.agybot.ui.sheets.GroupMembersSheet
-import com.jerryxiong.agybot.ui.sheets.formatBotModelDisplay
 import com.jerryxiong.agybot.ui.theme.AgyTheme
 import com.jerryxiong.agybot.ui.theme.EntityAvatar
 import com.jerryxiong.agybot.util.ChatTimestampFormatter
@@ -100,8 +99,23 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(uiState.selectedThreadId, annotatedMessages.size) {
-        if (annotatedMessages.isNotEmpty() && isNearBottom) {
+    val liveStreamTick = remember(uiState.currentExecutingRuns) {
+        uiState.currentExecutingRuns.sumOf {
+            it.partialText.length + it.thinking.length + it.toolCalls.size * 100
+        }
+    }
+
+    LaunchedEffect(
+        uiState.selectedThreadId,
+        annotatedMessages.size,
+        uiState.currentExecutingRuns.size,
+        uiState.currentQueuedRuns.size,
+        liveStreamTick,
+    ) {
+        val total = listState.layoutInfo.totalItemsCount
+        if (isNearBottom && total > 0) {
+            listState.scrollToItem((total - 1).coerceAtLeast(0))
+        } else if (annotatedMessages.isNotEmpty() && isNearBottom) {
             listState.scrollToItem(annotatedMessages.lastIndex)
         }
     }
@@ -194,7 +208,7 @@ fun ChatScreen(
                             val uniqueMemberCount = entity.members.map { it.trim() }.filter { it.isNotEmpty() }.distinct().size
                             stringResource(R.string.group_members_count, uniqueMemberCount)
                         } else {
-                            formatBotModelDisplay(entity, uiState)
+                            uiState.formatModelDisplay(entity)
                         }
                         Text(
                             text = sub,
@@ -239,7 +253,7 @@ fun ChatScreen(
 
         // Message Stream + Jump-to-Bottom FAB
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (annotatedMessages.isEmpty()) {
+            if (annotatedMessages.isEmpty() && uiState.currentExecutingRuns.isEmpty() && uiState.currentQueuedRuns.isEmpty()) {
                 EmptyChatGreeting(
                     botName = entity?.name ?: "Agy Bot",
                     onStarterClick = { starter -> store.sendMessage(starter) },
@@ -284,14 +298,35 @@ fun ChatScreen(
                             onCopied = { store.showToast("Copied") },
                         )
                     }
+
+                    items(uiState.currentExecutingRuns, key = { "live_${it.runId}" }) { run ->
+                        val runBot = run.botId.takeIf { it.isNotBlank() }?.let { entityById[it] } ?: entity
+                        LiveRunBubbleCard(
+                            run = run,
+                            botEntity = runBot,
+                            apiClient = apiClient,
+                            onCopied = { store.showToast("Copied") },
+                        )
+                    }
+
+                    if (uiState.currentQueuedRuns.isNotEmpty()) {
+                        item(key = "queued_runs") {
+                            QueuedRunsBar(
+                                queuedRuns = uiState.currentQueuedRuns,
+                                onPromoteRun = { store.promoteQueuedRun(it) },
+                                onCancelRun = { store.cancelActiveRun(it) },
+                            )
+                        }
+                    }
                 }
             }
 
-            if (annotatedMessages.isNotEmpty() && !isNearBottom) {
+            if ((annotatedMessages.isNotEmpty() || uiState.currentExecutingRuns.isNotEmpty()) && !isNearBottom) {
                 SmallFloatingActionButton(
                     onClick = {
                         coroutineScope.launch {
-                            listState.animateScrollToItem(annotatedMessages.lastIndex)
+                            val targetIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                            listState.animateScrollToItem(targetIdx)
                         }
                     },
                     containerColor = colors.floatingControlBg,

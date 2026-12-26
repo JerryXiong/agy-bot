@@ -49,7 +49,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jerryxiong.agybot.R
-import com.jerryxiong.agybot.data.api.AcpModelCatalog
 import com.jerryxiong.agybot.data.api.AgyBotApiClient
 import com.jerryxiong.agybot.data.api.Entity
 import com.jerryxiong.agybot.state.AgyBotUiState
@@ -100,33 +99,6 @@ internal fun resolveGroupMembers(group: Entity, entities: List<Entity>): List<Gr
             is GroupMemberEntry.Unresolved -> 2
         }
     }
-}
-
-internal fun formatBotModelDisplay(bot: Entity, uiState: AgyBotUiState): String {
-    val trimmed = bot.model.trim()
-    if (bot.isLocalEngine) {
-        if (trimmed.isEmpty()) return "Local"
-        val exactMatch = uiState.localModels.firstOrNull { it.id == trimmed }
-        if (exactMatch != null) {
-            val prov = exactMatch.providerName?.trim().orEmpty()
-            return if (prov.isNotEmpty()) "$prov · ${exactMatch.displayName}" else exactMatch.displayName
-        }
-        if (trimmed.contains("::")) {
-            val providerId = trimmed.substringBefore("::")
-            val rawModel = trimmed.substringAfter("::")
-            val provName = uiState.localModels
-                .firstOrNull { it.providerId == providerId }
-                ?.providerName
-                ?.trim()
-                .orEmpty()
-            return if (provName.isNotEmpty()) "$provName · $rawModel" else rawModel.ifBlank { trimmed }
-        }
-        return trimmed
-    }
-
-    val discovered = uiState.acpModels.firstOrNull { it.modelId == trimmed }?.name?.trim().orEmpty()
-    if (discovered.isNotEmpty()) return discovered
-    return AcpModelCatalog.displayLabel(trimmed)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -288,7 +260,7 @@ fun GroupMembersSheetContent(
                             is GroupMemberEntry.Resolved -> {
                                 GroupMemberRow(
                                     member = entry.entity,
-                                    modelLabel = formatBotModelDisplay(entry.entity, uiState),
+                                    modelLabel = uiState.formatModelDisplay(entry.entity),
                                     apiClient = apiClient,
                                     onClick = onSelectMember?.let { handler -> { handler(entry.entity) } },
                                 )

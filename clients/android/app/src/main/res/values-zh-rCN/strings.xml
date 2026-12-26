@@ -102,6 +102,14 @@
     <string name="notif_approval_title">需要确认工具权限</string>
     <string name="notif_approval_body">%1$s 正在等待你的远程审批。</string>
 
+    <!-- Model & Tool Streaming -->
+    <string name="acp_discovered_models">ACP 自动发现模型</string>
+    <string name="no_local_models_hint">Mac 宿主机暂未连接本地 / OpenAI 兼容模型。</string>
+    <string name="tool_running">正在执行工具…</string>
+    <string name="steps_count">%1$d 步</string>
+    <string name="queued_messages_header">排队中（%1$d）</string>
+    <string name="send_immediately">立即发送</string>
+
     <!-- Group Members -->
     <string name="group_members_count">%1$d 位成员</string>
     <string name="group_members_section">群成员（%1$d）</string>

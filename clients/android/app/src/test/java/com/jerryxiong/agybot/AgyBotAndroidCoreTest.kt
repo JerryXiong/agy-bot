@@ -1,12 +1,24 @@
 package com.jerryxiong.agybot
 
+import com.jerryxiong.agybot.data.api.AcpModelCatalog
+import com.jerryxiong.agybot.data.api.AcpModelInfo
+import com.jerryxiong.agybot.data.api.ActiveRunInfo
 import com.jerryxiong.agybot.data.api.AgyBotApiClient
 import com.jerryxiong.agybot.data.api.AgyJson
 import com.jerryxiong.agybot.data.api.ApiException
+import com.jerryxiong.agybot.data.api.BootstrapResponse
 import com.jerryxiong.agybot.data.api.ChatMessage
 import com.jerryxiong.agybot.data.api.Entity
+import com.jerryxiong.agybot.data.api.LocalModelItem
+import com.jerryxiong.agybot.data.api.ModelProviderConfig
 import com.jerryxiong.agybot.data.api.PairingUriParser
+import com.jerryxiong.agybot.data.api.PendingPermission
 import com.jerryxiong.agybot.data.api.SseFrameParser
+import com.jerryxiong.agybot.data.api.ToolCallSummary
+import com.jerryxiong.agybot.data.api.formatModelDisplay
+import com.jerryxiong.agybot.state.AgyBotStore
+import com.jerryxiong.agybot.state.AgyBotUiState
+import com.jerryxiong.agybot.ui.chat.stableTailParagraph
 import com.jerryxiong.agybot.util.ChatTimestampFormatter
 import com.jerryxiong.agybot.util.MarkdownBlock
 import com.jerryxiong.agybot.util.MarkdownParser
@@ -250,6 +262,321 @@ class AgyBotAndroidCoreTest {
             assertEquals(1, delta.messages.size)
             assertEquals("Synced reply", delta.messages[0].text)
             assertTrue(server.takeRequest().path.orEmpty().contains("since=10"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun modelCatalogAndPrefixFormattingMatchMacParity() {
+        // Full 7-group ACP catalog parity (27 official models including Orchestrator, Claude 5.5, Tier Aliases)
+        assertEquals(7, AcpModelCatalog.groups.size)
+        assertEquals(27, AcpModelCatalog.presets.size)
+        assertEquals("Orchestrator (Neon)", AcpModelCatalog.displayLabel("gemini-pro-orchestrator-neon"))
+        assertEquals("Orchestrator (Carbon)", AcpModelCatalog.displayLabel("gemini-pro-orchestrator"))
+        assertEquals("Claude Opus 5.5 (High)", AcpModelCatalog.displayLabel("claude-opus-5-5-high"))
+        assertEquals("Gemini 4 Neon (XHigh)", AcpModelCatalog.displayLabel("gemini-4-neon-xhigh"))
+        assertEquals("Gemini 4 Carbon (Medium)", AcpModelCatalog.displayLabel("gemini-4-carbon-medium"))
+        assertEquals("Pro (Auto)", AcpModelCatalog.displayLabel("pro"))
+
+        // Discovered ACP model fallback when not in static catalog
+        val discovered = listOf(AcpModelInfo(modelId = "gemini-future-ultra", name = "Gemini Future Ultra"))
+        assertEquals("Gemini Future Ultra", AcpModelCatalog.displayLabel("gemini-future-ultra", discovered))
+
+        // Chief / ACP entity formatting matches Mac modelPillLabel
+        val chief = Entity(id = "chief", kind = "chief", name = "Chief", engine = "acp", model = "gemini-pro-orchestrator-neon")
+        assertEquals("Orchestrator (Neon)", formatModelDisplay(chief, acpModels = discovered))
+
+        // Local/OpenAI multi-provider prefix formatting ("ProviderName · rawModel") matches Mac displayLabelForLocalModel
+        val providers = listOf(
+            ModelProviderConfig(id = "omlx", name = "oMLX", preset = "omlx"),
+            ModelProviderConfig(id = "deepseek", name = "DeepSeek", preset = "deepseek"),
+        )
+        val localModels = listOf(
+            LocalModelItem(
+                id = "omlx::qwen3-coder-next-ud",
+                modelId = "qwen3-coder-next-ud",
+                label = "qwen3-coder-next-ud",
+                providerId = "omlx",
+                providerName = "oMLX",
+                maxModelLen = 131072,
+            ),
+            LocalModelItem(
+                id = "deepseek::deepseek-reasoner",
+                modelId = "deepseek-reasoner",
+                label = "deepseek-reasoner",
+                providerId = "deepseek",
+                providerName = "DeepSeek",
+            ),
+        )
+        val coderBot = Entity(
+            id = "coder",
+            kind = "bot",
+            name = "Coder",
+            engine = "local",
+            model = "omlx::qwen3-coder-next-ud",
+        )
+        assertEquals(
+            "oMLX · qwen3-coder-next-ud",
+            formatModelDisplay(coderBot, localModels = localModels, modelProviders = providers),
+        )
+
+        val uiState = AgyBotUiState(
+            acpModels = discovered,
+            localModels = localModels,
+            modelProviders = providers,
+        )
+        assertEquals("oMLX · qwen3-coder-next-ud", uiState.formatModelDisplay(coderBot))
+        assertEquals("Orchestrator (Neon)", uiState.formatModelDisplay(chief))
+        val grouped = uiState.groupedLocalModels()
+        assertEquals(2, grouped.size)
+        assertEquals("oMLX", grouped[0].providerName)
+        assertEquals("DeepSeek", grouped[1].providerName)
+    }
+
+    @Test
+    fun bootstrapDecodesSidecarLocalLlmProvidersToolsAndActiveRuns() {
+        val raw = """
+            {
+              "version": "0.4.0",
+              "protocolVersion": 1,
+              "syncCursor": 55,
+              "acpAvailable": true,
+              "acpModels": [
+                {"modelId": "gemini-4-neon-xhigh", "name": "Gemini 4 Neon (XHigh)"},
+                {"modelId": "gemini-custom-preview", "name": "Gemini Custom Preview"}
+              ],
+              "modelProviders": [
+                {"id": "omlx", "name": "oMLX", "preset": "omlx", "baseUrl": "http://127.0.0.1:8000", "enabled": true}
+              ],
+              "localLlm": {
+                "ok": true,
+                "baseUrl": "http://127.0.0.1:8000",
+                "preset": "omlx",
+                "models": [
+                  {
+                    "id": "omlx::qwen3-coder",
+                    "modelId": "qwen3-coder",
+                    "label": "qwen3-coder",
+                    "providerId": "omlx",
+                    "providerName": "oMLX",
+                    "maxModelLen": 131072
+                  }
+                ]
+              },
+              "localToolsCatalog": {
+                "readOnly": [{"name": "read_file", "kind": "read", "requiresApproval": false}],
+                "engineering": [{"name": "run_command", "kind": "execute", "requiresApproval": true}],
+                "unsupportedModelKeys": []
+              },
+              "entities": [
+                {"id": "chief", "kind": "chief", "name": "Chief", "engine": "acp", "model": "gemini-pro-orchestrator-neon"}
+              ],
+              "messagesByThread": {},
+              "activeRuns": [
+                {
+                  "runId": "run_1",
+                  "threadId": "chief",
+                  "botId": "chief",
+                  "botName": "Chief",
+                  "status": "tool_calling",
+                  "label": "Chief running grep_search (step 2)...",
+                  "toolCalls": [
+                    {"toolCallId": "tc_1", "name": "grep_search", "summary": "grep_search \"run_status\"", "status": "running"}
+                  ],
+                  "thinking": "Checking SSE payload schema first.",
+                  "steps": [
+                    {"stepIndex": 1, "thinking": "Step 1", "toolCalls": [{"name": "read_file", "summary": "read_file main.mjs"}], "hasContent": false}
+                  ],
+                  "partialText": "",
+                  "startedAt": 1766723817000,
+                  "active": true
+                }
+              ],
+              "pendingPermissions": [
+                {
+                  "id": "perm_9",
+                  "runId": "run_1",
+                  "threadId": "chief",
+                  "botId": "chief",
+                  "botName": "Chief",
+                  "toolCall": {"title": "Run shell command", "name": "run_command", "kind": "execute", "rawInput": {"command": "git status"}},
+                  "options": [
+                    {"optionId": "allow_once", "name": "Allow Once", "kind": "allow_once"},
+                    {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"}
+                  ],
+                  "grantPreview": {"signature": "cmd:git status", "displayLabel": "Always allow git status", "matchKind": "cmd"},
+                  "createdAt": 1766723817000
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val boot = AgyJson.decodeFromString<BootstrapResponse>(raw)
+        assertTrue(boot.resolvedLocalAvailable)
+        assertEquals(1, boot.resolvedLocalModels.size)
+        assertEquals("omlx::qwen3-coder", boot.resolvedLocalModels[0].id)
+        assertEquals(1, boot.modelProviders.size)
+        assertEquals("oMLX", boot.modelProviders[0].name)
+
+        // Sidecar localToolsCatalog maps readOnly & engineering cleanly
+        assertEquals(listOf("read_file"), boot.localToolsCatalog?.effectiveReadOnlyTools?.map { it.name })
+        assertEquals(listOf("run_command"), boot.localToolsCatalog?.effectiveWriteTools?.map { it.name })
+
+        // ActiveRunInfo preserves live thinking, toolCalls, steps, label, startedAt
+        assertEquals(1, boot.activeRuns.size)
+        val run = boot.activeRuns[0]
+        assertFalse(run.isTerminal)
+        assertEquals("Chief running grep_search (step 2)...", run.label)
+        assertEquals("Chief running grep_search (step 2)...", run.toolName)
+        assertEquals("Checking SSE payload schema first.", run.thinking)
+        assertEquals(1, run.toolCalls.size)
+        assertTrue(run.toolCalls[0].isRunning)
+        assertEquals("grep_search \"run_status\"", run.toolCalls[0].displayLabel)
+
+        // PendingPermission decodes numeric createdAt, toolCall.rawInput, and grantPreview
+        assertEquals(1, boot.pendingPermissions.size)
+        val perm = boot.pendingPermissions[0]
+        assertEquals("Run shell command", perm.displayTitle)
+        assertTrue(perm.displayDetail.contains("git status"))
+        assertEquals("cmd:git status", perm.effectiveSignature)
+        assertEquals("Always allow git status", perm.effectiveAlwaysAllowLabel)
+        assertEquals("1766723817000", perm.createdAt)
+    }
+
+    @Test
+    fun sseRunStatusLifecycleAndReasoningMessageMetaDecodeCleanly() {
+        val parser = SseFrameParser()
+        val frameJson = """
+            {
+              "runId": "r_live",
+              "threadId": "chief",
+              "botId": "chief",
+              "botName": "Chief",
+              "status": "streaming",
+              "label": "Chief streaming reply...",
+              "toolCalls": [
+                {"name": "read_file", "summary": "read_file Models.kt", "status": "done"},
+                {"name": "grep_search", "summary": "grep_search SseClient", "status": "running"}
+              ],
+              "thinking": "First paragraph.\n\nSecond paragraph reasoning.",
+              "partialText": "Here is the fix:\n- Item 1",
+              "active": true
+            }
+        """.trimIndent().replace("\n", "")
+
+        assertNull(parser.feedLine("id: 101"))
+        assertNull(parser.feedLine("event: run_status"))
+        assertNull(parser.feedLine("data: $frameJson"))
+        val ev = parser.feedLine("")
+        assertNotNull(ev)
+        assertEquals("run_status", ev!!.event)
+
+        val liveRun = AgyJson.decodeFromString<ActiveRunInfo>(ev.data)
+        assertFalse(liveRun.isTerminal)
+        assertFalse(liveRun.isQueued)
+        assertEquals(2, liveRun.toolCalls.size)
+        assertEquals("Here is the fix:\n- Item 1", liveRun.partialText)
+        assertEquals("Second paragraph reasoning.", stableTailParagraph(liveRun.thinking))
+
+        // Verify store merge & transition significance
+        val afterStart = AgyBotStore.mergeActiveRunStatus(emptyList(), liveRun)
+        assertEquals(1, afterStart.size)
+        assertTrue(AgyBotStore.isSignificantRunTransition(null, liveRun))
+
+        // Pure partial text growth is throttled (not significant)
+        val deltaRun = liveRun.copy(partialText = liveRun.partialText + " more")
+        assertFalse(AgyBotStore.isSignificantRunTransition(liveRun, deltaRun))
+
+        // New tool call IS significant (commits immediately)
+        val newToolRun = liveRun.copy(
+            toolCalls = liveRun.toolCalls + ToolCallSummary(name = "edit_file", summary = "edit_file Models.kt", status = "running"),
+        )
+        assertTrue(AgyBotStore.isSignificantRunTransition(liveRun, newToolRun))
+
+        // Terminal run_status removes run cleanly
+        val doneRun = liveRun.copy(status = "done", active = false)
+        assertTrue(doneRun.isTerminal)
+        assertTrue(AgyBotStore.mergeActiveRunStatus(afterStart, doneRun).isEmpty())
+
+        // Persisted assistant message with Sidecar meta.reasoning decodes cleanly
+        val msgJson = """
+            {
+              "id": "m_done",
+              "seq": 88,
+              "threadId": "chief",
+              "role": "bot",
+              "text": "All fixed!",
+              "meta": {
+                "reasoning": {
+                  "thinking": "Verified both issues.",
+                  "toolCalls": [{"name": "read_file", "summary": "read_file Models.kt"}],
+                  "durationMs": 3200,
+                  "model": "gemini-pro-orchestrator-neon"
+                }
+              }
+            }
+        """.trimIndent()
+        val msg = AgyJson.decodeFromString<ChatMessage>(msgJson)
+        assertNotNull(msg.meta)
+        assertTrue(msg.meta!!.hasReasoningDetails)
+        assertEquals("Verified both issues.", msg.meta!!.effectiveThinking)
+        assertEquals(1, msg.meta!!.effectiveToolCalls.size)
+        assertEquals(3200L, msg.meta!!.effectiveDurationMs)
+
+        // Sidecar routing_trace message decodes summaryTitle and steps
+        val traceJson = """
+            {
+              "id": "m_trace",
+              "seq": 89,
+              "threadId": "grp_1",
+              "role": "bot",
+              "type": "routing_trace",
+              "text": "",
+              "meta": {
+                "summaryTitle": "Delegated to Coder & QA",
+                "steps": [
+                  {"label": "Coder fixing bug", "done": true, "status": "done"},
+                  {"label": "QA verifying", "done": false, "status": "running"}
+                ]
+              }
+            }
+        """.trimIndent()
+        val trace = AgyJson.decodeFromString<ChatMessage>(traceJson)
+        assertEquals("Delegated to Coder & QA", trace.meta?.effectiveRoutingSummary)
+        assertEquals(2, trace.meta?.steps?.size)
+        assertTrue(trace.meta!!.steps[0].isDone)
+        assertFalse(trace.meta!!.steps[1].isDone)
+    }
+
+    @Test
+    fun apiClientFetchLocalModelsDecodesMultiProviderResponse() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "ok": true,
+                      "baseUrl": "http://127.0.0.1:8000",
+                      "preset": "omlx",
+                      "models": [
+                        {"id": "omlx::qwen3", "modelId": "qwen3", "label": "qwen3", "providerId": "omlx", "providerName": "oMLX", "maxModelLen": 131072}
+                      ],
+                      "providers": [
+                        {"providerId": "omlx", "providerName": "oMLX", "preset": "omlx", "enabled": true, "ok": true, "models": []}
+                      ]
+                    }
+                    """.trimIndent()
+                )
+            )
+            val client = AgyBotApiClient(baseUrl = server.url("/").toString(), token = "tok")
+            val llm = client.fetchLocalModels()
+            assertTrue(llm.ok)
+            assertEquals(1, llm.models.size)
+            assertEquals("qwen3", llm.models[0].rawModelId)
+            assertEquals("/api/local/models", server.takeRequest().path)
         } finally {
             server.shutdown()
         }

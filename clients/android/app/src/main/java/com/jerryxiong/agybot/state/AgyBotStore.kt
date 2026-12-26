@@ -2,6 +2,7 @@ package com.jerryxiong.agybot.state
 
 import android.content.Context
 import android.os.Build
+import com.jerryxiong.agybot.data.api.AcpModelCatalog
 import com.jerryxiong.agybot.data.api.AcpModelInfo
 import com.jerryxiong.agybot.data.api.ActiveRunInfo
 import com.jerryxiong.agybot.data.api.AgyBotApiClient
@@ -13,13 +14,18 @@ import com.jerryxiong.agybot.data.api.AttachmentItem
 import com.jerryxiong.agybot.data.api.BotSessionInfo
 import com.jerryxiong.agybot.data.api.ChatMessage
 import com.jerryxiong.agybot.data.api.Entity
+import com.jerryxiong.agybot.data.api.LocalModelGroup
 import com.jerryxiong.agybot.data.api.LocalModelItem
+import com.jerryxiong.agybot.data.api.LocalSettingsUpdatedPayload
 import com.jerryxiong.agybot.data.api.LocalToolsCatalog
+import com.jerryxiong.agybot.data.api.ModelProviderConfig
+import com.jerryxiong.agybot.data.api.ModelProvidersUpdatedPayload
 import com.jerryxiong.agybot.data.api.PairingUriParser
 import com.jerryxiong.agybot.data.api.PendingPermission
 import com.jerryxiong.agybot.data.api.ServerProfile
 import com.jerryxiong.agybot.data.api.SseClient
 import com.jerryxiong.agybot.data.api.SseEvent
+import com.jerryxiong.agybot.data.api.SseReadyPayload
 import com.jerryxiong.agybot.data.api.ThreadPaginationMeta
 import com.jerryxiong.agybot.data.db.AgyBotDatabase
 import com.jerryxiong.agybot.data.db.LocalCacheRepository
@@ -28,7 +34,9 @@ import com.jerryxiong.agybot.data.security.ServerProfileStore
 import com.jerryxiong.agybot.service.ActiveRunForegroundService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,6 +64,7 @@ data class AgyBotUiState(
     val pendingPermissions: List<PendingPermission> = emptyList(),
     val acpModels: List<AcpModelInfo> = emptyList(),
     val localModels: List<LocalModelItem> = emptyList(),
+    val modelProviders: List<ModelProviderConfig> = emptyList(),
     val localToolsCatalog: LocalToolsCatalog? = null,
     val sessionsByBot: Map<String, List<BotSessionInfo>> = emptyMap(),
     val draftsByThread: Map<String, String> = emptyMap(),
@@ -80,10 +89,31 @@ data class AgyBotUiState(
         get() = messagesByThread[selectedThreadId].orEmpty()
 
     val currentActiveRuns: List<ActiveRunInfo>
-        get() = activeRuns.filter { it.threadId == selectedThreadId }
+        get() = activeRuns.filter { it.threadId == selectedThreadId && !it.isTerminal }
+
+    val currentExecutingRuns: List<ActiveRunInfo>
+        get() = activeRuns.filter { it.threadId == selectedThreadId && !it.isTerminal && !it.isQueued }
+
+    val currentQueuedRuns: List<ActiveRunInfo>
+        get() = activeRuns.filter { it.threadId == selectedThreadId && !it.isTerminal && it.isQueued }
 
     val currentPendingPermissions: List<PendingPermission>
         get() = pendingPermissions.filter { it.threadId == selectedThreadId }
+
+    fun formatModelDisplay(entity: Entity): String =
+        AcpModelCatalog.formatModelDisplay(
+            entity = entity,
+            acpModels = acpModels,
+            localModels = localModels,
+            modelProviders = modelProviders,
+        )
+
+    fun groupedLocalModels(fallbackProviderName: String = "OpenAI-Compatible"): List<LocalModelGroup> =
+        AcpModelCatalog.groupLocalModels(
+            localModels = localModels,
+            modelProviders = modelProviders,
+            fallbackProviderName = fallbackProviderName,
+        )
 }
 
 @Serializable
@@ -138,6 +168,11 @@ class AgyBotStore(private val appContext: Context) {
     private var syncCursor: Int = 0
     private var isAppInForeground: Boolean = true
     private var isGuardServiceRunning: Boolean = false
+
+    // Mac-parity run_status coalescing: immediate on tool/status/label transitions, smooth 120ms for token deltas
+    private val pendingRunUpdates = LinkedHashMap<String, ActiveRunInfo>()
+    private val lastRunCommitAtMs = HashMap<String, Long>()
+    private var runFlushJob: Job? = null
 
     init {
         val active = _state.value.activeProfile
@@ -293,6 +328,7 @@ class AgyBotStore(private val appContext: Context) {
     fun switchProfile(profileId: String) {
         val target = _state.value.profiles.firstOrNull { it.id == profileId } ?: return
         profileStore.activeServerId = profileId
+        clearRunThrottleState()
         _state.update {
             it.copy(
                 activeServerId = profileId,
@@ -300,6 +336,9 @@ class AgyBotStore(private val appContext: Context) {
                 messagesByThread = emptyMap(),
                 activeRuns = emptyList(),
                 pendingPermissions = emptyList(),
+                acpModels = emptyList(),
+                localModels = emptyList(),
+                modelProviders = emptyList(),
             )
         }
         connectProfile(target)
@@ -313,6 +352,7 @@ class AgyBotStore(private val appContext: Context) {
 
         val nextActive = remaining.firstOrNull()
         profileStore.activeServerId = nextActive?.id
+        clearRunThrottleState()
         _state.update {
             it.copy(
                 profiles = remaining,
@@ -321,6 +361,9 @@ class AgyBotStore(private val appContext: Context) {
                 messagesByThread = emptyMap(),
                 activeRuns = emptyList(),
                 pendingPermissions = emptyList(),
+                acpModels = emptyList(),
+                localModels = emptyList(),
+                modelProviders = emptyList(),
                 connectionStatus = ConnectionStatus.OFFLINE,
             )
         }
@@ -345,14 +388,17 @@ class AgyBotStore(private val appContext: Context) {
         if (sseClient == null || _state.value.connectionStatus != ConnectionStatus.LIVE) {
             connectProfile(active)
         } else {
-            scope.launch { syncIncremental() }
+            scope.launch {
+                syncIncremental()
+                refreshLocalModelsInternal()
+            }
         }
     }
 
     fun onEnterBackground() {
         isAppInForeground = false
         val s = _state.value
-        val hasActiveWork = s.activeRuns.isNotEmpty() || s.pendingPermissions.isNotEmpty()
+        val hasActiveWork = s.activeRuns.any { !it.isTerminal } || s.pendingPermissions.isNotEmpty()
         if (hasActiveWork && s.backgroundGuardEnabled) {
             updateBackgroundGuardNotification()
         } else {
@@ -369,7 +415,7 @@ class AgyBotStore(private val appContext: Context) {
         }
         val s = _state.value
         val pendingPerm = s.pendingPermissions.firstOrNull()
-        val activeRun = s.activeRuns.firstOrNull()
+        val activeRun = s.activeRuns.firstOrNull { !it.isTerminal }
         when {
             pendingPerm != null -> {
                 isGuardServiceRunning = true
@@ -402,8 +448,16 @@ class AgyBotStore(private val appContext: Context) {
         }
     }
 
+    private fun clearRunThrottleState() {
+        runFlushJob?.cancel()
+        runFlushJob = null
+        pendingRunUpdates.clear()
+        lastRunCommitAtMs.clear()
+    }
+
     private fun connectProfile(profile: ServerProfile) {
         sseClient?.stop()
+        clearRunThrottleState()
         val token = tokenStore.readToken(profile.id)
         val client = AgyBotApiClient(baseUrl = profile.baseUrl, token = token)
         apiClient = client
@@ -432,6 +486,7 @@ class AgyBotStore(private val appContext: Context) {
                 val boot = client.bootstrap(messagesLimit = 50)
                 syncCursor = boot.syncCursor
                 val sorted = Entity.sortRoster(boot.entities)
+                val liveRuns = boot.activeRuns.filterNot { it.isTerminal }
                 _state.update { s ->
                     val targetThread = if (sorted.any { it.id == s.selectedThreadId }) {
                         s.selectedThreadId
@@ -444,10 +499,11 @@ class AgyBotStore(private val appContext: Context) {
                         selectedThreadId = targetThread,
                         messagesByThread = boot.messagesByThread,
                         threadMeta = boot.threadMeta,
-                        activeRuns = boot.activeRuns,
+                        activeRuns = liveRuns,
                         pendingPermissions = boot.pendingPermissions,
                         acpModels = boot.acpModels,
-                        localModels = boot.localModels,
+                        localModels = boot.resolvedLocalModels,
+                        modelProviders = boot.modelProviders,
                         localToolsCatalog = boot.localToolsCatalog,
                     )
                 }
@@ -472,7 +528,12 @@ class AgyBotStore(private val appContext: Context) {
                         _state.update { it.copy(connectionStatus = mapped) }
                     },
                     onEvent = { ev -> handleSseEvent(profile.id, ev) },
-                    onReconnected = { scope.launch { syncIncremental() } },
+                    onReconnected = {
+                        scope.launch {
+                            syncIncremental()
+                            refreshLocalModelsInternal()
+                        }
+                    },
                 )
             } catch (e: ApiException.AuthRequired) {
                 _state.update { it.copy(connectionStatus = ConnectionStatus.AUTH_REQUIRED) }
@@ -504,7 +565,14 @@ class AgyBotStore(private val appContext: Context) {
                     map[msg.threadId] = list
                 }
                 val nextEntities = if (delta.entities.isNotEmpty()) Entity.sortRoster(delta.entities) else s.entities
-                s.copy(entities = nextEntities, messagesByThread = map)
+                val nextRuns = delta.activeRuns?.filterNot { it.isTerminal } ?: s.activeRuns
+                val nextPerms = delta.pendingPermissions ?: s.pendingPermissions
+                s.copy(
+                    entities = nextEntities,
+                    messagesByThread = map,
+                    activeRuns = nextRuns,
+                    pendingPermissions = nextPerms,
+                )
             }
             if (delta.entities.isNotEmpty()) {
                 cacheRepo.saveEntities(serverId, delta.entities)
@@ -515,10 +583,76 @@ class AgyBotStore(private val appContext: Context) {
         }
     }
 
+    fun refreshLocalModels() {
+        scope.launch { refreshLocalModelsInternal() }
+    }
+
+    private suspend fun refreshLocalModelsInternal() {
+        val client = apiClient ?: return
+        runCatching {
+            val llm = client.fetchLocalModels()
+            _state.update { s -> s.copy(localModels = llm.models) }
+        }
+    }
+
+    private fun applyIncomingRunStatus(run: ActiveRunInfo) {
+        if (run.isTerminal) {
+            pendingRunUpdates.remove(run.runId)
+            lastRunCommitAtMs.remove(run.runId)
+            _state.update { s -> s.copy(activeRuns = mergeActiveRunStatus(s.activeRuns, run)) }
+            updateBackgroundGuardNotification()
+            return
+        }
+
+        val existing = _state.value.activeRuns.firstOrNull { it.runId == run.runId }
+        if (existing == run) return
+
+        val nowMs = System.currentTimeMillis()
+        val lastCommit = lastRunCommitAtMs[run.runId] ?: 0L
+        val significant = isSignificantRunTransition(existing, run)
+        if (significant || (nowMs - lastCommit) >= RUN_STATUS_THROTTLE_MS) {
+            pendingRunUpdates.remove(run.runId)
+            lastRunCommitAtMs[run.runId] = nowMs
+            _state.update { s -> s.copy(activeRuns = mergeActiveRunStatus(s.activeRuns, run)) }
+            updateBackgroundGuardNotification()
+        } else {
+            pendingRunUpdates[run.runId] = run
+            scheduleRunStatusFlush()
+        }
+    }
+
+    private fun scheduleRunStatusFlush() {
+        if (runFlushJob != null) return
+        runFlushJob = scope.launch {
+            delay(RUN_STATUS_THROTTLE_MS)
+            runFlushJob = null
+            if (pendingRunUpdates.isEmpty()) return@launch
+            val batch = pendingRunUpdates.values.toList()
+            pendingRunUpdates.clear()
+            val nowMs = System.currentTimeMillis()
+            _state.update { s ->
+                var runs = s.activeRuns
+                for (buffered in batch) {
+                    lastRunCommitAtMs[buffered.runId] = nowMs
+                    runs = mergeActiveRunStatus(runs, buffered)
+                }
+                s.copy(activeRuns = runs)
+            }
+            updateBackgroundGuardNotification()
+        }
+    }
+
     private fun handleSseEvent(serverId: String, ev: SseEvent) {
         if (ev.data.isBlank() || ev.event == "ping" || ev.event == "connected") return
         scope.launch {
             when (ev.event) {
+                "ready" -> {
+                    val ready = runCatching { AgyJson.decodeFromString<SseReadyPayload>(ev.data) }.getOrNull()
+                    if (ready?.syncRequired == true) {
+                        syncIncremental()
+                    }
+                }
+
                 "message_added", "message_updated" -> {
                     val env = runCatching { AgyJson.decodeFromString<SseMessageEnvelope>(ev.data) }.getOrNull() ?: return@launch
                     val msg = env.message ?: return@launch
@@ -579,12 +713,7 @@ class AgyBotStore(private val appContext: Context) {
 
                 "run_status" -> {
                     val run = runCatching { AgyJson.decodeFromString<ActiveRunInfo>(ev.data) }.getOrNull() ?: return@launch
-                    val terminal = run.status in setOf("done", "error", "cancelled", "completed", "failed")
-                    _state.update { s ->
-                        val others = s.activeRuns.filterNot { it.runId == run.runId }
-                        s.copy(activeRuns = if (terminal) others else others + run)
-                    }
-                    updateBackgroundGuardNotification()
+                    applyIncomingRunStatus(run)
                 }
 
                 "permission_request" -> {
@@ -602,6 +731,26 @@ class AgyBotStore(private val appContext: Context) {
                         s.copy(pendingPermissions = s.pendingPermissions.filterNot { it.id == env.id })
                     }
                     updateBackgroundGuardNotification()
+                }
+
+                "model_providers_updated" -> {
+                    val payload = runCatching {
+                        AgyJson.decodeFromString<ModelProvidersUpdatedPayload>(ev.data)
+                    }.getOrNull() ?: return@launch
+                    _state.update { s ->
+                        s.copy(
+                            modelProviders = payload.providers,
+                            localModels = payload.localLlm?.models ?: s.localModels,
+                        )
+                    }
+                }
+
+                "local_settings_updated" -> {
+                    val payload = runCatching {
+                        AgyJson.decodeFromString<LocalSettingsUpdatedPayload>(ev.data)
+                    }.getOrNull() ?: return@launch
+                    val models = payload.localLlm?.models ?: return@launch
+                    _state.update { s -> s.copy(localModels = models) }
                 }
             }
         }
@@ -628,7 +777,7 @@ class AgyBotStore(private val appContext: Context) {
                     clientMsgId = "and_${UUID.randomUUID()}",
                     mode = mode,
                 )
-                res.message?.let { msg ->
+                res.resolvedMessage?.let { msg ->
                     _state.update { s ->
                         val map = s.messagesByThread.toMutableMap()
                         val list = map[threadId].orEmpty().toMutableList()
@@ -734,6 +883,13 @@ class AgyBotStore(private val appContext: Context) {
         }
     }
 
+    fun promoteQueuedRun(runId: String) {
+        val client = apiClient ?: return
+        scope.launch {
+            runCatching { client.promoteRun(runId) }
+        }
+    }
+
     fun switchModel(botId: String, engine: String, model: String) {
         val client = apiClient ?: return
         val serverId = _state.value.activeServerId
@@ -821,6 +977,31 @@ class AgyBotStore(private val appContext: Context) {
     }
 
     companion object {
+        internal const val RUN_STATUS_THROTTLE_MS = 120L
+
+        internal fun mergeActiveRunStatus(
+            current: List<ActiveRunInfo>,
+            incoming: ActiveRunInfo,
+        ): List<ActiveRunInfo> {
+            val others = current.filterNot { it.runId == incoming.runId }
+            return if (incoming.isTerminal) others else others + incoming
+        }
+
+        internal fun isSignificantRunTransition(
+            existing: ActiveRunInfo?,
+            incoming: ActiveRunInfo,
+        ): Boolean {
+            if (existing == null) return true
+            if (existing.status != incoming.status) return true
+            if (existing.botId != incoming.botId) return true
+            if (existing.label != incoming.label) return true
+            if (existing.toolCalls != incoming.toolCalls) return true
+            if (existing.steps.size != incoming.steps.size) return true
+            if (existing.thinking.isEmpty() && incoming.thinking.isNotEmpty()) return true
+            if (existing.partialText.isEmpty() && incoming.partialText.isNotEmpty()) return true
+            return false
+        }
+
         fun defaultDeviceName(): String {
             val model = Build.MODEL?.trim().orEmpty()
             return if (model.isNotEmpty()) model else "Android Device"
