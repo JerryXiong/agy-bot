@@ -107,13 +107,15 @@ export function createJobScheduler({
   getLocalLlmConfig = () => ({}),
   runtimeConfig = null,
   mockEngine = false,
-  tickIntervalMs = 15_000,
+  maxSleepMs = 15 * 60_000,
   autoStart = true,
   acpClientFactory = null,
   localTurnRunner = runLocalTurn,
   nowFn = () => Date.now(),
 } = {}) {
   let timer = null;
+  let nextWakeupAt = null;
+  let started = false;
   let stopped = false;
   let ticking = false;
   let backgroundAcpClient = null;
@@ -569,6 +571,9 @@ export function createJobScheduler({
       console.warn('[agy-bot/scheduler] tick error:', err?.message || err);
     } finally {
       ticking = false;
+      if (started && !stopped) {
+        scheduleNextWakeup();
+      }
     }
     return triggered;
   }
@@ -647,21 +652,97 @@ export function createJobScheduler({
     return createdCount;
   }
 
+  function clearWakeupTimer() {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    nextWakeupAt = null;
+  }
+
+  /**
+   * Event-driven next-fire single-timer scheduler (zero idle wakeups when no jobs are enabled).
+   * Caps each sleep window at `maxSleepMs` (default 15m) so macOS sleep/wall-clock jumps recover cleanly.
+   */
+  function scheduleNextWakeup() {
+    clearWakeupTimer();
+    if (stopped || !started) return null;
+
+    const nowMs = nowFn();
+    const nowDate = new Date(nowMs);
+    let earliestDueMs = Infinity;
+    let enabledCount = 0;
+
+    try {
+      const jobs = db.listScheduledJobs();
+      for (const job of jobs) {
+        if (!job.enabled) continue;
+        enabledCount += 1;
+        let dueIso = job.nextRunAt;
+        if (!dueIso) {
+          dueIso = computeNextRunIso(job.scheduleKind, job.scheduleExpr, nowDate);
+          if (dueIso) db.updateScheduledJob(job.id, { nextRunAt: dueIso });
+        }
+        const dueMs = dueIso ? new Date(dueIso).getTime() : NaN;
+        if (Number.isFinite(dueMs) && dueMs < earliestDueMs) {
+          earliestDueMs = dueMs;
+        }
+      }
+    } catch (err) {
+      console.warn('[agy-bot/scheduler] scheduleNextWakeup error:', err?.message || err);
+      return null;
+    }
+
+    if (enabledCount === 0 || !Number.isFinite(earliestDueMs)) {
+      return null;
+    }
+
+    const capMs = Math.max(1_000, Number(maxSleepMs) || 15 * 60_000);
+    const rawDelay = earliestDueMs - nowMs;
+    const delayMs = rawDelay <= 0 ? 50 : Math.min(rawDelay, capMs);
+    nextWakeupAt = new Date(nowMs + delayMs).toISOString();
+
+    timer = setTimeout(() => {
+      timer = null;
+      nextWakeupAt = null;
+      tick();
+    }, delayMs);
+    timer.unref?.();
+    return nextWakeupAt;
+  }
+
+  function reschedule() {
+    if (!started || stopped) return null;
+    return scheduleNextWakeup();
+  }
+
+  function getSchedulerState() {
+    let enabledJobsCount = 0;
+    try {
+      enabledJobsCount = db.listScheduledJobs().filter((j) => j.enabled).length;
+    } catch {
+      // ignore if db closed
+    }
+    return {
+      started,
+      armed: Boolean(timer),
+      nextWakeupAt,
+      enabledJobsCount,
+    };
+  }
+
   function start() {
-    if (stopped || timer) return;
+    if (stopped || started) return;
+    started = true;
     db.reconcileStaleScheduledJobRuns();
     backfillImportedRoutines();
-    const interval = Math.max(50, Number(tickIntervalMs) || 15_000);
-    timer = setInterval(tick, interval);
-    timer.unref?.();
+    scheduleNextWakeup();
   }
 
   async function shutdown() {
     stopped = true;
-    if (timer) {
-      clearInterval(timer);
-      timer = null;
-    }
+    started = false;
+    clearWakeupTimer();
     const pending = [];
     for (const entry of inFlightByJobId.values()) {
       entry.abortController.abort();
@@ -690,6 +771,8 @@ export function createJobScheduler({
   return {
     start,
     tick,
+    reschedule,
+    getSchedulerState,
     triggerJobNow,
     resolveApproval,
     backfillImportedRoutines,

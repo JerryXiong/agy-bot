@@ -678,7 +678,7 @@ export async function startServer(opts = {}) {
     getLocalLlmConfig,
     runtimeConfig,
     mockEngine,
-    tickIntervalMs: opts.jobTickIntervalMs ?? 15_000,
+    maxSleepMs: opts.jobMaxSleepMs ?? 15 * 60_000,
     autoStart: opts.enableScheduler !== false,
   });
 
@@ -2065,6 +2065,7 @@ export async function startServer(opts = {}) {
           }
         }
         if (importedJobs.length > 0) {
+          jobScheduler.reschedule();
           sseHub.broadcast('jobs_updated', {
             jobs: db.listScheduledJobs(),
             reason: 'grok_import',
@@ -2486,6 +2487,12 @@ export async function startServer(opts = {}) {
           }
 
           db.deleteBot(botId);
+          jobScheduler.reschedule();
+          sseHub.broadcast('jobs_updated', {
+            jobs: db.listScheduledJobs(),
+            reason: 'bot_deleted',
+            botId,
+          });
           await deleteAvatarFileIfManaged(existing.avatarUrl);
 
           const updatedBoard = db.getEntity('grp_board');
@@ -2850,6 +2857,7 @@ export async function startServer(opts = {}) {
           const body = await readJsonBody(req);
           try {
             const job = db.createScheduledJob(body || {});
+            jobScheduler.reschedule();
             sseHub.broadcast('jobs_updated', { jobs: db.listScheduledJobs(), reason: 'created', jobId: job.id });
             sendJson(res, 201, { ok: true, job });
           } catch (err) {
@@ -2919,6 +2927,7 @@ export async function startServer(opts = {}) {
               sendJson(res, 404, { error: 'Scheduled job not found' });
               return;
             }
+            jobScheduler.reschedule();
             sseHub.broadcast('jobs_updated', { jobs: db.listScheduledJobs(), reason: 'updated', jobId: updated.id });
             sendJson(res, 200, { ok: true, job: updated });
           } catch (err) {
@@ -2932,6 +2941,7 @@ export async function startServer(opts = {}) {
             sendJson(res, 404, { error: 'Scheduled job not found' });
             return;
           }
+          jobScheduler.reschedule();
           sseHub.broadcast('jobs_updated', { jobs: db.listScheduledJobs(), reason: 'deleted', jobId });
           sendJson(res, 200, { ok: true, deleted: true, id: jobId });
           return;
@@ -2949,6 +2959,7 @@ export async function startServer(opts = {}) {
         }
         const converted = db.syncPausedRoutinesToJobs(bot);
         if (converted.created.length > 0) {
+          jobScheduler.reschedule();
           sseHub.broadcast('jobs_updated', { jobs: db.listScheduledJobs(), reason: 'routines_converted', botId });
         }
         sendJson(res, 200, {

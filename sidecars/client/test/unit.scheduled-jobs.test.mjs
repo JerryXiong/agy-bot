@@ -252,7 +252,7 @@ test('HTTP API /api/jobs + /api/import/grok/commit auto-creates paused Grok jobs
       dataDir: dir,
       mockEngine: true,
       enableScheduler: true,
-      jobTickIntervalMs: 60_000,
+      jobMaxSleepMs: 60_000,
     });
 
     try {
@@ -349,6 +349,32 @@ test('HTTP API /api/jobs + /api/import/grok/commit auto-creates paused Grok jobs
         parseScheduledJobDirectives('<<<JOB:REQUEST_APPROVAL {"summary":"Post tweet"}>>>').kind,
         'request_approval'
       );
+
+      // 6. Event-driven single timer: disarms completely (0 wakeups) when no jobs are enabled
+      await fetch(`${base}/api/jobs/${encodeURIComponent(grokJob.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: false }),
+      });
+      assert.equal(srv.jobScheduler.getSchedulerState().armed, false);
+      assert.equal(srv.jobScheduler.getSchedulerState().enabledJobsCount, 0);
+
+      await fetch(`${base}/api/jobs/${encodeURIComponent(grokJob.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      });
+      assert.equal(srv.jobScheduler.getSchedulerState().armed, true);
+      assert.equal(srv.jobScheduler.getSchedulerState().enabledJobsCount, 1);
+      assert.ok(srv.jobScheduler.getSchedulerState().nextWakeupAt);
+
+      // Deleting the bot owning the only enabled job disarms the wakeup timer immediately
+      const delBotRes = await fetch(`${base}/api/bots/${encodeURIComponent(grokJob.botId)}`, {
+        method: 'DELETE',
+      });
+      assert.equal(delBotRes.status, 200);
+      assert.equal(srv.jobScheduler.getSchedulerState().armed, false);
+      assert.equal(srv.jobScheduler.getSchedulerState().enabledJobsCount, 0);
     } finally {
       await srv.close();
     }
