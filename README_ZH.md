@@ -21,6 +21,7 @@
 - **极简开箱、CEO 派活协同 & 自由拉群**：初次安装默认只有 **首席执行官（CEO）** 一个角色。支持 **首席（CEO）派活模式**——直接向首席提需求即可自动分派给对应专员执行并汇总结论，也可随时让首席新建专员或通过 `+` 手动建群（支持 `@专员名称` 精准接力发言）。
 - **macOS + iPhone + Android + Web/PWA 四端全齐**：支持独立原生 macOS 桌面端（`AgyBot.app`）、原生 SwiftUI iPhone 伴侣端（`AgyBotIOS`，iOS 17+）、纯开源零 GMS 原生 Android 伴侣端（`AgyBot-Android`，Android 8+，Jetpack Compose）以及 Antigravity Aux Pane / Web PWA；同时内置 `自动检测 / 直连 / 自定义` **ACP 上游代理**开关。
 - **Grok Bot 数据迁移向导 & 本地模型工具链**：支持在 Mac / Web 设置页通过 2 步向导一键迁移 Grok Bot / OpenMausBot 人设、指令、记忆、技能与例程（内置敏感凭据自动脱敏）；本地 OpenAI 兼容模型支持内置只读/工程工具调用与循环熔断保护。
+- **定时任务与自主巡检例程（`v0.5.0`）**：零依赖事件驱动单定时器 SQLite 调度引擎（支持 `cron` / 每日 / 每周 / 固定间隔，无任务零唤醒），支持官方 ACP 隔离后台执行与本地模型零额度巡检、无变化静默降噪、可选抄送 Chief 汇报、跨重启持久化审批门禁，以及 Grok Bot 导入例程一键转定时任务。
 - **交互式权限审批 & 图片大图预览**：直接在对话流内确认或拒绝 ACP 工具调用权限；生成的本地图片支持点击缩略图并全屏 Lightbox 放大查看。
 - **中英双语即时切换**：顶部栏支持 `EN / 中文` 一键切换，词条结构模块化存放在 [`sidecars/client/web/i18n.js`](./sidecars/client/web/i18n.js)，欢迎社区补充日语、葡语等更多语言。
 
@@ -198,7 +199,7 @@ node scripts/package-release.mjs --repo JerryXiong/agy-bot
 
 ## 路线图与社区交流
 
-- **官方路线图（Roadmap）**：[ROADMAP_ZH.md](./ROADMAP_ZH.md) — 从 Web/PWA（`v0.2.x`）、原生 macOS（`v0.3.x`）、原生 iPhone（`v0.4.0`）、原生 Android 与 Grok 导入（`v0.4.1`）到 `v0.5+` 的演进进度
+- **官方路线图（Roadmap）**：[ROADMAP_ZH.md](./ROADMAP_ZH.md) — 从 Web/PWA（`v0.2.x`）、原生 macOS（`v0.3.x`）、原生 iPhone（`v0.4.0`）、原生 Android 与 Grok 导入（`v0.4.1`）、定时任务（`v0.5.0`）到 `v0.6+` 的演进进度
 - **贡献指南**：[CONTRIBUTING.md](./CONTRIBUTING.md)
 - **GitHub Discussions**：[问答、建议与玩法分享](https://github.com/JerryXiong/agy-bot/discussions)
 - **Telegram 交流群**：[点击加入 Agy-Bot 开源交流群](https://t.me/+OhK8Gws9NpgwNzU1)

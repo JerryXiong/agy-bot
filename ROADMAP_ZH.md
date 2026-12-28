@@ -74,15 +74,15 @@
 
 ---
 
-### v0.5.0 — 定时任务（Scheduled Jobs）与自主巡检例程（开发中 · P0 下一里程碑）
+### v0.5.0 — 定时任务（Scheduled Jobs）与自主巡检例程（已发布）
 
-**交付目标**：零外部依赖的专员级后台定时任务引擎，提供 SQLite 幂等执行台账、Chief 升级汇报、外部副作用持久化审批门禁，以及与 Grok Bot / OpenMausBot 导入例程（`pausedRoutines`）的一键激活兼容（核心设计参考社区 RFC [#15](https://github.com/JerryXiong/agy-bot/issues/15)）。
+**交付目标**：零外部依赖的专员级后台定时任务引擎，采用事件驱动单定时器调度（无启用任务零唤醒），提供 SQLite 幂等执行台账、Chief 升级汇报、外部副作用持久化审批门禁，以及与 Grok Bot / OpenMausBot 导入例程（`pausedRoutines`）的自动转换与一键激活兼容（核心设计参考社区 RFC [#15](https://github.com/JerryXiong/agy-bot/issues/15)）。
 
-- [ ] **SQLite 调度器与幂等执行台账**：纯原生零依赖调度器，支持 Cron 表达式、每日/每周定时与固定间隔；通过 `(job_id, slot_key)` 唯一约束防止重启重复触发，支持休眠补跑策略（`skip` / `coalesce_one`）与执行期配置快照冻结。
-- [ ] **隔离后台执行池与多引擎支持**：同时支持官方 ACP（短 TTL 隔离后台会话，绝不挤占日常热对话或常驻占内存）与本地 OpenAI 兼容模型（`oMLX` / `LM Studio` / `Ollama` 夜间零额度巡检），并支持按任务独立配置 `timeout_ms`。
-- [ ] **静默降噪、Chief 升级汇报与持久化审批门禁**：支持 `silent_if_nothing_to_report`（无变化仅记入台账不刷屏）、有增量自动汇总汇报至专员/群聊或 Chief，以及外部写操作前跨重启保留的 `waiting_approval` 审批门禁。
-- [ ] **兼容 Grok Bot 导入例程**：原生解析并支持一键启用从 Grok Bot / OpenMausBot 导入的 `pausedRoutines`（自动识别 Cron 与常见自然语言周期描述），无缝转为正式定时任务。
-- [ ] **四端统一 REST + SSE 控制面**：macOS 与 Web 提供完整的定时任务增删改、启停开关、**立即运行（Run Now）** 与执行历史台账；iPhone / Android 支持查看状态、执行记录、远程审批与手动试跑。
+- [x] **事件驱动 SQLite 调度器与幂等执行台账**：纯原生零依赖单定时器调度器（无启用任务零唤醒、15 分钟上限休眠防系统睡眠时钟漂移），支持 Cron 表达式、每日/每周定时与固定间隔；通过 `(job_id, slot_key)` 唯一约束防止重启重复触发，支持休眠补跑策略（`skip` / `coalesce_one`）与执行期配置快照冻结。
+- [x] **隔离后台执行池与多引擎支持**：同时支持官方 ACP（短 TTL 隔离后台会话，绝不挤占日常热对话或常驻占内存）与本地 OpenAI 兼容模型（`oMLX` / `LM Studio` / `Ollama` 夜间零额度巡检），并支持按任务独立配置 `timeout_ms`。
+- [x] **静默降噪、Chief 升级汇报与持久化审批门禁**：支持 `silent_if_nothing_to_report`（无变化仅记入台账不刷屏）、有增量自动汇总汇报至专员/群聊或 Chief，以及外部写操作前跨重启保留的 `waiting_approval` 审批门禁。
+- [x] **兼容 Grok Bot 导入例程**：原生解析并自动转换从 Grok Bot / OpenMausBot 导入的 `pausedRoutines`（自动识别 Cron 与常见自然语言周期描述）为暂停态定时任务，一键开启即可运行。
+- [x] **四端统一 REST + SSE 控制面**：macOS 与 Web 提供完整的定时任务增删改、启停开关、**立即运行（Run Now）** 与执行历史台账；Android 支持查看状态、执行记录、远程审批与手动试跑（`AgyBotCore` 已同步补齐 iOS 协议层）。
 
 ---
 

@@ -74,15 +74,15 @@ These core constraints apply across all milestones:
 
 ---
 
-### v0.5.0 — Scheduled Jobs & Autonomous Routines *(In Progress — P0 Next Milestone)*
+### v0.5.0 — Scheduled Jobs & Autonomous Routines *(Shipped)*
 
-**Deliverable**: Zero-dependency per-specialist scheduled background workflows with SQLite idempotent run ledger, Chief escalation, durable approval gates, and one-click activation of routines imported from Grok Bot / OpenMausBot (grounded in community RFC [#15](https://github.com/JerryXiong/agy-bot/issues/15)).
+**Deliverable**: Zero-dependency per-specialist scheduled background workflows with event-driven next-fire scheduling (zero idle wakeups), SQLite idempotent run ledger, Chief escalation, durable approval gates, and one-click activation of routines imported from Grok Bot / OpenMausBot (grounded in community RFC [#15](https://github.com/JerryXiong/agy-bot/issues/15)).
 
-- [ ] **SQLite Scheduler & Idempotent Run Ledger**: Zero-npm-dependency scheduler supporting cron expressions, daily/weekly times, and fixed intervals; `(job_id, slot_key)` uniqueness prevents duplicate runs across restarts, with `skip` / `coalesce_one` missed-run policies and frozen `config_snapshot_json` per run.
-- [ ] **Isolated Background Execution & Multi-Engine Support**: Run scheduled jobs on both Official ACP (isolated short-TTL background session that never evicts interactive warm chats) and local OpenAI-compatible models (`oMLX` / `LM Studio` / `Ollama` for zero-quota overnight monitoring) with per-job `timeout_ms`.
-- [ ] **Noise Suppression, Chief Escalation & Durable Approval Gate**: Support `silent_if_nothing_to_report` (ledger-only recording with zero chat spam), automatic actionable digest escalation to specialist/group/Chief, and SQLite-persisted `waiting_approval` gates before external side effects.
-- [ ] **Grok Bot Import Compatibility**: One-click activation of imported `pausedRoutines` (including natural-language / cron schedules from Grok Bot & OpenMausBot exports) directly into live scheduled jobs.
-- [ ] **Cross-Platform REST + SSE Control Plane**: Full job CRUD, enable/pause toggle, **Run Now**, and run-history ledger in macOS & Web, plus mobile status/history/Run Now/approval support on iPhone & Android.
+- [x] **Event-Driven SQLite Scheduler & Idempotent Run Ledger**: Zero-npm-dependency single-timer scheduler (zero wakeups when no jobs are enabled, 15-minute max sleep cap for sleep/clock-jump resilience) supporting cron expressions, daily/weekly times, and fixed intervals; `(job_id, slot_key)` uniqueness prevents duplicate runs across restarts, with `skip` / `coalesce_one` missed-run policies and frozen `config_snapshot_json` per run.
+- [x] **Isolated Background Execution & Multi-Engine Support**: Run scheduled jobs on both Official ACP (isolated short-TTL background session that never evicts interactive warm chats) and local OpenAI-compatible models (`oMLX` / `LM Studio` / `Ollama` for zero-quota overnight monitoring) with per-job `timeout_ms`.
+- [x] **Noise Suppression, Chief Escalation & Durable Approval Gate**: Support `silent_if_nothing_to_report` (ledger-only recording with zero chat spam), automatic actionable digest escalation to specialist/group/Chief, and SQLite-persisted `waiting_approval` gates before external side effects.
+- [x] **Grok Bot Import Compatibility**: Automatic paused-job creation & one-click activation of imported `pausedRoutines` (including natural-language / cron schedules from Grok Bot & OpenMausBot exports) directly into live scheduled jobs.
+- [x] **Cross-Platform REST + SSE Control Plane**: Full job CRUD, enable/pause toggle, **Run Now**, and run-history ledger in macOS & Web, plus mobile status/history/Run Now/approval support on Android (and `AgyBotCore` protocol parity for iPhone).
 
 ---
 
