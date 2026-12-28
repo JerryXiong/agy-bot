@@ -206,8 +206,8 @@ struct ScheduledJobsView: View {
                                 .font(.system(size: 10))
                                 .foregroundStyle(.secondary)
                         }
-                        if job.escalateToChief {
-                            Text("-> Chief")
+                        if job.escalateToChief && job.targetThreadId != "chief" {
+                            Text("CC Chief")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.blue)
                         }
@@ -408,7 +408,13 @@ private struct ScheduledJobEditorSheet: View {
     init(store: AppStore, existing: ScheduledJob?) {
         self.store = store
         self.existing = existing
-        let defaultBot = existing?.botId ?? store.entities.first(where: { $0.kind != .group })?.id ?? "chief"
+        let activeBotId: String? = {
+            guard let selId = store.selectedThreadId,
+                  let ent = store.entity(for: selId),
+                  ent.kind != .group else { return nil }
+            return ent.id
+        }()
+        let defaultBot = existing?.botId ?? activeBotId ?? store.entities.first(where: { $0.kind != .group })?.id ?? "chief"
         _title = State(initialValue: existing?.title ?? "")
         _botId = State(initialValue: defaultBot)
         _targetThreadId = State(initialValue: existing?.targetThreadId ?? defaultBot)
@@ -469,7 +475,9 @@ private struct ScheduledJobEditorSheet: View {
                 }
 
                 Toggle(store.t(.jobsSilentToggle), isOn: $silentIfNothing)
-                Toggle(store.t(.jobsEscalateToggle), isOn: $escalateToChief)
+                if targetThreadId != "chief" {
+                    Toggle(store.t(.jobsEscalateToggle), isOn: $escalateToChief)
+                }
 
                 Picker(store.t(.jobsMissedPolicyLabel), selection: $missedPolicy) {
                     Text(store.t(.jobsMissedSkip)).tag("skip")
@@ -514,7 +522,7 @@ private struct ScheduledJobEditorSheet: View {
             enabled: enabled,
             missedPolicy: missedPolicy,
             notifyPolicy: silentIfNothing ? "silent_if_nothing_to_report" : "always",
-            escalateToChief: escalateToChief,
+            escalateToChief: targetThreadId == "chief" ? false : escalateToChief,
             timeoutMs: timeoutMinutes * 60_000
         )
         do {

@@ -7330,9 +7330,25 @@
     if (selectedTargetId) jobTargetSelect.value = selectedTargetId;
   }
 
+  function formatJobLocalTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso).slice(5, 16).replace('T', ' ');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `${mm}-${dd} ${hh}:${min}`;
+  }
+
   function openJobEditor(job = null) {
     if (!jobsEditorForm) return;
-    const defaultBot = job?.botId || state.entities.find((e) => e && e.kind !== 'group')?.id || 'chief';
+    const activeEntity = getActiveEntity();
+    const defaultBot =
+      job?.botId ||
+      (activeEntity && activeEntity.kind !== 'group' ? activeEntity.id : null) ||
+      state.entities.find((e) => e && e.kind !== 'group')?.id ||
+      'chief';
     populateJobFormSelects(defaultBot, job?.targetThreadId || defaultBot);
     if (jobEditIdInput) jobEditIdInput.value = job?.id || '';
     if (jobTitleInput) jobTitleInput.value = job?.title || '';
@@ -7430,13 +7446,13 @@
                   <div class="job-card-actions">
                     <button type="button" class="btn-ghost" data-job-run="${escapeHtml(job.id)}">${escapeHtml(t('jobsRunNowBtn'))}</button>
                     <button type="button" class="btn-ghost" data-job-edit="${escapeHtml(job.id)}">${escapeHtml(t('jobsEditBtn'))}</button>
-                    <button type="button" class="btn-ghost" data-job-delete="${escapeHtml(job.id)}">${escapeHtml(t('delete') || 'Delete')}</button>
+                    <button type="button" class="btn-ghost" data-job-delete="${escapeHtml(job.id)}">${escapeHtml(t('jobsDeleteBtn'))}</button>
                   </div>
                 </div>
                 <div class="job-card-meta">
                   <span>${escapeHtml(job.scheduleKind)}: ${escapeHtml(job.scheduleExpr)}</span>
-                  ${job.nextRunAt && job.enabled ? `<span>Next: ${escapeHtml(job.nextRunAt.slice(0, 16).replace('T', ' '))}</span>` : ''}
-                  ${job.escalateToChief ? '<span>-> Chief</span>' : ''}
+                  ${job.nextRunAt && job.enabled ? `<span>Next: ${escapeHtml(formatJobLocalTime(job.nextRunAt))}</span>` : ''}
+                  ${job.escalateToChief && job.targetThreadId !== 'chief' ? '<span>CC Chief</span>' : ''}
                 </div>
                 <div class="job-card-prompt">${escapeHtml(job.prompt)}</div>
               </div>
@@ -7465,7 +7481,7 @@
                   ${r.outputPreview ? `<div class="drawer-text">${escapeHtml(r.outputPreview)}</div>` : ''}
                   ${r.error ? `<div class="drawer-text">${escapeHtml(r.error)}</div>` : ''}
                 </div>
-                <span>${escapeHtml((r.startedAt || '').slice(5, 16).replace('T', ' '))}</span>
+                <span>${escapeHtml(formatJobLocalTime(r.startedAt))}</span>
               </div>
             `;
           })
