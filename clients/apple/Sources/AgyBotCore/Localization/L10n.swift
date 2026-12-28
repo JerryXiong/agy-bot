@@ -493,6 +493,47 @@ public enum L10nKey: String, CaseIterable, Sendable {
     case grokImportSuccessToast
     case grokImportOfflineHint
     case grokImportHostUpgradeHint
+    case settingsJobs
+    case jobsTitle
+    case jobsSubtitle
+    case jobsNewBtn
+    case jobsEmptyHint
+    case jobsPendingApprovals
+    case jobsApproveBtn
+    case jobsRejectBtn
+    case jobsRunNowBtn
+    case jobsEditBtn
+    case jobsHistoryTitle
+    case jobsHistoryEmpty
+    case jobsSourceGrok
+    case jobsStatusRunning
+    case jobsStatusSucceeded
+    case jobsStatusSilent
+    case jobsStatusFailed
+    case jobsStatusWaitingApproval
+    case jobsFieldTitle
+    case jobsFieldBot
+    case jobsFieldTarget
+    case jobsFieldPrompt
+    case jobsFieldScheduleKind
+    case jobsFieldScheduleExpr
+    case jobsKindDaily
+    case jobsKindWeekly
+    case jobsKindInterval
+    case jobsKindCron
+    case jobsSilentToggle
+    case jobsEscalateToggle
+    case jobsMissedPolicyLabel
+    case jobsMissedSkip
+    case jobsMissedCoalesce
+    case jobsTimeoutMinutes
+    case jobsConvertRoutinesBtn
+    case jobsManageJobsBtn
+    case jobsDeletedToast
+    case jobsRunStartedToast
+    case jobsConvertedToast
+    case jobsApprovalApprovedToast
+    case jobsApprovalRejectedToast
 }
 
 public enum L10n {
@@ -872,6 +913,47 @@ public enum L10n {
         .grokImportSuccessToast: "Imported {created} new, updated {updated} bot(s)",
         .grokImportOfflineHint: "Connect to a local or remote Agy Bot server first to import bots.",
         .grokImportHostUpgradeHint: "Connected host Sidecar does not support Grok Bot import yet. Rebuild/restart the host Agy Bot Sidecar (or connect to a dev Sidecar) to enable parsing & importing.",
+        .settingsJobs: "Jobs",
+        .jobsTitle: "Scheduled Jobs",
+        .jobsSubtitle: "Run specialist check-ins on a schedule (cron, daily, weekly, or interval), suppress noise, and escalate digests to Chief.",
+        .jobsNewBtn: "New Job",
+        .jobsEmptyHint: "No scheduled jobs yet. Create one or import a Grok Bot with routines.",
+        .jobsPendingApprovals: "Pending Approvals",
+        .jobsApproveBtn: "Approve",
+        .jobsRejectBtn: "Reject",
+        .jobsRunNowBtn: "Run Now",
+        .jobsEditBtn: "Edit",
+        .jobsHistoryTitle: "Recent Runs",
+        .jobsHistoryEmpty: "No runs recorded yet.",
+        .jobsSourceGrok: "Grok Import",
+        .jobsStatusRunning: "Running",
+        .jobsStatusSucceeded: "Succeeded",
+        .jobsStatusSilent: "Silent",
+        .jobsStatusFailed: "Failed",
+        .jobsStatusWaitingApproval: "Waiting Approval",
+        .jobsFieldTitle: "Job Title",
+        .jobsFieldBot: "Owner Bot",
+        .jobsFieldTarget: "Post Output To",
+        .jobsFieldPrompt: "Task Prompt",
+        .jobsFieldScheduleKind: "Schedule Type",
+        .jobsFieldScheduleExpr: "Schedule Expression",
+        .jobsKindDaily: "Daily (HH:MM)",
+        .jobsKindWeekly: "Weekly (days HH:MM)",
+        .jobsKindInterval: "Interval (30m / 2h)",
+        .jobsKindCron: "Cron (5 fields)",
+        .jobsSilentToggle: "Suppress chat message if nothing to report",
+        .jobsEscalateToggle: "Also CC digest to Chief (sends to both)",
+        .jobsMissedPolicyLabel: "Missed Runs (Sleep)",
+        .jobsMissedSkip: "Skip missed",
+        .jobsMissedCoalesce: "Run once (coalesce)",
+        .jobsTimeoutMinutes: "Timeout (min)",
+        .jobsConvertRoutinesBtn: "Convert to Scheduled Jobs",
+        .jobsManageJobsBtn: "Manage in Settings -> Jobs",
+        .jobsDeletedToast: "Scheduled job deleted",
+        .jobsRunStartedToast: "Scheduled job started",
+        .jobsConvertedToast: "Synced {count} imported routine(s) to Scheduled Jobs",
+        .jobsApprovalApprovedToast: "Approved — executing action",
+        .jobsApprovalRejectedToast: "Action rejected",
     ]
 
     public static let zh: [L10nKey: String] = [
@@ -1250,6 +1332,47 @@ public enum L10n {
         .grokImportSuccessToast: "导入完成：新建 {created} 个，覆盖更新 {updated} 个",
         .grokImportOfflineHint: "请先连接到本地或远程 Agy Bot 宿主机再导入数据。",
         .grokImportHostUpgradeHint: "当前连接的宿主机 Sidecar 尚未包含 Grok Bot 导入接口。请重启/更新宿主机 Agy Bot（或在 Servers 切换到新版测试端口）以启用解析与导入。",
+        .settingsJobs: "定时任务",
+        .jobsTitle: "定时任务",
+        .jobsSubtitle: "按 Cron / 每日 / 每周 / 间隔自动调度专员巡检，支持无变化静默降噪、自动向首席汇报与外部操作审批门禁。",
+        .jobsNewBtn: "新建任务",
+        .jobsEmptyHint: "暂无定时任务。点击右上角新建，或导入包含例程的 Grok Bot。",
+        .jobsPendingApprovals: "待审批操作",
+        .jobsApproveBtn: "批准执行",
+        .jobsRejectBtn: "拒绝",
+        .jobsRunNowBtn: "立即运行",
+        .jobsEditBtn: "编辑",
+        .jobsHistoryTitle: "最近执行台账",
+        .jobsHistoryEmpty: "暂无执行记录。",
+        .jobsSourceGrok: "Grok 导入",
+        .jobsStatusRunning: "执行中",
+        .jobsStatusSucceeded: "成功",
+        .jobsStatusSilent: "静默无变化",
+        .jobsStatusFailed: "失败",
+        .jobsStatusWaitingApproval: "待审批",
+        .jobsFieldTitle: "任务名称",
+        .jobsFieldBot: "执行专员",
+        .jobsFieldTarget: "结果投递会话",
+        .jobsFieldPrompt: "执行指令（Prompt）",
+        .jobsFieldScheduleKind: "调度类型",
+        .jobsFieldScheduleExpr: "调度表达式",
+        .jobsKindDaily: "每日定时 (HH:MM)",
+        .jobsKindWeekly: "每周定时 (周几 HH:MM)",
+        .jobsKindInterval: "固定间隔 (30m / 2h)",
+        .jobsKindCron: "Cron 表达式 (5段)",
+        .jobsSilentToggle: "无实质变化时静默记录（不发聊天消息）",
+        .jobsEscalateToggle: "同时抄送一份摘要给 Chief（双边投递）",
+        .jobsMissedPolicyLabel: "休眠错过策略",
+        .jobsMissedSkip: "跳过过期任务",
+        .jobsMissedCoalesce: "唤醒后合并补跑一次",
+        .jobsTimeoutMinutes: "超时上限（分钟）",
+        .jobsConvertRoutinesBtn: "转为定时任务",
+        .jobsManageJobsBtn: "前往设置 → 定时任务管理",
+        .jobsDeletedToast: "已删除定时任务",
+        .jobsRunStartedToast: "已触发立即执行",
+        .jobsConvertedToast: "已将 {count} 条导入例程转为定时任务",
+        .jobsApprovalApprovedToast: "已批准，正在继续执行",
+        .jobsApprovalRejectedToast: "已拒绝该外部操作",
     ]
 
     public static func text(_ key: L10nKey, lang: AppLanguage, vars: [String: String] = [:]) -> String {

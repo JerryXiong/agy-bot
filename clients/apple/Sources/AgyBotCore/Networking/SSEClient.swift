@@ -42,6 +42,19 @@ public struct SSESupersededPayload: Codable, Sendable, Equatable {
     public var reason: String?
 }
 
+public struct SSEJobsUpdatedPayload: Codable, Sendable, Equatable {
+    public var jobs: [ScheduledJob]?
+}
+
+public struct SSEJobRunUpdatedPayload: Codable, Sendable, Equatable {
+    public var run: ScheduledJobRun?
+}
+
+public struct SSEJobApprovalUpdatedPayload: Codable, Sendable, Equatable {
+    public var approval: ScheduledJobApproval?
+    public var pendingApprovals: [ScheduledJobApproval]?
+}
+
 public enum SSEEvent: Sendable, Equatable {
     case ready(SSEReadyPayload)
     case ping
@@ -56,6 +69,9 @@ public enum SSEEvent: Sendable, Equatable {
     case permissionResolved(SSEPermissionResolvedPayload)
     case permissionGrantsChanged([PermissionGrant])
     case permissionAutoGranted(SSEPermissionAutoGrantedPayload)
+    case jobsUpdated([ScheduledJob])
+    case jobRunUpdated(ScheduledJobRun)
+    case jobApprovalUpdated([ScheduledJobApproval])
     case superseded(reason: String)
     case authRevoked
     case authTokensUpdated
@@ -142,6 +158,19 @@ public struct SSEFrameParser: Sendable {
         case "acp_proxy_updated":
             if let payload = try? decoder.decode(AcpProxyState.self, from: data) {
                 return .acpProxyUpdated(payload)
+            }
+        case "jobs_updated":
+            if let payload = try? decoder.decode(SSEJobsUpdatedPayload.self, from: data), let jobs = payload.jobs {
+                return .jobsUpdated(jobs)
+            }
+        case "job_run_updated":
+            if let payload = try? decoder.decode(SSEJobRunUpdatedPayload.self, from: data), let run = payload.run {
+                return .jobRunUpdated(run)
+            }
+        case "job_approval_updated":
+            if let payload = try? decoder.decode(SSEJobApprovalUpdatedPayload.self, from: data),
+               let approvals = payload.pendingApprovals {
+                return .jobApprovalUpdated(approvals)
             }
         case "superseded":
             let payload = try? decoder.decode(SSESupersededPayload.self, from: data)

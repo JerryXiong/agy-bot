@@ -455,7 +455,21 @@ function mapRawJsonBot(obj) {
   const keywords = Array.isArray(rawKeywords)
     ? normalizeStringList(rawKeywords).join(', ')
     : String(rawKeywords || '').trim();
-  const routines = normalizeRoutines(get('routines', 'pausedRoutines', 'paused_routines', 'schedules', 'scheduled_routines', 'automations'));
+  const routines = normalizeRoutines(
+    get(
+      'routines',
+      'pausedRoutines',
+      'paused_routines',
+      'schedules',
+      'scheduled_routines',
+      'automations',
+      'jobs',
+      'scheduled_jobs',
+      'scheduledJobs',
+      'cron_jobs',
+      'cronJobs'
+    )
+  );
 
   return {
     name,

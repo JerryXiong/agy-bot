@@ -125,4 +125,12 @@
     <string name="manage_hosts_settings">Host &amp; App Settings</string>
     <string name="settings_scan_qr_pair">Scan QR / Pair Remote Host</string>
     <string name="settings_scan_qr_pair_desc">Scan the pairing QR code from Mac or enter Tailscale URL manually</string>
+
+    <!-- Scheduled Jobs -->
+    <string name="jobs_section_title">Scheduled Jobs (%1$d)</string>
+    <string name="jobs_empty_mobile_hint">No scheduled jobs configured on Mac host yet. Create or import routines on Mac.</string>
+    <string name="jobs_run_now">Run Now</string>
+    <string name="jobs_pending_approval_badge">Approval Required</string>
+    <string name="jobs_approve">Approve</string>
+    <string name="jobs_reject">Reject</string>
 </resources>

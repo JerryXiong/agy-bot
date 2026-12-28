@@ -40,6 +40,10 @@ struct SettingsView: View {
                 .tabItem { Label(store.t(.settingsModels), systemImage: "cpu") }
                 .tag(SettingsTab.models)
 
+            ScheduledJobsView(store: store)
+                .tabItem { Label(store.t(.settingsJobs), systemImage: "clock.badge.checkmark") }
+                .tag(SettingsTab.jobs)
+
             GrokImportView(store: store)
                 .tabItem { Label(store.t(.settingsImport), systemImage: "square.and.arrow.down") }
                 .tag(SettingsTab.importBots)

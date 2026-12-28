@@ -631,6 +631,8 @@ data class BootstrapResponse(
     val threadMeta: Map<String, ThreadPaginationMeta> = emptyMap(),
     val activeRuns: List<ActiveRunInfo> = emptyList(),
     val pendingPermissions: List<PendingPermission> = emptyList(),
+    val scheduledJobs: List<ScheduledJob> = emptyList(),
+    val scheduledJobApprovals: List<ScheduledJobApproval> = emptyList(),
 ) {
     val resolvedLocalModels: List<LocalModelItem>
         get() = localLlm?.models?.takeIf { it.isNotEmpty() } ?: localModels
@@ -950,4 +952,71 @@ fun formatModelDisplay(
     acpModels = acpModels,
     localModels = localModels,
     modelProviders = modelProviders,
+)
+
+// === Scheduled Jobs (v0.5.0) ===
+
+@Serializable
+data class ScheduledJob(
+    val id: String,
+    val botId: String = "chief",
+    val targetThreadId: String = "",
+    val title: String = "",
+    val prompt: String = "",
+    val scheduleKind: String = "daily",
+    val scheduleExpr: String = "09:00",
+    val originalSchedule: String = "",
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val enabled: Boolean = false,
+    val missedPolicy: String = "skip",
+    val notifyPolicy: String = "always",
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    val escalateToChief: Boolean = false,
+    val timeoutMs: Int = 600_000,
+    val source: String = "manual",
+    val nextRunAt: String? = null,
+    val lastRunAt: String? = null,
+    val lastStatus: String = "",
+    val lastError: String = "",
+    val lastDurationMs: Int = 0,
+)
+
+@Serializable
+data class ScheduledJobApproval(
+    val id: String,
+    val jobId: String = "",
+    val runId: String = "",
+    val botId: String = "",
+    val targetThreadId: String = "",
+    val summary: String = "",
+    val status: String = "pending",
+    val createdAt: String = "",
+)
+
+@Serializable
+data class ScheduledJobsListResponse(
+    val ok: Boolean = true,
+    val jobs: List<ScheduledJob> = emptyList(),
+    val pendingApprovals: List<ScheduledJobApproval> = emptyList(),
+)
+
+@Serializable
+data class ScheduledJobMutationResponse(
+    val ok: Boolean = true,
+    val job: ScheduledJob? = null,
+)
+
+@Serializable
+data class ScheduledJobRunNowResponse(
+    val ok: Boolean = true,
+)
+
+@Serializable
+data class JobsUpdatedSsePayload(
+    val jobs: List<ScheduledJob> = emptyList(),
+)
+
+@Serializable
+data class JobApprovalUpdatedSsePayload(
+    val pendingApprovals: List<ScheduledJobApproval> = emptyList(),
 )

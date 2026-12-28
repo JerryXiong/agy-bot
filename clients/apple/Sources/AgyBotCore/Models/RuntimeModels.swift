@@ -914,6 +914,9 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
     public var activeRuns: [ActiveRun]?
     public var pendingPermissions: [PendingPermission]?
     public var permissionGrants: [PermissionGrant]?
+    public var scheduledJobs: [ScheduledJob]?
+    public var scheduledJobRuns: [ScheduledJobRun]?
+    public var scheduledJobApprovals: [ScheduledJobApproval]?
 
     public init(
         version: String? = nil,
@@ -931,7 +934,10 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
         mockEngine: Bool? = nil,
         activeRuns: [ActiveRun]? = nil,
         pendingPermissions: [PendingPermission]? = nil,
-        permissionGrants: [PermissionGrant]? = nil
+        permissionGrants: [PermissionGrant]? = nil,
+        scheduledJobs: [ScheduledJob]? = nil,
+        scheduledJobRuns: [ScheduledJobRun]? = nil,
+        scheduledJobApprovals: [ScheduledJobApproval]? = nil
     ) {
         self.version = version
         self.protocolVersion = protocolVersion
@@ -949,6 +955,9 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
         self.activeRuns = activeRuns
         self.pendingPermissions = pendingPermissions
         self.permissionGrants = permissionGrants
+        self.scheduledJobs = scheduledJobs
+        self.scheduledJobRuns = scheduledJobRuns
+        self.scheduledJobApprovals = scheduledJobApprovals
     }
 
     enum CodingKeys: String, CodingKey {
@@ -956,6 +965,7 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
         case entities, messagesByThread, threadMeta, auth
         case cloudEngine, acpAvailable, acpModels, acpProxy, localWebSearchAvailable, localToolsCatalog, localSettings, modelProviders, localLlm, mockEngine
         case activeRuns, pendingPermissions, permissionGrants
+        case scheduledJobs, scheduledJobRuns, scheduledJobApprovals
     }
 
     public init(from decoder: any Decoder) throws {
@@ -981,6 +991,9 @@ public struct BootstrapResponse: Codable, Sendable, Equatable {
         activeRuns = try? c.decodeIfPresent([ActiveRun].self, forKey: .activeRuns)
         pendingPermissions = try? c.decodeIfPresent([PendingPermission].self, forKey: .pendingPermissions)
         permissionGrants = try? c.decodeIfPresent([PermissionGrant].self, forKey: .permissionGrants)
+        scheduledJobs = try? c.decodeIfPresent([ScheduledJob].self, forKey: .scheduledJobs)
+        scheduledJobRuns = try? c.decodeIfPresent([ScheduledJobRun].self, forKey: .scheduledJobRuns)
+        scheduledJobApprovals = try? c.decodeIfPresent([ScheduledJobApproval].self, forKey: .scheduledJobApprovals)
     }
 }
 
@@ -1042,11 +1055,258 @@ public struct MessagesPageResponse: Codable, Sendable, Equatable {
 public enum SettingsTab: String, CaseIterable, Sendable, Hashable {
     case appearance
     case models
+    case jobs
     case importBots
     case pairing
     case servers
     case general
     case about
+}
+
+// MARK: - Scheduled Jobs (v0.5.0)
+
+public struct ScheduledJob: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public var id: String
+    public var botId: String
+    public var targetThreadId: String
+    public var title: String
+    public var prompt: String
+    public var scheduleKind: String
+    public var scheduleExpr: String
+    public var originalSchedule: String
+    public var enabled: Bool
+    public var missedPolicy: String
+    public var notifyPolicy: String
+    public var escalateToChief: Bool
+    public var timeoutMs: Int
+    public var source: String
+    public var nextRunAt: String?
+    public var lastRunAt: String?
+    public var lastStatus: String
+    public var lastError: String
+    public var lastDurationMs: Int
+    public var createdAt: String?
+    public var updatedAt: String?
+
+    public init(
+        id: String,
+        botId: String,
+        targetThreadId: String = "",
+        title: String,
+        prompt: String,
+        scheduleKind: String = "daily",
+        scheduleExpr: String = "09:00",
+        originalSchedule: String = "",
+        enabled: Bool = true,
+        missedPolicy: String = "skip",
+        notifyPolicy: String = "always",
+        escalateToChief: Bool = false,
+        timeoutMs: Int = 600_000,
+        source: String = "manual",
+        nextRunAt: String? = nil,
+        lastRunAt: String? = nil,
+        lastStatus: String = "",
+        lastError: String = "",
+        lastDurationMs: Int = 0,
+        createdAt: String? = nil,
+        updatedAt: String? = nil
+    ) {
+        self.id = id
+        self.botId = botId
+        self.targetThreadId = targetThreadId.isEmpty ? botId : targetThreadId
+        self.title = title
+        self.prompt = prompt
+        self.scheduleKind = scheduleKind
+        self.scheduleExpr = scheduleExpr
+        self.originalSchedule = originalSchedule
+        self.enabled = enabled
+        self.missedPolicy = missedPolicy
+        self.notifyPolicy = notifyPolicy
+        self.escalateToChief = escalateToChief
+        self.timeoutMs = timeoutMs
+        self.source = source
+        self.nextRunAt = nextRunAt
+        self.lastRunAt = lastRunAt
+        self.lastStatus = lastStatus
+        self.lastError = lastError
+        self.lastDurationMs = lastDurationMs
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, botId, targetThreadId, title, prompt
+        case scheduleKind, scheduleExpr, originalSchedule
+        case enabled, missedPolicy, notifyPolicy, escalateToChief
+        case timeoutMs, source, nextRunAt, lastRunAt, lastStatus, lastError, lastDurationMs
+        case createdAt, updatedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        botId = (try? c.decode(String.self, forKey: .botId)) ?? "chief"
+        targetThreadId = (try? c.decode(String.self, forKey: .targetThreadId)) ?? botId
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        prompt = (try? c.decode(String.self, forKey: .prompt)) ?? ""
+        scheduleKind = (try? c.decode(String.self, forKey: .scheduleKind)) ?? "daily"
+        scheduleExpr = (try? c.decode(String.self, forKey: .scheduleExpr)) ?? "09:00"
+        originalSchedule = (try? c.decode(String.self, forKey: .originalSchedule)) ?? ""
+        enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? false
+        missedPolicy = (try? c.decode(String.self, forKey: .missedPolicy)) ?? "skip"
+        notifyPolicy = (try? c.decode(String.self, forKey: .notifyPolicy)) ?? "always"
+        escalateToChief = (try? c.decode(Bool.self, forKey: .escalateToChief)) ?? false
+        timeoutMs = (try? c.decode(Int.self, forKey: .timeoutMs)) ?? 600_000
+        source = (try? c.decode(String.self, forKey: .source)) ?? "manual"
+        nextRunAt = try? c.decodeIfPresent(String.self, forKey: .nextRunAt)
+        lastRunAt = try? c.decodeIfPresent(String.self, forKey: .lastRunAt)
+        lastStatus = (try? c.decode(String.self, forKey: .lastStatus)) ?? ""
+        lastError = (try? c.decode(String.self, forKey: .lastError)) ?? ""
+        lastDurationMs = (try? c.decode(Int.self, forKey: .lastDurationMs)) ?? 0
+        createdAt = try? c.decodeIfPresent(String.self, forKey: .createdAt)
+        updatedAt = try? c.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
+}
+
+public struct ScheduledJobRun: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public var id: String
+    public var jobId: String
+    public var botId: String
+    public var targetThreadId: String
+    public var triggerType: String
+    public var slotKey: String
+    public var status: String
+    public var suppressedSilent: Bool
+    public var outputPreview: String
+    public var error: String
+    public var durationMs: Int
+    public var startedAt: String
+    public var finishedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, jobId, botId, targetThreadId, triggerType, slotKey
+        case status, suppressedSilent, outputPreview, error, durationMs, startedAt, finishedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        jobId = (try? c.decode(String.self, forKey: .jobId)) ?? ""
+        botId = (try? c.decode(String.self, forKey: .botId)) ?? ""
+        targetThreadId = (try? c.decode(String.self, forKey: .targetThreadId)) ?? botId
+        triggerType = (try? c.decode(String.self, forKey: .triggerType)) ?? "schedule"
+        slotKey = (try? c.decode(String.self, forKey: .slotKey)) ?? ""
+        status = (try? c.decode(String.self, forKey: .status)) ?? "running"
+        suppressedSilent = (try? c.decode(Bool.self, forKey: .suppressedSilent)) ?? false
+        outputPreview = (try? c.decode(String.self, forKey: .outputPreview)) ?? ""
+        error = (try? c.decode(String.self, forKey: .error)) ?? ""
+        durationMs = (try? c.decode(Int.self, forKey: .durationMs)) ?? 0
+        startedAt = (try? c.decode(String.self, forKey: .startedAt)) ?? ""
+        finishedAt = try? c.decodeIfPresent(String.self, forKey: .finishedAt)
+    }
+}
+
+public struct ScheduledJobApproval: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public var id: String
+    public var jobId: String
+    public var runId: String
+    public var botId: String
+    public var targetThreadId: String
+    public var summary: String
+    public var status: String
+    public var createdAt: String
+    public var resolvedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, jobId, runId, botId, targetThreadId, summary, status, createdAt, resolvedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        jobId = (try? c.decode(String.self, forKey: .jobId)) ?? ""
+        runId = (try? c.decode(String.self, forKey: .runId)) ?? ""
+        botId = (try? c.decode(String.self, forKey: .botId)) ?? ""
+        targetThreadId = (try? c.decode(String.self, forKey: .targetThreadId)) ?? botId
+        summary = (try? c.decode(String.self, forKey: .summary)) ?? ""
+        status = (try? c.decode(String.self, forKey: .status)) ?? "pending"
+        createdAt = (try? c.decode(String.self, forKey: .createdAt)) ?? ""
+        resolvedAt = try? c.decodeIfPresent(String.self, forKey: .resolvedAt)
+    }
+}
+
+public struct ScheduledJobInput: Encodable, Sendable {
+    public var botId: String?
+    public var targetThreadId: String?
+    public var title: String?
+    public var prompt: String?
+    public var scheduleKind: String?
+    public var scheduleExpr: String?
+    public var enabled: Bool?
+    public var missedPolicy: String?
+    public var notifyPolicy: String?
+    public var escalateToChief: Bool?
+    public var timeoutMs: Int?
+
+    public init(
+        botId: String? = nil,
+        targetThreadId: String? = nil,
+        title: String? = nil,
+        prompt: String? = nil,
+        scheduleKind: String? = nil,
+        scheduleExpr: String? = nil,
+        enabled: Bool? = nil,
+        missedPolicy: String? = nil,
+        notifyPolicy: String? = nil,
+        escalateToChief: Bool? = nil,
+        timeoutMs: Int? = nil
+    ) {
+        self.botId = botId
+        self.targetThreadId = targetThreadId
+        self.title = title
+        self.prompt = prompt
+        self.scheduleKind = scheduleKind
+        self.scheduleExpr = scheduleExpr
+        self.enabled = enabled
+        self.missedPolicy = missedPolicy
+        self.notifyPolicy = notifyPolicy
+        self.escalateToChief = escalateToChief
+        self.timeoutMs = timeoutMs
+    }
+}
+
+public struct ScheduledJobsListResponse: Codable, Sendable, Equatable {
+    public var ok: Bool?
+    public var jobs: [ScheduledJob]
+    public var pendingApprovals: [ScheduledJobApproval]?
+}
+
+public struct ScheduledJobMutationResponse: Codable, Sendable, Equatable {
+    public var ok: Bool?
+    public var job: ScheduledJob?
+    public var deleted: Bool?
+    public var id: String?
+}
+
+public struct ScheduledJobRunNowResponse: Codable, Sendable, Equatable {
+    public var ok: Bool?
+    public var run: ScheduledJobRun?
+}
+
+public struct ScheduledJobRunsResponse: Codable, Sendable, Equatable {
+    public var ok: Bool?
+    public var runs: [ScheduledJobRun]
+}
+
+public struct ScheduledJobApprovalResolveResponse: Codable, Sendable, Equatable {
+    public var ok: Bool?
+    public var approval: ScheduledJobApproval?
+}
+
+public struct ConvertRoutinesResponse: Codable, Sendable, Equatable {
+    public var ok: Bool?
+    public var created: [ScheduledJob]?
+    public var jobs: [ScheduledJob]?
 }
 
 public struct GrokImportPromptResponse: Codable, Sendable, Equatable {

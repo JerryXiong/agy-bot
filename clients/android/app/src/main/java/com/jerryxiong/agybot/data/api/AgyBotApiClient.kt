@@ -287,6 +287,48 @@ class AgyBotApiClient(
         }
     }
 
+    // === Scheduled Jobs (v0.5.0) ===
+
+    suspend fun listScheduledJobs(): ScheduledJobsListResponse =
+        executeJson(
+            baseRequestBuilder(buildUrl("/api/jobs"))
+                .get()
+                .build()
+        )
+
+    suspend fun toggleScheduledJob(jobId: String, enabled: Boolean): ScheduledJobMutationResponse {
+        @Serializable
+        data class Payload(val enabled: Boolean)
+        val body = AgyJson.encodeToString(Payload(enabled = enabled)).toRequestBody(jsonMedia)
+        return executeJson(
+            baseRequestBuilder(buildUrl("/api/jobs/${encodeSegment(jobId)}"))
+                .patch(body)
+                .build()
+        )
+    }
+
+    suspend fun runScheduledJobNow(jobId: String): ScheduledJobRunNowResponse {
+        val body = "{}".toRequestBody(jsonMedia)
+        return executeJson(
+            baseRequestBuilder(buildUrl("/api/jobs/${encodeSegment(jobId)}/run"))
+                .post(body)
+                .build()
+        )
+    }
+
+    suspend fun resolveScheduledJobApproval(approvalId: String, decision: String) {
+        @Serializable
+        data class Payload(val decision: String)
+        val body = AgyJson.encodeToString(Payload(decision = decision)).toRequestBody(jsonMedia)
+        withContext(Dispatchers.IO) {
+            okHttpClient.newCall(
+                baseRequestBuilder(buildUrl("/api/jobs/approvals/${encodeSegment(approvalId)}/resolve"))
+                    .post(body)
+                    .build()
+            ).execute().close()
+        }
+    }
+
     private fun encodeSegment(seg: String): String =
         java.net.URLEncoder.encode(seg, "UTF-8").replace("+", "%20")
 
